@@ -1,6 +1,8 @@
 <script>
-  // One group: what it plays, its transport and volume, and each of its rooms. A group whose
-  // coordinator is offline, or a room no group lists (`card.group` null), only says it's offline.
+  // One group: what it plays, its transport and volume, and each of its rooms. Offline is per
+  // room: with the coordinator offline the group's own controls are off (they go to the
+  // coordinator), but its other rooms still work. A room no group lists (`card.group` null) only
+  // says it's offline.
   import * as api from '../lib/api.js'
   import { nowPlaying } from '../lib/format.js'
   import GroupSheet from './GroupSheet.svelte'
@@ -12,7 +14,7 @@
   const group = $derived(card.group)
   const leader = $derived(card.rooms[0]) // the coordinator
   const title = $derived(card.rooms.map((room) => room.name).join(' + '))
-  const offline = $derived(!group || !leader.online)
+  const reachable = $derived(leader.online) // group commands go to the coordinator
   const track = $derived(group?.track)
   const lines = $derived(nowPlaying(track))
   const playing = $derived(group?.transport === 'PLAYING' || group?.transport === 'TRANSITIONING')
@@ -23,24 +25,25 @@
   const art = $derived(track?.art_url && track.art_url !== brokenArt ? track.art_url : null)
 
   let expanded = $state(false)
-  let sheet = $state() // the GroupSheet, while the card is online
+  let sheet = $state() // the GroupSheet, while the card has a group
 
   function send(request) {
     request.catch(onerror)
   }
 </script>
 
-<article class="card" class:offline aria-labelledby="card-{coord}">
+<article class="card" class:offline={!group} aria-labelledby="card-{coord}">
   <div class="head">
     <h2 class="title" id="card-{coord}">{title}</h2>
-    {#if offline}<span class="tag">Offline</span>{/if}
+    {#if !group && !reachable}<span class="tag">Offline</span>{/if}
   </div>
 
-  {#if offline}
+  {#if !reachable}
     <p class="hint">
-      Not responding. If it has a new address, run Discover in <a href="#/settings">Settings</a>.
+      {group ? `${leader.name} isn't responding.` : 'Not responding.'} If it has a new address,
+      run Discover in <a href="#/settings">Settings</a>.
     </p>
-  {:else}
+  {:else if group}
     <div class="now">
       {#if art}
         <img class="art" src={art} alt="" onerror={() => (brokenArt = art)} />
@@ -58,13 +61,15 @@
         {#if lines.line2}<p class="line2">{lines.line2}</p>{/if}
       </div>
     </div>
+  {/if}
 
+  {#if group}
     <div class="transport">
       <button
         class="skip"
         type="button"
         aria-label="Previous track"
-        disabled={radio}
+        disabled={!reachable || radio}
         onclick={() => send(api.previous(coord))}
       >
         <svg class="glyph" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
@@ -75,6 +80,7 @@
         class="play"
         type="button"
         aria-label={playing ? 'Pause' : 'Play'}
+        disabled={!reachable}
         onclick={() => send(playing ? api.pause(coord) : api.play(coord))}
       >
         <svg class="glyph" viewBox="0 0 24 24" width="32" height="32" aria-hidden="true">
@@ -89,7 +95,7 @@
         class="skip"
         type="button"
         aria-label="Next track"
-        disabled={radio}
+        disabled={!reachable || radio}
         onclick={() => send(api.next(coord))}
       >
         <svg class="glyph" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
@@ -101,6 +107,7 @@
     <VolumeSlider
       value={group.group_volume}
       label="Group volume, {title}"
+      disabled={!reachable}
       onvolume={(volume) => api.setGroupVolume(coord, volume)}
       {onerror}
     />
@@ -115,8 +122,13 @@
         Rooms
       </button>
       <button class="action" type="button" onclick={() => sheet.open()}>Group…</button>
-      <a class="action" href="#/pick/{encodeURIComponent(coord)}">Music</a>
-      <a class="action" href="#/queue/{encodeURIComponent(coord)}">Queue</a>
+      {#if reachable}
+        <a class="action" href="#/pick/{encodeURIComponent(coord)}">Music</a>
+        <a class="action" href="#/queue/{encodeURIComponent(coord)}">Queue</a>
+      {:else}
+        <button class="action" type="button" disabled>Music</button>
+        <button class="action" type="button" disabled>Queue</button>
+      {/if}
     </div>
 
     {#if expanded}
@@ -163,7 +175,7 @@
   {/if}
 </article>
 
-{#if !offline}
+{#if group}
   <!-- Outside the card: a closed dialog takes no grid cell, an open one is in the top layer. -->
   <GroupSheet bind:this={sheet} {coord} name={leader.name} members={group.room_uuids} {rooms} />
 {/if}
@@ -278,7 +290,8 @@
     color: var(--text);
   }
 
-  .skip:disabled {
+  .skip:disabled,
+  .play:disabled {
     opacity: 0.3;
     cursor: default;
   }
@@ -319,6 +332,11 @@
     text-decoration: none;
     white-space: nowrap;
     cursor: pointer;
+  }
+
+  .action:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
 
   .action[aria-expanded='true'] {

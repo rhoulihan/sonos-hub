@@ -1,6 +1,7 @@
 <script>
   // A volume slider that moves at once under the finger: while it is dragged, and until its last
   // value has been sent, it shows its own value; after that the hub's state (`value`) wins.
+  import { onDestroy } from 'svelte'
   import { createThrottle } from '../lib/throttle.svelte.js'
 
   // `icon`: a speaker before the slider; a room's row has its mute button instead.
@@ -13,6 +14,8 @@
     150,
     (error) => onerror(error),
   )
+  // Gone mid-drag (the room list closed, the card left): the last value still goes, silently.
+  onDestroy(() => sender.dispose())
   const shown = $derived(dragging || sender.busy ? local : value)
 
   function input(event) {

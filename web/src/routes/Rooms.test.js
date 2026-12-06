@@ -173,22 +173,37 @@ describe('cards', () => {
 })
 
 describe('offline', () => {
-  test("an offline coordinator's card is greyed, says Offline, and has no controls", () => {
-    render(home({ rooms: { PAT: { online: false } } }))
+  test("an offline coordinator: the group's controls are off, its other rooms still work", () => {
+    render(home({ rooms: { LR: { online: false } } }))
+    const living = card('Living Room')
+    expect(living.textContent).toContain("Living Room isn't responding")
+    expect(living.classList.contains('offline')).toBe(false) // offline is per room
+    for (const label of ['Play', 'Previous track', 'Next track']) {
+      expect(labelled(living, label).disabled).toBe(true)
+    }
+    expect(labelled(living, 'Group volume, Living Room + Den + Kitchen').disabled).toBe(true)
+    expect(withText(living, 'button', 'Music').disabled).toBe(true) // they act on the coordinator
+    expect(withText(living, 'button', 'Queue').disabled).toBe(true)
+    expect(withText(living, 'button', 'Group…').disabled).toBe(false)
+
+    click(withText(living, 'button', 'Rooms'))
+    expect(labelled(living, 'Living Room volume').disabled).toBe(true)
+    expect(labelled(living, 'Den volume').disabled).toBe(false)
+    click(labelled(living, 'Mute Den'))
+    expect(api.setMute).toHaveBeenCalledWith('DEN', true)
+  })
+
+  test('a room no group lists is greyed, says Offline, and has no controls', () => {
+    const state = home({ rooms: { PAT: { online: false } } })
+    state.groups = state.groups.filter((g) => g.coordinator_uuid !== 'PAT')
+    render(state)
+    expect(cards().length).toBe(2)
     const patio = card('Patio')
     expect(patio.classList.contains('offline')).toBe(true)
     expect(patio.textContent).toContain('Offline')
     expect(patio.querySelector('button')).toBeNull()
     expect(patio.querySelector('input')).toBeNull()
     expect(card('Living Room').classList.contains('offline')).toBe(false)
-  })
-
-  test('a room no group lists still shows, offline', () => {
-    const state = home({ rooms: { PAT: { online: false } } })
-    state.groups = state.groups.filter((g) => g.coordinator_uuid !== 'PAT')
-    render(state)
-    expect(cards().length).toBe(2)
-    expect(card('Patio').textContent).toContain('Offline')
   })
 
   test("an offline member is marked in its card's room list, its controls off", () => {
@@ -234,6 +249,22 @@ describe('commands', () => {
     click(withText(living, 'button', 'Rooms'))
     slide(labelled(living, 'Den volume'), 45)
     expect(api.setRoomVolume).toHaveBeenCalledWith('DEN', 45)
+  })
+
+  test('a slider gone mid-send still sends its value but reports nothing', async () => {
+    let fail
+    api.setRoomVolume.mockImplementation(() => new Promise((_, reject) => (fail = reject)))
+    render(home())
+    const living = card('Living Room')
+    click(withText(living, 'button', 'Rooms'))
+    slide(labelled(living, 'Den volume'), 45)
+    click(withText(living, 'button', 'Rooms')) // the list closes: its sliders are destroyed
+    expect(labelled(living, 'Den volume')).toBeNull()
+    fail(new ApiError(503, 'unreachable', 'Den'))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    flushSync()
+    expect(api.setRoomVolume).toHaveBeenCalledWith('DEN', 45)
+    expect(toast()).toBe('')
   })
 
   test('All rooms calls party', () => {

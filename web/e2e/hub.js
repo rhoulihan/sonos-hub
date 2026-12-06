@@ -5,7 +5,7 @@ import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test as base } from '@playwright/test'
+import { test as base, expect } from '@playwright/test'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
 
@@ -67,15 +67,13 @@ export const test = base.extend({
     let log = ''
     hub.stdout.on('data', (chunk) => (log += chunk))
     hub.stderr.on('data', (chunk) => (log += chunk))
+    hub.on('error', (error) => (log += `\n${error}`)) // e.g. uv not on PATH: no exit follows
     try {
       const url = `http://127.0.0.1:${port}`
       await upOrExited(url, hub, () => log)
       await use(new Hub(url))
     } finally {
-      if (hub.exitCode === null && hub.signalCode === null) {
-        hub.kill('SIGTERM')
-        await once(hub, 'exit')
-      }
+      await stop(hub)
       rmSync(dir, { recursive: true, force: true })
       if (testInfo.status !== testInfo.expectedStatus) {
         await testInfo.attach('hub.log', { body: log, contentType: 'text/plain' })
@@ -83,6 +81,13 @@ export const test = base.extend({
     }
   },
   baseURL: async ({ hub }, use) => use(hub.url),
+  // Any uncaught error in the page fails the test.
+  page: async ({ page }, use) => {
+    const errors = []
+    page.on('pageerror', (error) => errors.push(error))
+    await use(page)
+    expect(errors, 'uncaught errors in the page').toEqual([])
+  },
 })
 
 function answers(port) {
@@ -96,15 +101,28 @@ function answers(port) {
   })
 }
 
+const running = (child) =>
+  child.pid !== undefined && child.exitCode === null && child.signalCode === null
+
+/** SIGTERM, then SIGKILL if the hub has not exited within `graceMs`. */
+async function stop(hub, graceMs = 5000) {
+  if (!running(hub)) return
+  const exited = once(hub, 'exit')
+  hub.kill('SIGTERM')
+  const kill = setTimeout(() => hub.kill('SIGKILL'), graceMs)
+  await exited
+  clearTimeout(kill)
+}
+
 async function upOrExited(url, hub, log, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (hub.exitCode !== null) throw new Error(`the hub exited (${hub.exitCode}):\n${log()}`)
     try {
       if ((await fetch(`${url}/api/health`)).ok) return
     } catch {
       // not listening yet
     }
+    if (!running(hub)) throw new Error(`the hub is not running:\n${log()}`)
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
   throw new Error(`the hub did not start within ${timeoutMs} ms:\n${log()}`)

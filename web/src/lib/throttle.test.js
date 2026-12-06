@@ -97,3 +97,39 @@ test('a failed send is reported and the next value still goes', async () => {
   expect(sent).toEqual([40])
   expect(throttle.busy).toBe(false)
 })
+
+test('dispose sends a waiting value at once, without waiting out the interval', async () => {
+  const throttle = createThrottle(send, 150)
+  throttle.push(30)
+  throttle.push(40)
+  await vi.advanceTimersByTimeAsync(20) // 30 has settled; 40 waits for the interval
+  expect(sent).toEqual([30])
+  throttle.dispose()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(sent).toEqual([30, 40])
+})
+
+test('dispose with a send in flight: the waiting value follows it, then nothing waits', async () => {
+  delay = 100
+  const throttle = createThrottle(send, 150)
+  throttle.push(30)
+  throttle.push(40)
+  throttle.dispose()
+  await vi.advanceTimersByTimeAsync(100)
+  expect(sent).toEqual([30, 40])
+  await vi.advanceTimersByTimeAsync(100)
+  expect(throttle.busy).toBe(false)
+})
+
+test('errors after dispose are not reported', async () => {
+  const onerror = vi.fn()
+  send.mockImplementation(async () => {
+    throw new Error('unreachable')
+  })
+  const throttle = createThrottle(send, 150, onerror)
+  throttle.push(30)
+  throttle.dispose()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(send).toHaveBeenCalledOnce()
+  expect(onerror).not.toHaveBeenCalled()
+})

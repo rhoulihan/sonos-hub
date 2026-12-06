@@ -9,17 +9,9 @@ const card = (page, coordinator) =>
 const title = (page, coordinator) => card(page, coordinator).getByRole('heading')
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
 
-let pageErrors
-
 test.beforeEach(async ({ page }) => {
-  pageErrors = []
-  page.on('pageerror', (error) => pageErrors.push(error))
   await page.goto('/')
   await expect(page.getByRole('article')).not.toHaveCount(0) // the first state has arrived
-})
-
-test.afterEach(() => {
-  expect(pageErrors, 'uncaught errors in the page').toEqual([])
 })
 
 test.describe('cards', () => {
@@ -81,6 +73,40 @@ test.describe('grouping', () => {
       'Living Room + Kitchen',
       'Patio',
     ])
+  })
+
+  test('unchecking the coordinator: it leaves, and its sheet shows it leading alone', async ({
+    page,
+  }) => {
+    await button(card(page, 'Living Room'), 'Group…').click()
+    const sheet = page.getByRole('dialog')
+    await sheet.getByRole('checkbox', { name: 'Living Room' }).click()
+    await expect(page.getByRole('article').getByRole('heading')).toHaveText([
+      'Den + Kitchen',
+      'Living Room',
+      'Patio',
+    ])
+    await expect(sheet).toBeVisible()
+    expect(await sheet.evaluate((dialog) => dialog.matches(':modal'))).toBe(true)
+    await expect(sheet.getByRole('checkbox', { name: 'Living Room' })).toBeChecked()
+    await expect(sheet.getByRole('checkbox', { name: 'Living Room' })).toBeDisabled()
+    await expect(sheet.getByRole('checkbox', { name: 'Den' })).not.toBeChecked()
+    await expect(sheet.getByRole('checkbox', { name: 'Kitchen' })).not.toBeChecked()
+  })
+
+  test('quick taps are applied in order: the last one wins', async ({ page }) => {
+    await button(card(page, 'Patio'), 'Group…').click()
+    const sheet = page.getByRole('dialog')
+    await sheet.getByRole('checkbox', { name: 'Kitchen' }).click()
+    await sheet.getByRole('checkbox', { name: 'Den' }).click()
+    await sheet.getByRole('checkbox', { name: 'Kitchen' }).click() // waits while its join runs
+    await expect(page.getByRole('article').getByRole('heading')).toHaveText([
+      'Kitchen',
+      'Living Room',
+      'Patio + Den',
+    ])
+    await expect(sheet.getByRole('checkbox', { name: 'Kitchen' })).not.toBeChecked()
+    await expect(sheet.getByRole('checkbox', { name: 'Den' })).toBeChecked()
   })
 
   test('the sheet checks the rooms in this group and only those', async ({ page }) => {

@@ -1,6 +1,10 @@
 <script>
   // "Group…": every room with a checkbox, checked when it plays in this group. Checking a room
   // joins it to the group, unchecking takes it out; the hub's state then redraws the cards.
+  //
+  // Each box is controlled: it shows what was asked while that request is pending (the row is
+  // disabled meanwhile), else whether the state has the room in `members`. Requests go one at a
+  // time, in the order they were made, so a later tap never lands before an earlier one.
   import { join, unjoin } from '../lib/api.js'
   import { errorText } from '../lib/format.js'
 
@@ -8,22 +12,32 @@
 
   let dialog
   let error = $state('')
+  let pending = $state({}) // uuid -> the checked value asked for, until its request settles
+  let queue = Promise.resolve()
 
   export function open() {
     error = ''
     dialog.showModal()
   }
 
-  async function toggle(room, event) {
-    const box = event.currentTarget
+  function checked(uuid) {
+    return uuid in pending ? pending[uuid] : members.includes(uuid)
+  }
+
+  function toggle(room, event) {
+    const want = event.currentTarget.checked
+    pending[room.uuid] = want
     error = ''
-    try {
-      if (box.checked) await join(room.uuid, coord)
-      else await unjoin(room.uuid)
-    } catch (e) {
-      box.checked = members.includes(room.uuid) // the state did not change: undo the tick
-      error = errorText(e) // shown here: a toast would be under the sheet
-    }
+    queue = queue.then(async () => {
+      try {
+        if (want) await join(room.uuid, coord)
+        else await unjoin(room.uuid)
+      } catch (e) {
+        error = errorText(e) // shown here: a toast would be under the sheet
+      } finally {
+        delete pending[room.uuid] // the box shows the state again
+      }
+    })
   }
 
   function closeOnBackdrop(event) {
@@ -44,8 +58,10 @@
             <input
               class="box"
               type="checkbox"
-              checked={members.includes(room.uuid)}
-              disabled={!room.online || (room.uuid === coord && members.length === 1)}
+              checked={checked(room.uuid)}
+              disabled={room.uuid in pending ||
+                !room.online ||
+                (room.uuid === coord && members.length === 1)}
               onchange={(event) => toggle(room, event)}
             />
             <span class="name">{room.name}</span>
