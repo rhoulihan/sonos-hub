@@ -4,6 +4,7 @@ import { fakeLive } from '../../test/fake-live.svelte.js'
 import { deferred, home } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
+import { toast as appToast } from '../lib/toast.svelte.js'
 import Picker from './Picker.svelte'
 
 vi.mock('../lib/api.js', async (importOriginal) => ({
@@ -43,7 +44,7 @@ const tab = (name) => [...target.querySelectorAll('[role=tab]')].find((t) => t.t
 const panel = (name) => target.querySelector(`[role=tabpanel][aria-labelledby="${tab(name).id}"]`)
 const tile = (root, title) =>
   [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === title)
-const toast = () => target.querySelector('[aria-live]').textContent.trim()
+const toast = () => appToast.text // App.svelte shows it
 
 function click(element) {
   element.click()
@@ -53,6 +54,7 @@ function click(element) {
 beforeEach(() => {
   target = document.createElement('div')
   document.body.append(target)
+  appToast.clear()
   location.hash = '#/pick/LR'
   api.getFavorites.mockReset().mockResolvedValue(FAVORITES)
   api.getStations.mockReset().mockResolvedValue(STATIONS)
@@ -60,8 +62,14 @@ beforeEach(() => {
   api.playStation.mockReset().mockResolvedValue(null)
 })
 
-afterEach(() => {
+/** Leave the page, as navigating away does. */
+function leave() {
   unmount(component)
+  component = null
+}
+
+afterEach(() => {
+  if (component) unmount(component)
   target.remove()
 })
 
@@ -182,6 +190,31 @@ describe('errors', () => {
     play.resolve(null)
     await settle()
     expect(location.hash).toBe('#/')
+  })
+
+  test('a play that ends after the page is gone does not navigate', async () => {
+    const play = deferred()
+    api.playFavorite.mockReturnValue(play.promise)
+    await render('LR')
+    click(tile(panel('Favorites'), 'Morning Jazz'))
+    leave() // e.g. Settings was tapped meanwhile
+    location.hash = '#/settings'
+    play.resolve(null)
+    await settle()
+    expect(location.hash).toBe('#/settings')
+  })
+
+  test('a play that fails after the page is gone: still toasted, no navigation', async () => {
+    const play = deferred()
+    api.playFavorite.mockReturnValue(play.promise)
+    await render('LR')
+    click(tile(panel('Favorites'), 'Morning Jazz'))
+    leave()
+    location.hash = '#/settings'
+    play.reject(new ApiError(503, 'unreachable', 'Living Room'))
+    await settle()
+    expect(toast()).toBe("Living Room isn't responding")
+    expect(location.hash).toBe('#/settings')
   })
 
   test('a list that fails to load says why, and can be tried again', async () => {

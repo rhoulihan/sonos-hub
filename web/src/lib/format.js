@@ -23,6 +23,9 @@ export function errorText(error) {
   return (error.status === 409 && CONFLICTS.get(error.error)) || 'Something went wrong'
 }
 
+/** A count and its noun: plural(1, 'speaker') is "1 speaker", plural(4, 'speaker') "4 speakers". */
+export const plural = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
+
 /** The request body's fields a 422 says were refused, e.g. ['url']; none for any other error. */
 export function invalidFields(error) {
   const detail = error instanceof ApiError && error.status === 422 ? error.detail : null

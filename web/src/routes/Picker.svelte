@@ -5,10 +5,11 @@
   import * as api from '../lib/api.js'
   import { errorText } from '../lib/format.js'
   import { groupTitle } from '../lib/groups.js'
+  import { trackMounted } from '../lib/mounted.js'
+  import { toast } from '../lib/toast.svelte.js'
   import Art from './Art.svelte'
   import GroupGate from './GroupGate.svelte'
   import LoadError from './LoadError.svelte'
-  import Toast from './Toast.svelte'
 
   let { live, coord } = $props()
 
@@ -36,7 +37,7 @@
   let tiles = $state({}) // tab id -> its tiles, once loaded
   let failed = $state({}) // tab id -> why it did not load
   let starting = $state(null) // `${tab}:${tile}` of the play under way
-  let toast
+  const mounted = trackMounted()
 
   async function load(tab) {
     failed[tab.id] = ''
@@ -56,7 +57,7 @@
     starting = `${tab.id}:${tile.id}`
     try {
       await tab.play(tile.id)
-      location.hash = '#/'
+      if (mounted()) location.hash = '#/' // not if the user went elsewhere meanwhile
     } catch (error) {
       toast.report(error)
     } finally {
@@ -126,8 +127,6 @@
     {/each}
   {/snippet}
 </GroupGate>
-
-<Toast bind:this={toast} />
 
 <style>
   .heading {

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { deferred } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
+import { toast as appToast } from '../lib/toast.svelte.js'
 import Settings from './Settings.svelte'
 
 vi.mock('../lib/api.js', async (importOriginal) => ({
@@ -45,7 +46,7 @@ const field = (label) => {
   return target.querySelector(`#${tag.htmlFor}`)
 }
 const stations = () => [...target.querySelectorAll('[aria-labelledby="stations-heading"] > li')]
-const toast = () => target.querySelector('[aria-live]').textContent.trim()
+const toast = () => appToast.text // App.svelte shows it
 
 function click(element) {
   element.click()
@@ -61,6 +62,7 @@ function type(input, value) {
 beforeEach(() => {
   target = document.createElement('div')
   document.body.append(target)
+  appToast.clear()
   api.discover.mockReset()
   api.getStations.mockReset().mockResolvedValue([EXAMPLE, TEST])
   api.addStation.mockReset().mockImplementation(async (s) => ({ id: 3, ...s }))
@@ -68,8 +70,14 @@ beforeEach(() => {
   api.deleteStation.mockReset().mockResolvedValue(null)
 })
 
-afterEach(() => {
+/** Leave the page, as navigating away does. */
+function leave() {
   unmount(component)
+  component = null
+}
+
+afterEach(() => {
+  if (component) unmount(component)
   target.remove()
   vi.restoreAllMocks()
 })
@@ -121,6 +129,17 @@ describe('discover', () => {
     await settle()
     expect(target.textContent).toContain('Found 0 speakers')
     expect(target.querySelector('[aria-label="Speakers found"]')).toBeNull()
+  })
+
+  test('a Discover that fails after the page is gone is still toasted', async () => {
+    const reply = deferred()
+    api.discover.mockReturnValue(reply.promise)
+    await render()
+    click(button('Discover speakers'))
+    leave()
+    reply.reject(new ApiError(409, 'discover_in_progress'))
+    await settle()
+    expect(toast()).toBe('Discovery is already running')
   })
 
   test('one already running: a toast says so', async () => {
@@ -284,6 +303,32 @@ describe('stations', () => {
     expect(stations().length).toBe(1)
     expect(toast()).toBe('Deleted Example FM')
     expect(document.activeElement).toBe(target.querySelector('#stations-heading'))
+  })
+
+  test('a delete that ends after the page is gone: nothing is read or focused', async () => {
+    const removal = deferred()
+    api.deleteStation.mockReturnValue(removal.promise)
+    await render()
+    click(labelled('Delete Example FM'))
+    click(button('Delete'))
+    leave()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    removal.resolve(null)
+    await settle()
+    expect(api.getStations).toHaveBeenCalledOnce()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  test('a refused save that ends after the page is gone focuses nothing', async () => {
+    const saving = deferred()
+    api.addStation.mockReturnValue(saving.promise)
+    await render()
+    click(button('Add station'))
+    leave()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    saving.reject(new ApiError(422, 'http_error', null, [{ loc: ['body', 'name'] }]))
+    await settle()
+    expect(focus).not.toHaveBeenCalled()
   })
 
   test('deleting the station being edited stops the edit', async () => {

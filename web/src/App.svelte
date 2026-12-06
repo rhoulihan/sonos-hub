@@ -6,6 +6,7 @@
   import Queue from './routes/Queue.svelte'
   import Rooms from './routes/Rooms.svelte'
   import Settings from './routes/Settings.svelte'
+  import Toast from './routes/Toast.svelte'
 
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
   const live = createLive({ url: `${scheme}://${location.host}/ws` })
@@ -49,6 +50,9 @@
   <a class="tab" href="#/" aria-current={tab === 'rooms' ? 'page' : undefined}>Rooms</a>
   <a class="tab" href="#/settings" aria-current={tab === 'settings' ? 'page' : undefined}>Settings</a>
 </nav>
+
+<!-- One for the app: a request may fail after its page has gone, and that is still news. -->
+<Toast />
 
 <style>
   .banner {

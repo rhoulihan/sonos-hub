@@ -4,6 +4,7 @@ import { fakeLive } from '../../test/fake-live.svelte.js'
 import { deferred, home } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
+import { toast as appToast } from '../lib/toast.svelte.js'
 import Queue from './Queue.svelte'
 
 vi.mock('../lib/api.js', async (importOriginal) => ({
@@ -41,7 +42,7 @@ const rows = () => [...target.querySelectorAll('li')]
 const labelled = (label) => target.querySelector(`[aria-label="${label}"]`)
 const button = (text) =>
   [...target.querySelectorAll('button')].find((b) => b.textContent.trim() === text)
-const toast = () => target.querySelector('[aria-live]').textContent.trim()
+const toast = () => appToast.text // App.svelte shows it
 
 function click(element) {
   element.click()
@@ -51,14 +52,21 @@ function click(element) {
 beforeEach(() => {
   target = document.createElement('div')
   document.body.append(target)
+  appToast.clear()
   api.getQueue.mockReset().mockResolvedValue(QUEUE)
   for (const change of ['playFromQueue', 'moveInQueue', 'removeFromQueue', 'clearQueue']) {
     api[change].mockReset().mockResolvedValue(null)
   }
 })
 
-afterEach(() => {
+/** Leave the page, as navigating away does. */
+function leave() {
   unmount(component)
+  component = null
+}
+
+afterEach(() => {
+  if (component) unmount(component)
   target.remove()
   vi.restoreAllMocks()
 })
@@ -156,6 +164,44 @@ describe('changes', () => {
     expect(api.removeFromQueue).toHaveBeenCalledWith('PAT', 0)
   })
 
+  test('a change that ends after the page is gone: nothing is read or focused', async () => {
+    const move = deferred()
+    api.moveInQueue.mockReturnValue(move.promise)
+    await render()
+    labelled('Move Track B up').focus()
+    click(labelled('Move Track B up'))
+    leave()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    move.resolve(null)
+    await settle()
+    expect(api.getQueue).toHaveBeenCalledOnce() // only when the page opened
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  test('a change that fails after the page is gone is still toasted', async () => {
+    const removal = deferred()
+    api.removeFromQueue.mockReturnValue(removal.promise)
+    await render()
+    click(labelled('Remove Track A'))
+    leave()
+    removal.reject(new ApiError(503, 'unreachable', 'Patio'))
+    await settle()
+    expect(toast()).toBe("Patio isn't responding")
+  })
+
+  test('a clear that ends after the page is gone focuses nothing', async () => {
+    const clear = deferred()
+    api.clearQueue.mockReturnValue(clear.promise)
+    await render()
+    click(button('Clear queue'))
+    click(button('Clear'))
+    leave()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    clear.resolve(null)
+    await settle()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
   test('from the keyboard, focus follows the track that moved', async () => {
     await render()
     labelled('Move Track C up').focus()
@@ -194,6 +240,13 @@ describe('clear', () => {
     expect(api.clearQueue).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(button('Clear queue'))
     expect(rows().length).toBe(3)
+  })
+
+  test('one track: the question says "1 track"', async () => {
+    api.getQueue.mockResolvedValue([A(0)])
+    await render()
+    click(button('Clear queue'))
+    expect(target.textContent).toContain('Clear 1 track from the queue?')
   })
 
   test('Escape cancels too', async () => {

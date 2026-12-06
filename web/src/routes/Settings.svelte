@@ -2,13 +2,15 @@
   // Discover speakers, and the hub's radio stations: add, edit and delete them.
   import { onMount } from 'svelte'
   import * as api from '../lib/api.js'
-  import { errorText, invalidFields } from '../lib/format.js'
+  import { errorText, invalidFields, plural } from '../lib/format.js'
+  import { trackMounted } from '../lib/mounted.js'
+  import { toast } from '../lib/toast.svelte.js'
   import Art from './Art.svelte'
   import Confirm from './Confirm.svelte'
   import LoadError from './LoadError.svelte'
-  import Toast from './Toast.svelte'
 
-  let toast
+  // A reply that ends after the page has gone is only reported: nothing is read or focused.
+  const mounted = trackMounted()
 
   // -- discover ------------------------------------------------------------
 
@@ -100,12 +102,12 @@
       else await api.addStation(station)
       toast.show(`${editing ? 'Saved' : 'Added'} ${station.name}`)
       reset()
-      await load()
+      if (mounted()) await load()
     } catch (error) {
       const refused = invalidFields(error)
       invalid = FIELDS.map((f) => f.key).filter((key) => refused.includes(key))
-      if (invalid.length) inputs[invalid[0]].focus()
-      else toast.report(error)
+      if (!invalid.length) toast.report(error)
+      else if (mounted()) inputs[invalid[0]].focus()
     } finally {
       saving = false
     }
@@ -118,9 +120,10 @@
     } catch (error) {
       toast.report(error)
     }
+    if (!mounted()) return
     if (editing?.id === station.id) reset()
     await load()
-    stationsHeading.focus()
+    if (mounted()) stationsHeading.focus()
   }
 </script>
 
@@ -142,7 +145,7 @@
     {#if discovering}
       <p class="hint">Looking for speakers… this can take a few seconds.</p>
     {:else if found}
-      <p class="found">Found {found.length} {found.length === 1 ? 'speaker' : 'speakers'}</p>
+      <p class="found">Found {plural(found.length, 'speaker')}</p>
       {#if found.length === 0}
         <p class="hint">Check that the hub is on the same network as the speakers.</p>
       {/if}
@@ -232,8 +235,6 @@
     </div>
   </form>
 </section>
-
-<Toast bind:this={toast} />
 
 <style>
   .section {

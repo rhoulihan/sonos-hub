@@ -4,13 +4,14 @@
   // at a time, since each may shift the indexes the next one names.
   import { onMount, tick } from 'svelte'
   import * as api from '../lib/api.js'
-  import { errorText } from '../lib/format.js'
+  import { errorText, plural } from '../lib/format.js'
   import { groupTitle } from '../lib/groups.js'
+  import { trackMounted } from '../lib/mounted.js'
+  import { toast } from '../lib/toast.svelte.js'
   import Art from './Art.svelte'
   import Confirm from './Confirm.svelte'
   import GroupGate from './GroupGate.svelte'
   import LoadError from './LoadError.svelte'
-  import Toast from './Toast.svelte'
 
   let { live, coord } = $props()
 
@@ -19,7 +20,7 @@
   let busy = $state(false) // a change under way
   let heading
   let list = $state() // the <ol>
-  let toast
+  const mounted = trackMounted()
 
   async function load() {
     try {
@@ -33,7 +34,10 @@
 
   onMount(load)
 
-  /** Make a change, read the queue again, then run `refocus` once it is drawn. */
+  /**
+   * Make a change, read the queue again, then run `refocus` once it is drawn. A change that ends
+   * after the page has gone is only reported.
+   */
   async function change(request, refocus) {
     if (busy) return
     busy = true
@@ -42,10 +46,11 @@
     } catch (error) {
       toast.report(error)
     }
+    if (!mounted()) return
     await load()
     busy = false
     await tick()
-    refocus()
+    if (mounted()) refocus()
   }
 
   /**
@@ -80,7 +85,7 @@
       <p class="target">{groupTitle(card)}</p>
       <Confirm
         label="Clear queue"
-        question="Clear all {items?.length} tracks from the queue?"
+        question="Clear {items?.length === 1 ? '' : 'all '}{plural(items?.length, 'track')} from the queue?"
         action="Clear"
         disabled={!items?.length || busy}
         onconfirm={clear}
@@ -152,8 +157,6 @@
     {/if}
   {/snippet}
 </GroupGate>
-
-<Toast bind:this={toast} />
 
 <style>
   .heading {

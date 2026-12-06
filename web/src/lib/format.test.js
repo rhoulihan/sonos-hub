@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { ApiError } from './api.js'
-import { errorText, invalidFields, nowPlaying } from './format.js'
+import { errorText, invalidFields, nowPlaying, plural } from './format.js'
 
 describe('nowPlaying', () => {
   test('station first', () =>
@@ -91,4 +91,12 @@ describe('invalidFields', () => {
     new ApiError(422, 'http_error'),
     new TypeError('a bug'),
   ])('anything else names none: %s', (error) => expect(invalidFields(error)).toEqual([]))
+})
+
+describe('plural', () => {
+  test.each([
+    [0, '0 speakers'],
+    [1, '1 speaker'],
+    [4, '4 speakers'],
+  ])('%i', (n, text) => expect(plural(n, 'speaker')).toBe(text))
 })

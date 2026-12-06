@@ -266,6 +266,28 @@ test.describe('music picker', () => {
     expect((await hub.groupOf('Patio')).transport).toBe('STOPPED')
   })
 
+  test('a slow play that fails after you left: you stay put, and the toast says why', async ({
+    page,
+  }) => {
+    let answer
+    const answered = new Promise((resolve) => (answer = resolve))
+    await page.route('**/api/groups/*/favorite', async (route) => {
+      await answered
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'unreachable', room: 'Living Room' }),
+      })
+    })
+    await card(page, 'Living Room').getByRole('link', { name: 'Music' }).click()
+    await button(page.getByRole('tabpanel', { name: 'Favorites' }), 'Morning Jazz').click()
+    await settings(page).click()
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused()
+    answer()
+    await expect(page.getByText("Living Room isn't responding")).toBeVisible()
+    await expect(page).toHaveURL(/#\/settings$/)
+  })
+
   test('a link to a group that is gone says so and links back to Rooms', async ({ page }) => {
     await page.goto('/#/pick/RINCON_000000000000001400')
     await expect(page.getByText('This group is gone')).toBeVisible()

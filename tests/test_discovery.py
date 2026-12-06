@@ -169,16 +169,10 @@ def test_soco_multicast_returns_empty_when_nothing_answers(monkeypatch, outcome)
     assert discovery.soco_multicast() == []
 
 
-def test_discover_endpoint_persists(client, monkeypatch, settings, store, fake, ids):
+def test_discover_endpoint_persists(client, discover, settings, store, fake, ids):
     patio = ids["Patio"]
     store.upsert_speaker(patio, "192.168.1.24", "Patio", "Sonos Connect:Amp")
-    calls = []
-
-    def fake_discover(subnet):
-        calls.append(subnet)
-        return [SpeakerInfo(patio, "192.168.1.99", "Patio", "Sonos Connect:Amp")]
-
-    monkeypatch.setattr(discovery, "discover", fake_discover)
+    discover.return_value = [SpeakerInfo(patio, "192.168.1.99", "Patio", "Sonos Connect:Amp")]
     r = client.post("/api/discover")
 
     assert r.status_code == 200
@@ -187,29 +181,28 @@ def test_discover_endpoint_persists(client, monkeypatch, settings, store, fake, 
             {"uuid": patio, "ip": "192.168.1.99", "name": "Patio", "model": "Sonos Connect:Amp"}
         ]
     }
-    assert calls == [settings.subnet]
+    discover.assert_called_once_with(settings.subnet)
     # Same UUID at a new IP updates the cached row, and the gateway is reloaded with it.
     assert store.speakers() == [(patio, "192.168.1.99")]
     assert fake.calls == [("load", [(patio, "192.168.1.99")])]
     assert fake.snapshot().rooms[patio].ip == "192.168.1.99"
 
 
-def test_discover_endpoint_refreshes_the_state(deaf_client, monkeypatch, ids):
+def test_discover_endpoint_refreshes_the_state(deaf_client, discover, ids):
     patio = ids["Patio"]
-    found = [SpeakerInfo(patio, "192.168.1.99", "Patio", "Sonos Connect:Amp")]
-    monkeypatch.setattr(discovery, "discover", lambda subnet: found)
+    discover.return_value = [SpeakerInfo(patio, "192.168.1.99", "Patio", "Sonos Connect:Amp")]
     assert deaf_client.post("/api/discover").status_code == 200
     assert deaf_client.get("/api/state").json()["rooms"][patio]["ip"] == "192.168.1.99"
 
 
-def test_discover_endpoint_with_nothing_found(client, monkeypatch, store, fake):
-    monkeypatch.setattr(discovery, "discover", lambda subnet: [])
+def test_discover_endpoint_with_nothing_found(client, discover, store, fake):
+    discover.return_value = []
     r = client.post("/api/discover")
     assert r.status_code == 200 and r.json() == {"found": []}
     assert store.speakers() == [] and fake.calls == [("load", [])]
 
 
-def test_concurrent_discover_is_refused(client, monkeypatch):
+def test_concurrent_discover_is_refused(client, discover):
     started, release = threading.Event(), threading.Event()
 
     def slow_discover(subnet):
@@ -217,7 +210,7 @@ def test_concurrent_discover_is_refused(client, monkeypatch):
         release.wait(5)
         return []
 
-    monkeypatch.setattr(discovery, "discover", slow_discover)
+    discover.side_effect = slow_discover
     with ThreadPoolExecutor(1) as pool:
         first = pool.submit(client.post, "/api/discover")
         assert started.wait(5)
@@ -228,15 +221,31 @@ def test_concurrent_discover_is_refused(client, monkeypatch):
     assert client.post("/api/discover").status_code == 200  # free again once the first is done
 
 
-def test_failed_discover_frees_the_lock(client, monkeypatch):
-    def broken(subnet):
-        raise RuntimeError("scan failed")
-
-    monkeypatch.setattr(discovery, "discover", broken)
+def test_failed_discover_frees_the_lock(client, discover):
+    discover.side_effect = RuntimeError("scan failed")
     with pytest.raises(RuntimeError):
         client.post("/api/discover")
-    monkeypatch.setattr(discovery, "discover", lambda subnet: [])
+    discover.side_effect = None
     assert client.post("/api/discover").status_code == 200
+
+
+def test_the_test_apps_discover_the_fake_home(client):
+    """conftest's apps never scan the LAN: they find the fake's own placeholder home."""
+    names = sorted(s["name"] for s in client.post("/api/discover").json()["found"])
+    assert names == ["Den", "Kitchen", "Living Room", "Patio"]
+
+
+def test_by_default_discover_is_the_real_search(settings, fake, store, monkeypatch):
+    """Without `discover_speakers`, POST /api/discover runs sonos_hub.discovery.discover."""
+    from fastapi.testclient import TestClient
+
+    from sonos_hub.api import create_app
+
+    calls = []
+    monkeypatch.setattr(discovery, "discover", lambda subnet: calls.append(subnet) or [])
+    with TestClient(create_app(gateway=fake, store=store, settings=settings)) as c:
+        assert c.post("/api/discover").json() == {"found": []}
+    assert calls == [settings.subnet]
 
 
 def test_fake_hub_discovers_its_own_home_and_never_the_network(settings, monkeypatch):

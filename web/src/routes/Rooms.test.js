@@ -4,6 +4,7 @@ import { fakeLive } from '../../test/fake-live.svelte.js'
 import { home, track } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
+import { toast as appToast } from '../lib/toast.svelte.js'
 import Rooms from './Rooms.svelte'
 
 vi.mock('../lib/api.js', async (importOriginal) => {
@@ -39,7 +40,7 @@ const card = (name) => cards().find((a) => a.querySelector('h2').textContent.sta
 const labelled = (root, label) => root.querySelector(`[aria-label="${label}"]`)
 const withText = (root, selector, text) =>
   [...root.querySelectorAll(selector)].find((e) => e.textContent.trim() === text)
-const toast = () => target.querySelector('[aria-live]').textContent.trim()
+const toast = () => appToast.text // App.svelte shows it
 
 function click(element) {
   element.click()
@@ -56,6 +57,7 @@ beforeEach(() => {
   target = document.createElement('div')
   document.body.append(target)
   vi.clearAllMocks()
+  appToast.clear()
 })
 
 afterEach(() => {

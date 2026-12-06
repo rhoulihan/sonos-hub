@@ -2,16 +2,13 @@
   // The main screen: a card per group, "All rooms", and a toast when a command fails.
   import { party } from '../lib/api.js'
   import { groupCards, roomsByName } from '../lib/groups.js'
+  import { toast } from '../lib/toast.svelte.js'
   import RoomCard from './RoomCard.svelte'
-  import Toast from './Toast.svelte'
 
   let { live } = $props()
 
   const cards = $derived(groupCards(live.state))
   const rooms = $derived(roomsByName(live.state))
-
-  let toast
-  const report = (error) => toast.report(error)
 
   let partying = $state(false)
 
@@ -20,7 +17,7 @@
     try {
       await party()
     } catch (error) {
-      report(error)
+      toast.report(error)
     } finally {
       partying = false
     }
@@ -41,12 +38,10 @@
 {:else}
   <div class="cards">
     {#each cards as card (card.key)}
-      <RoomCard {card} {rooms} onerror={report} />
+      <RoomCard {card} {rooms} onerror={toast.report} />
     {/each}
   </div>
 {/if}
-
-<Toast bind:this={toast} />
 
 <style>
   .header {

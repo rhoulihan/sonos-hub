@@ -1,28 +1,10 @@
 <script>
-  // A view's toast: a short message above the nav for a few seconds, read out by screen readers.
-  // `report(error)` says why a request failed; `show(text)` says anything else.
-  import { onDestroy } from 'svelte'
-  import { ApiError } from '../lib/api.js'
-  import { errorText } from '../lib/format.js'
-
-  let text = $state('')
-  let timer
-  onDestroy(() => clearTimeout(timer))
-
-  export function show(message) {
-    text = message
-    clearTimeout(timer)
-    timer = setTimeout(() => (text = ''), 4000)
-  }
-
-  export function report(error) {
-    if (!(error instanceof ApiError)) console.error(error) // a bug, not the hub saying no
-    show(errorText(error))
-  }
+  // The app's toast (lib/toast.svelte.js): above the nav, read out by screen readers.
+  import { toast } from '../lib/toast.svelte.js'
 </script>
 
 <div class="region" role="status" aria-live="polite">
-  {#if text}<p class="toast">{text}</p>{/if}
+  {#if toast.text}<p class="toast">{toast.text}</p>{/if}
 </div>
 
 <style>

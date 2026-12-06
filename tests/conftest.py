@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -29,6 +31,13 @@ def ids(fake):
 
 
 @pytest.fixture
+def discover(fake):
+    """POST /api/discover's search for the test apps: the fake's own home, so no test can scan the
+    LAN by accident. A test may set its return_value or side_effect."""
+    return Mock(wraps=fake.discover)
+
+
+@pytest.fixture
 def store(settings):
     s = Store(settings.db_path)
     yield s
@@ -36,16 +45,16 @@ def store(settings):
 
 
 @pytest.fixture
-def client(settings, fake, store):
-    app = create_app(gateway=fake, store=store, settings=settings)
+def client(settings, fake, store, discover):
+    app = create_app(gateway=fake, store=store, settings=settings, discover_speakers=discover)
     with TestClient(app) as c:
         yield c
 
 
 @pytest.fixture
-def deaf_client(settings, fake, store, monkeypatch):
+def deaf_client(settings, fake, store, discover, monkeypatch):
     """A client whose gateway never reports a change, as if every UPnP event were lost."""
     monkeypatch.setattr(fake, "subscribe", lambda on_change: None)
-    app = create_app(gateway=fake, store=store, settings=settings)
+    app = create_app(gateway=fake, store=store, settings=settings, discover_speakers=discover)
     with TestClient(app) as c:
         yield c
