@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import logging
+import os
 import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -12,6 +13,10 @@ from fastapi import FastAPI, Path, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
+from starlette.responses import Response
+from starlette.staticfiles import StaticFiles
+from starlette.types import Scope
 
 from sonos_hub import __version__, discovery
 from sonos_hub.config import Settings
@@ -296,7 +301,35 @@ def create_app(gateway: SonosGateway, store: Store, settings: Settings) -> FastA
     async def clear_queue(coord: str) -> None:
         await command(gateway.clear_queue, coord)
 
+    # -- the SPA -----------------------------------------------------------
+
+    # The router's default, not a mount at "/": it answers only what no route matched, so the API
+    # keeps its 405s and trailing-slash redirects.
+    if os.path.isdir(settings.static_dir):
+        app.router.default = SpaFiles(directory=settings.static_dir)
+    else:
+        _LOG.warning("no SPA at %s: serving the API only", os.path.abspath(settings.static_dir))
+
     return app
+
+
+class SpaFiles(StaticFiles):
+    """The built SPA: a file as itself, any other page path as index.html (the SPA routes by hash).
+
+    Paths under /api and /ws are never pages: they stay a 404.
+    """
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        if path.split(os.sep, 1)[0] in ("api", "ws"):
+            raise HTTPException(status_code=404)
+        try:
+            return await super().get_response(path, scope)
+        except HTTPException as e:
+            if e.status_code != 404:
+                raise
+        index = await super().get_response("index.html", scope)
+        index.headers["Cache-Control"] = "no-cache"  # a redeploy renames the assets it names
+        return index
 
 
 async def _push(

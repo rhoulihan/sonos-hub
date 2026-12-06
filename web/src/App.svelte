@@ -1,0 +1,84 @@
+<script>
+  import { onDestroy } from 'svelte'
+  import { createLive } from './lib/live.svelte.js'
+  import { parseRoute } from './lib/route.js'
+  import Picker from './routes/Picker.svelte'
+  import Queue from './routes/Queue.svelte'
+  import Rooms from './routes/Rooms.svelte'
+  import Settings from './routes/Settings.svelte'
+
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
+  const live = createLive({ url: `${scheme}://${location.host}/ws` })
+  onDestroy(() => live.close())
+
+  let route = $state(parseRoute(location.hash))
+</script>
+
+<svelte:window onhashchange={() => (route = parseRoute(location.hash))} />
+
+{#if !live.connected}
+  <div class="banner" role="status">Reconnecting…</div>
+{/if}
+
+<main>
+  {#if route.name === 'pick'}
+    <Picker {live} coord={route.coord} />
+  {:else if route.name === 'queue'}
+    <Queue {live} coord={route.coord} />
+  {:else if route.name === 'settings'}
+    <Settings />
+  {:else}
+    <Rooms {live} />
+  {/if}
+</main>
+
+<nav>
+  <a href="#/" aria-current={route.name === 'settings' ? undefined : 'page'}>Rooms</a>
+  <a href="#/settings" aria-current={route.name === 'settings' ? 'page' : undefined}>Settings</a>
+</nav>
+
+<style>
+  .banner {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 8px 16px;
+    background: var(--warn-bg);
+    color: var(--warn-text);
+    text-align: center;
+    font-size: 0.9rem;
+  }
+
+  main {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 16px 16px calc(var(--nav-height) + 16px + env(safe-area-inset-bottom));
+  }
+
+  nav {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+
+  nav a {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: var(--nav-height);
+    color: var(--muted);
+    text-decoration: none;
+    font-weight: 500;
+  }
+
+  nav a[aria-current='page'] {
+    color: var(--accent);
+  }
+</style>
