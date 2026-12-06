@@ -1,5 +1,9 @@
+import pytest
+
 from sonos_hub.model import Room, Track
 from sonos_hub.soco_gateway import RawGroup, RawSpeaker, build_state
+
+STREAM = "x-rincon-mp3radio://example.com/stream"
 
 
 def test_stereo_pair_is_one_room():
@@ -23,9 +27,35 @@ def test_empty_metadata_is_none():
 def test_radio_station_name_from_media_info():
     st = build_state(
         [RawSpeaker("P", "3", "Patio", "Connect:Amp", 10, False, True, True)],
-        [RawGroup("P", ["P"], "PLAYING", {"title": "Song"}, {"channel": "Example FM 101.1"}, 10)],
+        [
+            RawGroup(
+                "P",
+                ["P"],
+                "PLAYING",
+                {"title": "Song"},
+                {"uri": STREAM, "channel": "Example FM 101.1"},
+                10,
+            )
+        ],
     )
     assert st.groups[0].track.station == "Example FM 101.1"
+
+
+@pytest.mark.parametrize(
+    ("uri", "station"),
+    [
+        (STREAM, "Example FM"),  # a radio stream: the channel is the station's name
+        ("x-rincon-queue:RINCON_000E58A1B2C601400#0", None),  # the queue: channel is no station
+        ("", None),  # no source at all
+    ],
+)
+def test_station_only_for_a_stream_source(uri, station):
+    media = {"uri": uri, "channel": "Example FM"}
+    st = build_state(
+        [RawSpeaker("P", "3", "Patio", "Connect:Amp", 10, False, True, True)],
+        [RawGroup("P", ["P"], "PLAYING", {"title": "Song"}, media, 10)],
+    )
+    assert st.groups[0].track.station == station
 
 
 def test_offline_speaker_kept_as_offline_room():

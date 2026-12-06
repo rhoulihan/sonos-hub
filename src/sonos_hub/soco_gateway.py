@@ -89,8 +89,16 @@ def _track(track_info: dict, media_info: dict) -> Track:
         album=track_info.get("album") or None,
         art_url=track_info.get("album_art") or None,
         uri=track_info.get("uri") or None,
-        station=media_info.get("channel") or None,  # radio: the station's name
+        station=_station(media_info),
     )
+
+
+def _station(media_info: dict) -> str | None:
+    """A stream's name. SoCo's channel is set for any titled source, so ignore it for the queue."""
+    uri = media_info.get("uri") or ""
+    if not uri or uri.startswith("x-rincon-queue:"):
+        return None
+    return media_info.get("channel") or None
 
 
 # -- topology ----------------------------------------------------------------
@@ -314,8 +322,7 @@ def _idle() -> tuple[str, dict, dict, int]:
 
 
 def _read_topology(zone: SoCo) -> list[TopologyGroup]:
-    # The explicit (empty) argument list matters: without it SoCo first fetches the service's
-    # SCPD to compose the arguments, with a hard-coded 10 s timeout instead of REQUEST_TIMEOUT.
+    # Explicit [] args: else SoCo first fetches the service description with a fixed 10 s timeout.
     response = zone.zoneGroupTopology.GetZoneGroupState([])
     return parse_zone_group_state(response["ZoneGroupState"])
 
