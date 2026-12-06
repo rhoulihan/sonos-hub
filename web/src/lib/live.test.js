@@ -74,6 +74,28 @@ test('connected follows open and close', () => {
   expect(live.connected).toBe(false)
 })
 
+test('reconnecting: not while the first attempt is under way, only once one failed or dropped', () => {
+  const live = createLive({ url: 'ws://x/ws', WebSocketImpl: WS, backoff: [1000] })
+  expect(live.reconnecting).toBe(false) // first load: no banner flash
+  socks[0].onclose() // the first attempt failed
+  expect(live.reconnecting).toBe(true)
+  vi.advanceTimersByTime(1000)
+  expect(live.reconnecting).toBe(true) // still true while the retry is under way
+  socks[1].onopen()
+  expect(live.reconnecting).toBe(false)
+  socks[1].onclose() // an open socket dropped
+  expect(live.reconnecting).toBe(true)
+})
+
+test('a first connection that opens is never reconnecting', () => {
+  const live = createLive({ url: 'ws://x/ws', WebSocketImpl: WS })
+  const reconnecting = watch(() => live.reconnecting)
+  socks[0].onopen()
+  flushSync()
+  expect(reconnecting.seen).toEqual([false])
+  reconnecting.stop()
+})
+
 test('state replaced on message', () => {
   const live = createLive({ url: 'ws://x/ws', WebSocketImpl: WS })
   socks[0].onopen()
@@ -104,6 +126,7 @@ test('a component sees connected and state change', () => {
   const live = createLive({ url: 'ws://x/ws', WebSocketImpl: WS })
   const connected = watch(() => live.connected)
   const volume = watch(() => live.state?.rooms.a.volume)
+  const reconnecting = watch(() => live.reconnecting)
   socks[0].onopen()
   message(socks[0], { type: 'state', state: { rooms: { a: { volume: 10 } }, groups: [] } })
   flushSync()
@@ -113,8 +136,10 @@ test('a component sees connected and state change', () => {
   flushSync()
   expect(connected.seen).toEqual([false, true, false])
   expect(volume.seen).toEqual([undefined, 10, 20])
+  expect(reconnecting.seen).toEqual([false, true])
   connected.stop()
   volume.stop()
+  reconnecting.stop()
 })
 
 test('close() closes the socket and stops reconnecting', () => {
@@ -126,12 +151,14 @@ test('close() closes the socket and stops reconnecting', () => {
   socks[0].onclose?.() // the browser's close event, arriving later
   vi.advanceTimersByTime(60_000)
   expect(socks.length).toBe(1)
+  expect(live.reconnecting).toBe(false)
 })
 
 test('close() cancels a pending reconnect', () => {
   const live = createLive({ url: 'ws://x/ws', WebSocketImpl: WS, backoff: [1000] })
   socks[0].onclose()
   live.close()
+  expect(live.reconnecting).toBe(false)
   vi.advanceTimersByTime(60_000)
   expect(socks.length).toBe(1)
 })
@@ -144,8 +171,9 @@ test('a socket that cannot be built is retried like a closed one', () => {
       super(url)
     }
   }
-  createLive({ url: 'ws://x/ws', WebSocketImpl: Flaky, backoff: [1000] })
+  const live = createLive({ url: 'ws://x/ws', WebSocketImpl: Flaky, backoff: [1000] })
   expect(socks.length).toBe(0)
+  expect(live.reconnecting).toBe(true)
   vi.advanceTimersByTime(1000)
   expect(socks.length).toBe(1)
 })

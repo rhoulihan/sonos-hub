@@ -2,6 +2,9 @@
  * The hub's live state: a WebSocket that receives the full SystemState on connect and on every
  * change. It reconnects forever, waiting each `backoff` step in turn (the last one repeats), and
  * starts the steps over once a socket opens.
+ *
+ * `reconnecting` is true from a failed or dropped connection until a socket opens again; unlike
+ * `!connected` it is false while the very first attempt is under way, so the UI does not flash.
  */
 export function createLive({
   url,
@@ -10,6 +13,7 @@ export function createLive({
 }) {
   let state = $state(null) // the last snapshot; kept while reconnecting
   let connected = $state(false)
+  let reconnecting = $state(false)
   let socket = null
   let retry = null
   let attempt = 0
@@ -26,6 +30,7 @@ export function createLive({
     socket.onopen = () => {
       attempt = 0
       connected = true
+      reconnecting = false
     }
     socket.onmessage = (event) => {
       const message = JSON.parse(event.data)
@@ -39,6 +44,7 @@ export function createLive({
   }
 
   function reconnectLater() {
+    reconnecting = true
     const delay = backoff[Math.min(attempt, backoff.length - 1)]
     attempt += 1
     retry = setTimeout(connect, delay)
@@ -53,12 +59,16 @@ export function createLive({
     get connected() {
       return connected
     },
+    get reconnecting() {
+      return reconnecting
+    },
     /** Close the socket for good: no more reconnects. */
     close() {
       closed = true
       clearTimeout(retry)
       socket?.close()
       connected = false
+      reconnecting = false
     },
   }
 }

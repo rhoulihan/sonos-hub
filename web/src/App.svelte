@@ -12,11 +12,13 @@
   onDestroy(() => live.close())
 
   let route = $state(parseRoute(location.hash))
+  // The nav tab a route belongs to: Picker and Queue are reached from Rooms.
+  const tab = $derived(route.name === 'settings' ? 'settings' : 'rooms')
 </script>
 
 <svelte:window onhashchange={() => (route = parseRoute(location.hash))} />
 
-{#if !live.connected}
+{#if live.reconnecting}
   <div class="banner" role="status">Reconnecting…</div>
 {/if}
 
@@ -33,8 +35,8 @@
 </main>
 
 <nav>
-  <a href="#/" aria-current={route.name === 'settings' ? undefined : 'page'}>Rooms</a>
-  <a href="#/settings" aria-current={route.name === 'settings' ? 'page' : undefined}>Settings</a>
+  <a class="tab" href="#/" aria-current={tab === 'rooms' ? 'page' : undefined}>Rooms</a>
+  <a class="tab" href="#/settings" aria-current={tab === 'settings' ? 'page' : undefined}>Settings</a>
 </nav>
 
 <style>
@@ -68,7 +70,7 @@
     border-top: 1px solid var(--border);
   }
 
-  nav a {
+  .tab {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -78,7 +80,7 @@
     font-weight: 500;
   }
 
-  nav a[aria-current='page'] {
+  .tab[aria-current='page'] {
     color: var(--accent);
   }
 </style>

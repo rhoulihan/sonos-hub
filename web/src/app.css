@@ -1,3 +1,5 @@
+/* Chrome 69 target (Tizen TV): no descendant selectors in a component <style> (Svelte scopes them
+   with :where(), which Chrome 69 drops); use single-compound class selectors. */
 :root {
   color-scheme: light dark;
   --bg: #f5f5f4;
