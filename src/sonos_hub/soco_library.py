@@ -6,6 +6,8 @@ argument-less call, and that fetches a service description with a fixed 10 s tim
 already sends these to the coordinator, so the check buys nothing.
 """
 
+from xml.sax.saxutils import escape
+
 from soco import SoCo
 from soco.data_structures import DidlContainer, DidlFavorite, DidlObject
 from soco.data_structures_entry import from_didl_string
@@ -21,9 +23,19 @@ FAVORITES_LIMIT = 1000  # favorites read, in one Browse
 _INSTANCE = ("InstanceID", 0)
 _PLAY_ARGS = [_INSTANCE, ("Speed", 1)]  # what SoCo's play() sends
 
-# SoCo's play_uri without @only_on_master: it builds the radio metadata and the force_radio URI,
-# then sets the transport URI. Called with start=False, since its play() is checked as well.
-_set_uri = SoCo.play_uri.__wrapped__
+# The metadata SoCo's play_uri() sends with a title: Sonos shows the URI as a radio station of
+# that name (TuneIn's service descriptor).
+_TITLED_DIDL = (
+    '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" '
+    'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" '
+    'xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" '
+    'xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">'
+    '<item id="R:0/0/0" parentID="R:0/0" restricted="true">'
+    "<dc:title>{title}</dc:title><upnp:class>"
+    "object.item.audioItem.audioBroadcast</upnp:class><desc "
+    'id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:'
+    'metadata-1-0/">SA_RINCON65031_</desc></item></DIDL-Lite>'
+)
 
 
 # -- favorites ---------------------------------------------------------------------------------
@@ -68,7 +80,7 @@ def play_favorite(zone: SoCo, coordinator_uuid: str, favorite_id: str) -> None:
         )
         _play_queue_at(zone, coordinator_uuid, int(reply["FirstTrackNumberEnqueued"]))
     else:
-        _set_uri(zone, uri, meta, start=False)
+        _set_source(zone, uri, meta)
         _play(zone)
 
 
@@ -90,9 +102,21 @@ def _is_container(favorite: DidlFavorite) -> bool:
 
 
 def play_uri(zone: SoCo, uri: str, title: str, radio: bool) -> None:
-    """Play `uri` titled `title`; `radio` plays it as a radio stream (SoCo's force_radio)."""
-    _set_uri(zone, uri, title=title, start=False, force_radio=radio)
+    """Play `uri`, shown as a radio station named `title`, as SoCo's play_uri(uri, title=title).
+
+    With `radio`, an http stream is sent as x-rincon-mp3radio:, as SoCo's force_radio does, so
+    Sonos plays it as radio. An https stream is sent as it is: that rewrite would drop its TLS.
+    """
+    if radio and not uri.startswith("https://") and (colon := uri.find(":")) > 0:
+        uri = f"x-rincon-mp3radio{uri[colon:]}"
+    _set_source(zone, uri, _TITLED_DIDL.format(title=escape(title)) if title else "")
     _play(zone)
+
+
+def _set_source(zone: SoCo, uri: str, meta: str = "") -> None:
+    zone.avTransport.SetAVTransportURI(
+        [_INSTANCE, ("CurrentURI", uri), ("CurrentURIMetaData", meta)]
+    )
 
 
 def _play(zone: SoCo) -> None:
@@ -153,7 +177,7 @@ def clear_queue(zone: SoCo) -> None:
 
 def _play_queue_at(zone: SoCo, coordinator_uuid: str, track_number: int) -> None:
     """Make the queue the source and play it from `track_number` (1-based)."""
-    _set_uri(zone, f"x-rincon-queue:{coordinator_uuid}#0", start=False)
+    _set_source(zone, f"x-rincon-queue:{coordinator_uuid}#0")
     zone.avTransport.Seek([_INSTANCE, ("Unit", "TRACK_NR"), ("Target", track_number)])
     _play(zone)
 

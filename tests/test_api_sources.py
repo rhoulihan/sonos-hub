@@ -136,6 +136,43 @@ def test_invalid_station_422_and_nothing_stored(client, store, body):
     assert store.stations() == []
 
 
+BAD_URLS = [
+    " http://example.com/stream",
+    "http://example.com/stream ",
+    "http://example.com/my stream",
+    "http://example.com/stream\n",
+    "http://example.com/\tstream",
+    "HTTP://example.com/stream",
+    "http:///stream",  # no host
+    "http://:8000/stream",  # a port, no host
+    "https//example.com/stream",
+    "//example.com/stream",
+    "data:image/png;base64,AAAA",
+]
+
+
+@pytest.mark.parametrize("url", BAD_URLS)
+@pytest.mark.parametrize("field", ["url", "logo_url"])
+def test_station_urls_must_be_plain_http_or_https(client, store, field, url):
+    body = {**STATION, "logo_url": "https://example.com/logo.png", field: url}
+    assert client.post("/api/stations", json=body).status_code == 422
+    assert store.stations() == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://example.com/stream", "https://example.com:8443/live.aac?id=1", "http://10.0.0.5/s"],
+)
+def test_station_urls_accepted_as_given(client, url):
+    body = {"name": "x", "url": url, "logo_url": url}
+    station = client.post("/api/stations", json=body).json()
+    assert (station["url"], station["logo_url"]) == (url, url)
+
+
+def test_station_logo_may_be_null(client):
+    assert client.post("/api/stations", json={**STATION, "logo_url": None}).status_code == 201
+
+
 def test_update_with_a_bad_url_422_and_the_station_is_unchanged(client, store):
     station = client.post("/api/stations", json=STATION).json()
     r = client.put(f"/api/stations/{station['id']}", json={"name": "x", "url": "ftp://x"})

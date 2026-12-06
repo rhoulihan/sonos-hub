@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from xml.sax.saxutils import escape
 
 import pytest
+from soco import SoCo
 from soco.music_library import MusicLibrary
 
 from sonos_hub import soco_library
@@ -253,22 +254,48 @@ def test_playing_a_favorite_with_nothing_to_play_is_not_supported():
 # -- playing a URI -----------------------------------------------------------------------------
 
 
-def test_radio_uri_plays_as_a_radio_stream_titled_with_its_name():
+def _soco_play_uri(uri: str, title: str, force_radio: bool) -> list:
+    """The SetAVTransportURI arguments SoCo's own play_uri(uri, title=...) sends."""
+    zone = Coordinator()
+    SoCo.play_uri.__wrapped__(zone, uri, title=title, start=False, force_radio=force_radio)
+    ((action, args),) = zone.sent
+    assert action == "SetAVTransportURI"
+    return args
+
+
+def test_http_station_plays_as_with_socos_force_radio():
     zone = Coordinator()
     soco_library.play_uri(zone, "http://example.com/stream", "Example FM & Co", radio=True)
-    (action, args), play = zone.sent
-    assert (action, play) == ("SetAVTransportURI", PLAY)
-    _, (_, uri), (_, meta) = args
-    assert uri == "x-rincon-mp3radio://example.com/stream"  # SoCo's force_radio
-    assert "<dc:title>Example FM &amp; Co</dc:title>" in meta
-    assert "object.item.audioItem.audioBroadcast" in meta
+    expected = _soco_play_uri("http://example.com/stream", "Example FM & Co", force_radio=True)
+    assert zone.sent == [("SetAVTransportURI", expected), PLAY]
+    assert expected[1] == ("CurrentURI", "x-rincon-mp3radio://example.com/stream")
 
 
-def test_plain_uri_keeps_its_scheme():
+def test_https_station_keeps_its_url_and_shows_as_a_radio_station():
     zone = Coordinator()
-    soco_library.play_uri(zone, "https://example.com/song.mp3", "Song", radio=False)
-    assert zone.sent[0][1][1] == ("CurrentURI", "https://example.com/song.mp3")
-    assert zone.sent[1] == PLAY
+    soco_library.play_uri(zone, "https://example.com/stream?id=1", "Example FM & Co", radio=True)
+    radio_meta = _soco_play_uri("http://example.com/stream", "x", force_radio=True)[2][1]
+    assert zone.sent == [
+        (
+            "SetAVTransportURI",
+            [
+                ("InstanceID", 0),
+                ("CurrentURI", "https://example.com/stream?id=1"),
+                ("CurrentURIMetaData", radio_meta.replace(">x<", ">Example FM &amp; Co<")),
+            ],
+        ),
+        PLAY,
+    ]
+    assert "<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>" in radio_meta
+
+
+@pytest.mark.parametrize("title", ["Song", ""])
+def test_plain_uri_plays_as_with_socos_play_uri(title):
+    zone = Coordinator()
+    soco_library.play_uri(zone, "https://example.com/song.mp3", title, radio=False)
+    expected = _soco_play_uri("https://example.com/song.mp3", title, force_radio=False)
+    assert zone.sent == [("SetAVTransportURI", expected), PLAY]
+    assert expected[1] == ("CurrentURI", "https://example.com/song.mp3")
 
 
 # -- the queue ---------------------------------------------------------------------------------

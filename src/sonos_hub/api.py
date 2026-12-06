@@ -57,13 +57,19 @@ class StationRef(_Body):
 class StationBody(_Body):
     name: str = Field(min_length=1)
     url: str
-    logo_url: str | None = None
+    logo_url: str | None = None  # an <img src> in the UI
 
-    @field_validator("url")
+    @field_validator("url", "logo_url")
     @classmethod
-    def _http_stream(cls, url: str) -> str:
-        parts = urlsplit(url)
-        if parts.scheme not in ("http", "https") or not parts.netloc:
+    def _http_url(cls, url: str | None) -> str | None:
+        """An http:// or https:// URL with a host, taken as given: whitespace anywhere is refused."""
+        if url is None:
+            return url
+        if (
+            any(c.isspace() for c in url)
+            or not url.startswith(("http://", "https://"))
+            or not urlsplit(url).hostname
+        ):
             raise ValueError("must be an http:// or https:// URL")
         return url
 

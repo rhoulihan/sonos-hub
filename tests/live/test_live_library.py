@@ -2,7 +2,6 @@
 
 import pytest
 
-from sonos_hub.discovery import discover
 from sonos_hub.model import Favorite, QueueItem
 from sonos_hub.soco_gateway import SocoGateway
 
@@ -10,11 +9,9 @@ pytestmark = pytest.mark.live
 
 
 @pytest.fixture
-def gateway(live_subnet) -> SocoGateway:
-    """A gateway loaded like the hub at startup, with its first snapshot taken."""
-    rows = [(s.uuid, s.ip, s.name, s.model) for s in discover(live_subnet)]
-    gateway = SocoGateway(1401, lambda: rows)
-    gateway.load([(uuid, ip) for uuid, ip, _, _ in rows])
+def gateway(live_gateway) -> SocoGateway:
+    """A gateway loaded like the hub at startup, with its first snapshot taken; closed after."""
+    gateway = live_gateway()
     gateway.snapshot()
     return gateway
 
