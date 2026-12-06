@@ -176,7 +176,7 @@ def test_upsert_same_uuid_new_ip_updates_not_duplicates(tmp_path):
 
 def test_station_crud(tmp_path):
     s = Store(str(tmp_path/"h.db"))
-    st = s.add_station("KUTX", "https://kut.streamguys1.com/kutx-web")
+    st = s.add_station("Example FM", "http://example.com/stream")
     assert s.stations() == [st]
     s.delete_station(st.id)
     assert s.stations() == []
@@ -256,8 +256,8 @@ def test_empty_metadata_is_none():
 
 def test_radio_station_name_from_media_info():
     st = build_state([RawSpeaker("P","3","Patio","Connect:Amp",10,False,True,True)],
-                     [RawGroup("P",["P"],"PLAYING",{"title":"Song"},{"channel":"KUTX 98.9"},10)])
-    assert st.groups[0].track.station == "KUTX 98.9"
+                     [RawGroup("P",["P"],"PLAYING",{"title":"Song"},{"channel":"Example FM 101.1"},10)])
+    assert st.groups[0].track.station == "Example FM 101.1"
 
 def test_offline_speaker_kept_as_offline_room():
     st = build_state([RawSpeaker("P","3","Patio","Connect:Amp",10,False,True,False)], [RawGroup("P",["P"],"STOPPED",{},{},10)])
@@ -353,9 +353,9 @@ def test_ws_sends_snapshot_on_connect_and_after_command(client, ids):
 - [ ] **Step 1: Write failing tests** (FakeGateway records calls in `fake.calls`)
 ```python
 def test_play_station_uses_radio(client, ids, fake, store):
-    st = client.post("/api/stations", json={"name":"KUTX","url":"https://kut.streamguys1.com/kutx-web"}).json()
+    st = client.post("/api/stations", json={"name":"Example FM","url":"http://example.com/stream"}).json()
     client.post(f"/api/groups/{ids['Patio']}/station", json={"id": st["id"]})
-    assert fake.calls[-1] == ("play_uri", ids["Patio"], "https://kut.streamguys1.com/kutx-web", "KUTX", True)
+    assert fake.calls[-1] == ("play_uri", ids["Patio"], "http://example.com/stream", "Example FM", True)
 def test_station_bad_url_422(client): assert client.post("/api/stations", json={"name":"x","url":"ftp://x"}).status_code == 422
 def test_queue_move(client, ids, fake): ...  # seed 3 items; move 0→2; GET queue titles order
 def test_favorites_list(client): assert len(client.get("/api/favorites").json()) == 2
@@ -412,7 +412,7 @@ test('ApiError carries room on 503', async () => { /* mock fetch 503 {"error":"u
 
 - [ ] **Step 1: Write failing tests**
 ```js
-test('station first', () => expect(nowPlaying({station:'KUTX', title:'Song'})).toEqual({line1:'KUTX', line2:'Song'}))
+test('station first', () => expect(nowPlaying({station:'Example FM', title:'Song'})).toEqual({line1:'Example FM', line2:'Song'}))
 test('nothing playing', () => expect(nowPlaying({})).toEqual({line1:'Nothing playing', line2:''}))
 test('title with artist and album', () => expect(nowPlaying({title:'T', artist:'A', album:'B'})).toEqual({line1:'T', line2:'A — B'}))
 ```
