@@ -5,11 +5,12 @@ import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Any
+from typing import Annotated, Any
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Path, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from sonos_hub import __version__, discovery
@@ -22,6 +23,7 @@ from sonos_hub.gateway import (
     UnknownItem,
     UnknownRoom,
 )
+from sonos_hub.model import Station
 from sonos_hub.state_hub import StateHub
 from sonos_hub.store import Store
 
@@ -42,6 +44,40 @@ class MuteBody(_Body):
 
 class JoinBody(_Body):
     coordinator: str  # the uuid of the group's coordinator
+
+
+class FavoriteBody(_Body):
+    id: str  # a Sonos favorite's item id, e.g. "FV:2/3"
+
+
+class StationRef(_Body):
+    id: int
+
+
+class StationBody(_Body):
+    name: str = Field(min_length=1)
+    url: str
+    logo_url: str | None = None
+
+    @field_validator("url")
+    @classmethod
+    def _http_stream(cls, url: str) -> str:
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise ValueError("must be an http:// or https:// URL")
+        return url
+
+
+QueueIndex = Annotated[int, Field(ge=0)]
+
+
+class QueueIndexBody(_Body):
+    index: QueueIndex
+
+
+class QueueMoveBody(_Body):
+    index: QueueIndex
+    new_index: QueueIndex  # where the entry ends up, as in a Python list
 
 
 async def gateway_error(request: Request, exc: Exception) -> JSONResponse:
@@ -81,10 +117,14 @@ def create_app(gateway: SonosGateway, store: Store, settings: Settings) -> FastA
     def hub() -> StateHub:
         return app.state.hub
 
-    async def command(action: Callable[..., None], *args: object) -> None:
-        """Run a gateway command, then refresh, so the state is current even if no event comes."""
+    async def call[T](action: Callable[..., T], *args: object) -> T:
+        """Run a gateway call in the threadpool; its 503 comes with the room shown offline.
+
+        On SpeakerUnreachable the state is refreshed before the error goes on, so the room shows
+        offline even if no event comes.
+        """
         try:
-            await run_in_threadpool(action, *args)
+            return await run_in_threadpool(action, *args)
         except SpeakerUnreachable:
             # The gateway now holds the speaker down, so this reading skips it and is quick.
             try:
@@ -92,6 +132,10 @@ def create_app(gateway: SonosGateway, store: Store, settings: Settings) -> FastA
             except Exception:  # noqa: BLE001 -- the 503 matters more than a fresh state
                 _LOG.exception("state refresh after an unreachable room failed")
             raise
+
+    async def command(action: Callable[..., None], *args: object) -> None:
+        """Run a gateway command, then refresh, so the state is current even if no event comes."""
+        await call(action, *args)
         await hub().refresh()
 
     @app.get("/api/health")
@@ -183,6 +227,68 @@ def create_app(gateway: SonosGateway, store: Store, settings: Settings) -> FastA
     @app.post("/api/party", status_code=204)
     async def party() -> None:
         await command(gateway.party)
+
+    # -- favorites and radio stations --------------------------------------
+
+    @app.get("/api/favorites")
+    async def favorites() -> list[dict[str, Any]]:
+        return [f.to_dict() for f in await call(gateway.favorites)]
+
+    @app.post("/api/groups/{coord}/favorite", status_code=204)
+    async def play_favorite(coord: str, body: FavoriteBody) -> None:
+        await command(gateway.play_favorite, coord, body.id)
+
+    # The store's calls are quick SQLite statements: plain `def` routes run in the threadpool.
+
+    @app.get("/api/stations")
+    def stations() -> list[dict[str, Any]]:
+        return [s.to_dict() for s in store.stations()]
+
+    @app.post("/api/stations", status_code=201)
+    def add_station(body: StationBody) -> dict[str, Any]:
+        return store.add_station(body.name, body.url, body.logo_url).to_dict()
+
+    @app.put("/api/stations/{station_id}")
+    def update_station(station_id: int, body: StationBody) -> dict[str, Any]:
+        store.update_station(station_id, body.name, body.url, body.logo_url)
+        return Station(station_id, body.name, body.url, body.logo_url).to_dict()
+
+    @app.delete("/api/stations/{station_id}", status_code=204)
+    def delete_station(station_id: int) -> None:
+        store.delete_station(station_id)
+
+    def station(station_id: int) -> Station:
+        found = next((s for s in store.stations() if s.id == station_id), None)
+        if found is None:
+            raise UnknownItem(station_id)
+        return found
+
+    @app.post("/api/groups/{coord}/station", status_code=204)
+    async def play_station(coord: str, body: StationRef) -> None:
+        st = await run_in_threadpool(station, body.id)
+        await command(gateway.play_uri, coord, st.url, st.name, True)
+
+    # -- the queue of the room's group -------------------------------------
+
+    @app.get("/api/groups/{coord}/queue")
+    async def queue(coord: str) -> list[dict[str, Any]]:
+        return [item.to_dict() for item in await call(gateway.queue, coord)]
+
+    @app.post("/api/groups/{coord}/queue/play", status_code=204)
+    async def play_from_queue(coord: str, body: QueueIndexBody) -> None:
+        await command(gateway.play_from_queue, coord, body.index)
+
+    @app.post("/api/groups/{coord}/queue/move", status_code=204)
+    async def move_in_queue(coord: str, body: QueueMoveBody) -> None:
+        await command(gateway.move_in_queue, coord, body.index, body.new_index)
+
+    @app.delete("/api/groups/{coord}/queue/{index}", status_code=204)
+    async def remove_from_queue(coord: str, index: Annotated[int, Path(ge=0)]) -> None:
+        await command(gateway.remove_from_queue, coord, index)
+
+    @app.delete("/api/groups/{coord}/queue", status_code=204)
+    async def clear_queue(coord: str) -> None:
+        await command(gateway.clear_queue, coord)
 
     return app
 

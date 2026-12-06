@@ -34,12 +34,21 @@ class _Group:
 
 
 class FakeGateway:
+    """The placeholder home in memory.
+
+    `offline` rooms raise SpeakerUnreachable; every mutation is appended to `calls` as
+    (method name, *arguments). A queue belongs to a group: `queues` keeps it under the group's
+    coordinator, and a queue call addressed to any room of the group acts on it. When the
+    coordinator leaves, the group's queue passes to the new coordinator; a room that leaves a
+    group, or joins another, has no queue of its own until it leads a group again.
+    """
+
     def __init__(self, seed: str = "home") -> None:
         if seed != "home":
             raise ValueError(f"unknown seed: {seed!r}")
         self.offline: set[str] = set()
         self.calls: list[tuple] = []
-        self.queues: dict[str, list[QueueItem]] = {}
+        self.queues: dict[str, list[QueueItem]] = {}  # keyed by group coordinator
         self._favorites = list(_FAVORITES)
         self._rooms = {
             uuid: Room(uuid, name, model, ip, 20, False, True, (uuid,))
@@ -72,8 +81,8 @@ class FakeGateway:
 
     def queue(self, coord: str) -> list[QueueItem]:
         with self._lock:
-            self._check(coord)
-            return [replace(item, index=i) for i, item in enumerate(self.queues.get(coord, []))]
+            items = self.queues.get(self._leader(coord), [])
+            return [replace(item, index=i) for i, item in enumerate(items)]
 
     # -- mutations ---------------------------------------------------------
 
@@ -143,35 +152,39 @@ class FakeGateway:
                     self._detach(uuid)
                     target.members.append(uuid)
 
+    # Favorites, streams and the queue are the group's, so these go to its coordinator.
+
     def play_favorite(self, coord: str, favorite_id: str) -> None:
-        with self._mutation("play_favorite", coord, favorite_id, rooms=(coord,)):
+        with self._mutation("play_favorite", coord, favorite_id):
+            leader = self._leader(coord)
             fav = next((f for f in self._favorites if f.id == favorite_id), None)
             if fav is None:
                 raise UnknownItem(favorite_id)
-            self._start(coord, Track(title=fav.title, art_url=fav.art_url))
+            self._start(leader, Track(title=fav.title, art_url=fav.art_url))
 
     def play_uri(self, coord: str, uri: str, title: str, radio: bool) -> None:
-        with self._mutation("play_uri", coord, uri, title, radio, rooms=(coord,)):
+        with self._mutation("play_uri", coord, uri, title, radio):
             track = Track(uri=uri, station=title) if radio else Track(title=title, uri=uri)
-            self._start(coord, track)
+            self._start(self._leader(coord), track)
 
     def play_from_queue(self, coord: str, index: int) -> None:
-        with self._mutation("play_from_queue", coord, index, rooms=(coord,)):
-            item = self._queue_items(coord, index)[index]
-            self._start(coord, Track(title=item.title, artist=item.artist, art_url=item.art_url))
+        with self._mutation("play_from_queue", coord, index):
+            leader = self._leader(coord)
+            item = self._queue_items(leader, index)[index]
+            self._start(leader, Track(title=item.title, artist=item.artist, art_url=item.art_url))
 
     def remove_from_queue(self, coord: str, index: int) -> None:
-        with self._mutation("remove_from_queue", coord, index, rooms=(coord,)):
-            del self._queue_items(coord, index)[index]
+        with self._mutation("remove_from_queue", coord, index):
+            del self._queue_items(self._leader(coord), index)[index]
 
     def move_in_queue(self, coord: str, index: int, new_index: int) -> None:
-        with self._mutation("move_in_queue", coord, index, new_index, rooms=(coord,)):
-            items = self._queue_items(coord, index, new_index)
+        with self._mutation("move_in_queue", coord, index, new_index):
+            items = self._queue_items(self._leader(coord), index, new_index)
             items.insert(new_index, items.pop(index))
 
     def clear_queue(self, coord: str) -> None:
-        with self._mutation("clear_queue", coord, rooms=(coord,)):
-            self.queues[coord] = []
+        with self._mutation("clear_queue", coord):
+            self.queues[self._leader(coord)] = []
 
     # -- events ------------------------------------------------------------
 
@@ -201,6 +214,14 @@ class FakeGateway:
             if uuid in self.offline:
                 raise SpeakerUnreachable(self._rooms[uuid].name)
 
+    def _leader(self, uuid: str) -> str:
+        """The coordinator of room `uuid`'s group, checked like a room a command goes to."""
+        if uuid not in self._rooms:
+            raise UnknownRoom(uuid)
+        leader = self._group_of(uuid).coordinator
+        self._check(leader)
+        return leader
+
     def _queue_items(self, coord: str, *indexes: int) -> list[QueueItem]:
         """The coordinator's queue, after checking every index addresses an existing entry."""
         items = self.queues.setdefault(coord, [])
@@ -213,12 +234,15 @@ class FakeGateway:
         return next(g for g in self._groups if uuid in g.members)
 
     def _detach(self, uuid: str) -> None:
+        """Take a room out of its group; the group keeps its queue, the room leaves without one."""
         group = self._group_of(uuid)
         group.members.remove(uuid)
+        queue = self.queues.pop(uuid, [])
         if not group.members:
             self._groups.remove(group)
         elif group.coordinator == uuid:
             group.coordinator = group.members[0]
+            self.queues[group.coordinator] = queue
 
     def _start(self, coord: str, track: Track) -> None:
         group = self._group_of(coord)

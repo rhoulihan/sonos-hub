@@ -1,0 +1,184 @@
+"""Sonos Favorites, the queue and playing a URI, as functions of a group coordinator's SoCo.
+
+Every UPnP action goes out with its explicit argument list. SoCo's own play_uri(), add_to_queue(),
+play_from_queue() and the queue edits first check is_coordinator, which polls the topology with an
+argument-less call, and that fetches a service description with a fixed 10 s timeout. The gateway
+already sends these to the coordinator, so the check buys nothing.
+"""
+
+from soco import SoCo
+from soco.data_structures import DidlContainer, DidlFavorite, DidlObject
+from soco.data_structures_entry import from_didl_string
+from soco.exceptions import DIDLMetadataError
+
+from sonos_hub.gateway import NotSupported, UnknownItem
+from sonos_hub.model import Favorite, QueueItem
+
+QUEUE_PAGE = 100  # queue entries per Browse
+QUEUE_LIMIT = 1000  # entries listed at most; a longer queue is listed up to here
+FAVORITES_LIMIT = 1000  # favorites read, in one Browse
+
+_INSTANCE = ("InstanceID", 0)
+_PLAY_ARGS = [_INSTANCE, ("Speed", 1)]  # what SoCo's play() sends
+
+# SoCo's play_uri without @only_on_master: it builds the radio metadata and the force_radio URI,
+# then sets the transport URI. Called with start=False, since its play() is checked as well.
+_set_uri = SoCo.play_uri.__wrapped__
+
+
+# -- favorites ---------------------------------------------------------------------------------
+
+
+def favorites(zone: SoCo) -> list[Favorite]:
+    """The household's Sonos Favorites (FV:2) that can be played, with absolute art URLs.
+
+    One without a resource is left out: a service shortcut, which the Sonos app opens as a folder.
+    """
+    return [
+        Favorite(f.item_id, f.title, getattr(f, "album_art_uri", None) or None)
+        for f in _sonos_favorites(zone)
+        if f.resources
+    ]
+
+
+def play_favorite(zone: SoCo, coordinator_uuid: str, favorite_id: str) -> None:
+    """Play a favorite on the group. UnknownItem if no favorite has that id, NotSupported if it
+    has no resource to play.
+
+    A playlist or album (any container) is added to the end of the queue and the queue played
+    from its first track; anything else (a radio station, a stream, a single track) becomes the
+    group's source, with the favorite's own metadata.
+    """
+    favorite = next((f for f in _sonos_favorites(zone) if f.item_id == favorite_id), None)
+    if favorite is None:
+        raise UnknownItem(favorite_id)
+    if not favorite.resources:
+        raise NotSupported(f"favorite {favorite_id} has nothing to play")
+    uri = favorite.resources[0].uri
+    meta = getattr(favorite, "resource_meta_data", None) or ""
+    if _is_container(favorite):
+        reply = zone.avTransport.AddURIToQueue(
+            [
+                _INSTANCE,
+                ("EnqueuedURI", uri),
+                ("EnqueuedURIMetaData", meta),
+                ("DesiredFirstTrackNumberEnqueued", 0),  # at the end
+                ("EnqueueAsNext", 0),
+            ]
+        )
+        _play_queue_at(zone, coordinator_uuid, int(reply["FirstTrackNumberEnqueued"]))
+    else:
+        _set_uri(zone, uri, meta, start=False)
+        _play(zone)
+
+
+def _sonos_favorites(zone: SoCo) -> list[DidlFavorite]:
+    return list(
+        zone.music_library.get_sonos_favorites(max_items=FAVORITES_LIMIT, full_album_art_uri=True)
+    )
+
+
+def _is_container(favorite: DidlFavorite) -> bool:
+    """Whether the favorite's metadata (its resMD) names a container; without any, it is not."""
+    try:
+        return isinstance(favorite.reference, DidlContainer)
+    except DIDLMetadataError:
+        return False
+
+
+# -- playing a URI -----------------------------------------------------------------------------
+
+
+def play_uri(zone: SoCo, uri: str, title: str, radio: bool) -> None:
+    """Play `uri` titled `title`; `radio` plays it as a radio stream (SoCo's force_radio)."""
+    _set_uri(zone, uri, title=title, start=False, force_radio=radio)
+    _play(zone)
+
+
+def _play(zone: SoCo) -> None:
+    zone.avTransport.Play(_PLAY_ARGS)
+
+
+# -- the queue ---------------------------------------------------------------------------------
+
+
+def queue(zone: SoCo) -> list[QueueItem]:
+    """The group's queue, page by page, up to QUEUE_LIMIT entries."""
+    items: list[DidlObject] = []
+    while len(items) < QUEUE_LIMIT:
+        reply = _browse_queue(zone, len(items), min(QUEUE_PAGE, QUEUE_LIMIT - len(items)))
+        page = from_didl_string(reply["Result"]) if reply["Result"] else []
+        items += page
+        if not page or len(items) >= int(reply["TotalMatches"]):
+            break
+    return [
+        QueueItem(index, item.title, getattr(item, "creator", None) or None, _art(zone, item))
+        for index, item in enumerate(items)
+    ]
+
+
+def play_from_queue(zone: SoCo, coordinator_uuid: str, index: int) -> None:
+    _check_indexes(zone, index)
+    _play_queue_at(zone, coordinator_uuid, index + 1)
+
+
+def remove_from_queue(zone: SoCo, index: int) -> None:
+    _check_indexes(zone, index)
+    zone.avTransport.RemoveTrackFromQueue(
+        [_INSTANCE, ("ObjectID", f"Q:0/{index + 1}"), ("UpdateID", 0)]
+    )
+
+
+def move_in_queue(zone: SoCo, index: int, new_index: int) -> None:
+    """Move entry `index` so that it ends up at `new_index`, as in a Python list."""
+    _check_indexes(zone, index, new_index)
+    if index == new_index:
+        return
+    # Sonos inserts before an entry of the queue as it was before the move (SoCo does the same).
+    insert_before = new_index + 1 if new_index > index else new_index
+    zone.avTransport.ReorderTracksInQueue(
+        [
+            _INSTANCE,
+            ("StartingIndex", index + 1),
+            ("NumberOfTracks", 1),
+            ("InsertBefore", insert_before + 1),
+            ("UpdateID", 0),
+        ]
+    )
+
+
+def clear_queue(zone: SoCo) -> None:
+    zone.avTransport.RemoveAllTracksFromQueue([_INSTANCE])
+
+
+def _play_queue_at(zone: SoCo, coordinator_uuid: str, track_number: int) -> None:
+    """Make the queue the source and play it from `track_number` (1-based)."""
+    _set_uri(zone, f"x-rincon-queue:{coordinator_uuid}#0", start=False)
+    zone.avTransport.Seek([_INSTANCE, ("Unit", "TRACK_NR"), ("Target", track_number)])
+    _play(zone)
+
+
+def _check_indexes(zone: SoCo, *indexes: int) -> None:
+    """UnknownItem unless every index addresses an entry of the queue."""
+    length = int(_browse_queue(zone, 0, 1)["TotalMatches"])
+    for index in indexes:
+        if not 0 <= index < length:
+            raise UnknownItem(index)
+
+
+def _browse_queue(zone: SoCo, start: int, count: int) -> dict:
+    return zone.contentDirectory.Browse(
+        [
+            ("ObjectID", "Q:0"),
+            ("BrowseFlag", "BrowseDirectChildren"),
+            ("Filter", "*"),
+            ("StartingIndex", start),
+            ("RequestedCount", count),
+            ("SortCriteria", ""),
+        ]
+    )
+
+
+def _art(zone: SoCo, item: DidlObject) -> str | None:
+    url = getattr(item, "album_art_uri", None)
+    return zone.music_library.build_album_art_full_uri(url) if url else None

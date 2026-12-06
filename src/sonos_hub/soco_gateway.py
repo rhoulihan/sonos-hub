@@ -14,6 +14,7 @@ from soco import SoCo, config
 from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 from soco.groups import ZoneGroup
 
+from sonos_hub import soco_library
 from sonos_hub.gateway import NotSupported, SpeakerUnreachable, UnknownRoom
 from sonos_hub.model import Favorite, Group, QueueItem, Room, SystemState, Track, Transport
 from sonos_hub.soco_events import EventSubscriptions
@@ -293,6 +294,63 @@ class SocoGateway:
                 except (SpeakerUnreachable, NotSupported) as e:  # skip it, as if offline
                     _LOG.warning("party: skipped %s", room.name, exc_info=e)
 
+    # -- favorites, streams and the queue (soco_library does the SoCo side) -----------------
+    # They belong to a group, so they go to its coordinator, whichever room they are addressed to.
+
+    def favorites(self) -> list[Favorite]:
+        """The household's favorites, from the first online room that answers.
+
+        With no room online, one room is asked, so the 503 is quick and names it.
+        """
+        with self._lock:
+            latest, loaded = self._latest, list(self._loaded)
+        if latest is None:
+            rooms = loaded
+        else:
+            rooms = [u for u, r in latest.rooms.items() if r.online] or list(latest.rooms)[:1]
+        failure = None
+        for uuid in rooms:
+            try:
+                return self._send(uuid, soco_library.favorites)
+            except SpeakerUnreachable as e:
+                failure = failure or e
+        if failure is not None:
+            raise failure
+        return []
+
+    def play_favorite(self, coord: str, favorite_id: str) -> None:
+        self._to_group(coord, lambda zone, c: soco_library.play_favorite(zone, c, favorite_id))
+
+    def play_uri(self, coord: str, uri: str, title: str, radio: bool) -> None:
+        self._to_group(coord, lambda zone, _: soco_library.play_uri(zone, uri, title, radio))
+
+    def queue(self, coord: str) -> list[QueueItem]:
+        return self._to_group(coord, lambda zone, _: soco_library.queue(zone))
+
+    def play_from_queue(self, coord: str, index: int) -> None:
+        self._to_group(coord, lambda zone, c: soco_library.play_from_queue(zone, c, index))
+
+    def remove_from_queue(self, coord: str, index: int) -> None:
+        self._to_group(coord, lambda zone, _: soco_library.remove_from_queue(zone, index))
+
+    def move_in_queue(self, coord: str, index: int, new_index: int) -> None:
+        self._to_group(coord, lambda zone, _: soco_library.move_in_queue(zone, index, new_index))
+
+    def clear_queue(self, coord: str) -> None:
+        self._to_group(coord, lambda zone, _: soco_library.clear_queue(zone))
+
+    def _to_group[T](self, uuid: str, command: Callable[[SoCo, str], T]) -> T:
+        """`command(SoCo(coordinator ip), coordinator uuid)` for room `uuid`'s group.
+
+        The group is the latest snapshot's; before the first, the room is taken to lead its own.
+        """
+        self._target(uuid)  # UnknownRoom before anything is sent
+        with self._lock:
+            latest = self._latest
+        groups = latest.groups if latest is not None else ()
+        leader = next((g.coordinator_uuid for g in groups if uuid in g.room_uuids), uuid)
+        return self._send(leader, lambda zone: command(zone, leader))
+
     def _send[T](self, uuid: str, command: Callable[[SoCo], T]) -> T:
         """`command(SoCo(ip))` for room `uuid`, with the speaker's failures as gateway errors.
 
@@ -323,32 +381,6 @@ class SocoGateway:
             raise UnknownRoom(uuid)
         names = {row[0]: row[2] for row in self._known_speakers()}
         return _Target(names.get(uuid, uuid), loaded[uuid])
-
-    # -- later tasks -------------------------------------------------------
-
-    def favorites(self) -> list[Favorite]:
-        raise NotImplementedError("Task 8")
-
-    def play_favorite(self, coord: str, favorite_id: str) -> None:
-        raise NotImplementedError("Task 8")
-
-    def play_uri(self, coord: str, uri: str, title: str, radio: bool) -> None:
-        raise NotImplementedError("Task 8")
-
-    def queue(self, coord: str) -> list[QueueItem]:
-        raise NotImplementedError("Task 8")
-
-    def play_from_queue(self, coord: str, index: int) -> None:
-        raise NotImplementedError("Task 8")
-
-    def remove_from_queue(self, coord: str, index: int) -> None:
-        raise NotImplementedError("Task 8")
-
-    def move_in_queue(self, coord: str, index: int, new_index: int) -> None:
-        raise NotImplementedError("Task 8")
-
-    def clear_queue(self, coord: str) -> None:
-        raise NotImplementedError("Task 8")
 
 
 class _DownSpeakers:

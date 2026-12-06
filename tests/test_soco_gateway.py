@@ -12,9 +12,15 @@ import soco.events
 from requests.exceptions import ConnectTimeout
 from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 
-from sonos_hub import soco_events, soco_gateway
+from sonos_hub import soco_events, soco_gateway, soco_library
 from sonos_hub.config import Settings
-from sonos_hub.gateway import NotSupported, SonosGateway, SpeakerUnreachable, UnknownRoom
+from sonos_hub.gateway import (
+    NotSupported,
+    SonosGateway,
+    SpeakerUnreachable,
+    UnknownItem,
+    UnknownRoom,
+)
 from sonos_hub.main import build_gateway
 from sonos_hub.model import Group, Room, Track
 from sonos_hub.soco_events import SERVICES
@@ -668,6 +674,153 @@ def test_command_that_fails_starts_a_window(network):
     den.calls.clear()
     assert not gateway.snapshot().rooms[DEN].online
     assert den.calls == []
+
+
+# -- favorites, the queue, playing a URI (soco_library does the SoCo side) ---------------------
+
+LIBRARY = (
+    "favorites",
+    "play_favorite",
+    "play_uri",
+    "queue",
+    "play_from_queue",
+    "remove_from_queue",
+    "move_in_queue",
+    "clear_queue",
+)
+
+
+def _library(monkeypatch, network) -> list[tuple]:
+    """Stand soco_library in with recorders of (function, speaker IP, *arguments).
+
+    Each first reads its speaker's uid, so an unplugged speaker fails as the real read would.
+    """
+    calls = []
+
+    def recorder(name):
+        def record(zone, *args):
+            _ = zone.uid
+            calls.append((name, next(ip for ip, z in network.items() if z is zone), *args))
+            return []
+
+        return record
+
+    for name in LIBRARY:
+        monkeypatch.setattr(soco_library, name, recorder(name))
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("call", "sent"),
+    [
+        (lambda g: g.play_favorite(DEN, "FV:2/1"), ("play_favorite", LIVING, "FV:2/1")),
+        (
+            lambda g: g.play_uri(KITCHEN, "http://example.com/stream", "Example FM", True),
+            ("play_uri", "http://example.com/stream", "Example FM", True),
+        ),
+        (lambda g: g.queue(DEN), ("queue",)),
+        (lambda g: g.play_from_queue(DEN, 2), ("play_from_queue", LIVING, 2)),
+        (lambda g: g.remove_from_queue(KITCHEN, 2), ("remove_from_queue", 2)),
+        (lambda g: g.move_in_queue(DEN, 2, 0), ("move_in_queue", 2, 0)),
+        (lambda g: g.clear_queue(LIVING), ("clear_queue",)),
+    ],
+)
+def test_group_music_goes_to_the_groups_coordinator(network, monkeypatch, call, sent):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    calls = _library(monkeypatch, network)
+    call(gateway)
+    name, *args = sent
+    assert calls == [(name, IP[LIVING], *args)]
+
+
+def test_group_music_follows_the_latest_topology(network, monkeypatch):
+    gateway = _gateway(network)
+    calls = _library(monkeypatch, network)
+    gateway.queue(DEN)  # before any snapshot the group is unknown: Den itself is asked
+    gateway.snapshot()
+    gateway.queue(DEN)
+    gateway.queue(PATIO)
+    assert calls == [("queue", IP[DEN]), ("queue", IP[LIVING]), ("queue", IP[PATIO])]
+
+
+def test_group_music_for_an_unknown_room_contacts_nobody(network, monkeypatch):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    calls = _library(monkeypatch, network)
+    with pytest.raises(UnknownRoom):
+        gateway.clear_queue("RINCON_NOPE")
+    assert calls == []
+
+
+def test_group_music_with_the_coordinator_unplugged_names_it(network, monkeypatch):
+    gateway = _gateway(network, offline={LIVING})
+    gateway.snapshot()
+    _library(monkeypatch, network)
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.queue(DEN)
+    assert e.value.room_name == "Living Room"
+
+
+@pytest.mark.parametrize(
+    ("failure", "raised"),
+    [
+        (
+            SoCoUPnPException("UPnP Error 714 received: Illegal MIME-type", "714", "<x/>"),
+            NotSupported,
+        ),
+        (SoCoException("unparseable reply"), SpeakerUnreachable),
+        (UnknownItem(5), UnknownItem),
+    ],
+    ids=["refused", "failed", "no-such-entry"],
+)
+def test_group_music_failures_are_gateway_errors(network, monkeypatch, failure, raised):
+    gateway = _gateway(network)
+    gateway.snapshot()
+
+    def remove(zone, index):
+        raise failure
+
+    monkeypatch.setattr(soco_library, "remove_from_queue", remove)
+    with pytest.raises(raised):
+        gateway.remove_from_queue(DEN, 5)
+
+
+def test_favorites_are_read_from_the_first_online_room(network, monkeypatch):
+    gateway = _gateway(network, offline={LIVING})
+    gateway.snapshot()
+    calls = _library(monkeypatch, network)
+    assert gateway.favorites() == []
+    assert calls == [("favorites", IP[DEN])]
+
+
+def test_favorites_come_from_the_next_room_if_one_fails(network, monkeypatch):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    network[IP[LIVING]].online = False  # unplugged since the snapshot
+    calls = _library(monkeypatch, network)
+    gateway.favorites()
+    assert calls == [("favorites", IP[DEN])]
+    assert "uid" in network[IP[LIVING]].calls
+
+
+def test_favorites_with_every_room_offline_try_one_and_name_it(network, monkeypatch):
+    gateway = _gateway(network, offline={LIVING, DEN, KITCHEN, PATIO, KITCHEN_R})
+    gateway.snapshot()
+    _library(monkeypatch, network)
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.favorites()
+    assert e.value.room_name == "Living Room"
+    assert ["uid" in network[IP[u]].calls for u in (LIVING, DEN, KITCHEN, PATIO)] == [
+        True,
+        False,
+        False,
+        False,
+    ]
+
+
+def test_favorites_of_a_house_without_speakers_are_none(network):
+    assert SocoGateway(1401, list).favorites() == []
 
 
 # -- events ------------------------------------------------------------------------------------

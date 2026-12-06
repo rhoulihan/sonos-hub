@@ -37,6 +37,8 @@ class SonosGateway(Protocol):
     """Synchronous speaker control; the API calls it via run_in_threadpool.
 
     `coord` is a group coordinator's UUID, `uuid` any room's UUID. Volumes are clamped to 0-100.
+    Favorites, play_uri and the queue calls also take any room of a group: they act on the group,
+    through its coordinator, and a coordinator that can't be reached is the room a 503 names.
     Network failures raise SpeakerUnreachable; an unknown room UUID raises UnknownRoom; an unknown
     favorite id or out-of-range queue index raises UnknownItem; an action the speaker refuses in
     its current state raises NotSupported.

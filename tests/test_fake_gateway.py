@@ -204,3 +204,86 @@ def test_bad_queue_index_raises_unknown_item(call):
     with pytest.raises(UnknownItem):
         call(g, patio)
     assert [q.title for q in g.queue(patio)] == ["A", "B", "C"] and g.calls == []
+
+
+# -- a queue belongs to a group, kept under its coordinator ------------------------------------
+
+
+def _queue(*titles: str) -> list[QueueItem]:
+    return [QueueItem(i, t, None, None) for i, t in enumerate(titles)]
+
+
+def _titles(g: FakeGateway, uuid: str) -> list[str]:
+    return [q.title for q in g.queue(uuid)]
+
+
+def test_queue_calls_to_a_group_member_act_on_its_coordinators_queue():
+    g = FakeGateway()
+    living, den, kitchen = (_uuid(g, n) for n in ("Living Room", "Den", "Kitchen"))
+    g.queues[living] = _queue("A", "B", "C")
+    assert _titles(g, den) == _titles(g, kitchen) == ["A", "B", "C"]
+    g.remove_from_queue(den, 0)
+    g.move_in_queue(kitchen, 0, 1)
+    assert _titles(g, living) == ["C", "B"]
+    g.play_from_queue(den, 1)
+    g.clear_queue(kitchen)
+    assert g.queues == {living: []}
+    assert g.calls == [
+        ("remove_from_queue", den, 0),
+        ("move_in_queue", kitchen, 0, 1),
+        ("play_from_queue", den, 1),
+        ("clear_queue", kitchen),
+    ]
+    playing = next(grp for grp in g.snapshot().groups if grp.coordinator_uuid == living)
+    assert (playing.transport, playing.track.title) == ("PLAYING", "B")
+
+
+def test_queue_stays_with_the_group_when_its_coordinator_leaves():
+    g = FakeGateway()
+    living, den, kitchen = (_uuid(g, n) for n in ("Living Room", "Den", "Kitchen"))
+    g.queues[living] = _queue("A", "B")
+    g.unjoin(living)
+    assert _groups(g)[den] == {den, kitchen}  # Den took over the group, and its queue
+    assert _titles(g, kitchen) == ["A", "B"]
+    assert g.queue(living) == []
+
+
+def test_a_room_plays_its_new_groups_queue_and_leaves_without_one():
+    g = FakeGateway()
+    living, patio = _uuid(g, "Living Room"), _uuid(g, "Patio")
+    g.queues[living] = _queue("A")
+    g.queues[patio] = _queue("X", "Y")
+    g.join(patio, living)
+    assert _titles(g, patio) == ["A"]
+    g.unjoin(patio)
+    assert g.queue(patio) == []
+    assert _titles(g, living) == ["A"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda g, den: g.queue(den),
+        lambda g, den: g.clear_queue(den),
+        lambda g, den: g.play_favorite(den, "FV:2/1"),
+        lambda g, den: g.play_uri(den, "http://example.com/stream", "Example FM", True),
+    ],
+)
+def test_group_call_with_its_coordinator_offline_names_the_coordinator(call):
+    g = FakeGateway()
+    g.offline.add(_uuid(g, "Living Room"))
+    with pytest.raises(SpeakerUnreachable) as e:
+        call(g, _uuid(g, "Den"))
+    assert e.value.room_name == "Living Room"
+    assert g.calls == []
+
+
+def test_group_call_to_an_offline_member_is_answered_by_its_coordinator():
+    g = FakeGateway()
+    living, den = _uuid(g, "Living Room"), _uuid(g, "Den")
+    g.queues[living] = _queue("A")
+    g.offline.add(den)
+    assert _titles(g, den) == ["A"]
+    g.play_uri(den, "http://example.com/stream", "Example FM", True)
+    playing = next(grp for grp in g.snapshot().groups if grp.coordinator_uuid == living)
+    assert (playing.transport, playing.track.station) == ("PLAYING", "Example FM")
