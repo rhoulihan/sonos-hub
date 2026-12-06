@@ -15,11 +15,6 @@ from sonos_hub.state_hub import QUEUE_SIZE, StateHub
 pytestmark = pytest.mark.anyio
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"  # the hub is built on asyncio's loop and queues
-
-
 class CountingFake(FakeGateway):
     """A FakeGateway that counts its snapshots."""
 

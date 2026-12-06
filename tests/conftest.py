@@ -8,6 +8,11 @@ from sonos_hub.store import Store
 
 
 @pytest.fixture
+def anyio_backend():
+    return "asyncio"  # the StateHub is built on asyncio's loop and queues
+
+
+@pytest.fixture
 def settings(tmp_path):
     return Settings(_env_file=None, fake=True, db_path=str(tmp_path / "hub.db"))
 
