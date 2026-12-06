@@ -1,0 +1,258 @@
+"""SocoGateway against stand-in speakers: topology, offline rooms, fail-fast reads, wiring."""
+
+from types import SimpleNamespace
+
+import pytest
+import soco
+from requests.exceptions import ConnectTimeout
+
+from sonos_hub import soco_gateway
+from sonos_hub.config import Settings
+from sonos_hub.gateway import SonosGateway
+from sonos_hub.main import build_gateway
+from sonos_hub.model import Group, Room, Track
+from sonos_hub.soco_gateway import (
+    SocoGateway,
+    TopologyGroup,
+    TopologyMember,
+    parse_zone_group_state,
+)
+
+LIVING, DEN, KITCHEN, PATIO, KITCHEN_R, BRIDGE = (
+    f"RINCON_000E58A1B2C{n}01400" for n in range(3, 9)
+)
+# Store rows (uuid, ip, name, model), ordered by uuid like Store.speaker_rows().
+# KITCHEN_R is the Kitchen stereo pair's right channel.
+HOME = [
+    (LIVING, "192.168.1.21", "Living Room", "Sonos Play:3"),
+    (DEN, "192.168.1.22", "Den", "Sonos Play:3"),
+    (KITCHEN, "192.168.1.23", "Kitchen", "Sonos Play:5"),
+    (PATIO, "192.168.1.24", "Patio", "Sonos Connect:Amp"),
+    (KITCHEN_R, "192.168.1.25", "Kitchen", "Sonos Play:5"),
+]
+BRIDGE_ROW = (BRIDGE, "192.168.1.26", "BRIDGE", "Sonos Bridge")
+ROWS = {row[0]: row for row in [*HOME, BRIDGE_ROW]}
+IP = {uuid: row[1] for uuid, row in ROWS.items()}
+INVISIBLE = ' Invisible="1"'
+
+
+def _member(uuid: str, attrs: str = "", inner: str = "", tag: str = "ZoneGroupMember") -> str:
+    _, ip, name, _ = ROWS[uuid]
+    location = f"http://{ip}:1400/xml/device_description.xml"
+    return f'<{tag} UUID="{uuid}" Location="{location}" ZoneName="{name}"{attrs}>{inner}</{tag}>'
+
+
+def _zgs(*groups: tuple[str, str]) -> str:
+    """A ZoneGroupState payload from (coordinator uuid, member elements) pairs."""
+    body = "".join(f'<ZoneGroup Coordinator="{c}" ID="{c}:7">{m}</ZoneGroup>' for c, m in groups)
+    return f"<ZoneGroupState><ZoneGroups>{body}</ZoneGroups><VanishedDevices/></ZoneGroupState>"
+
+
+# Living Room + Den + Kitchen (the pair) grouped under Living Room; Patio alone.
+TOPOLOGY = _zgs(
+    (LIVING, _member(LIVING) + _member(DEN) + _member(KITCHEN) + _member(KITCHEN_R, INVISIBLE)),
+    (PATIO, _member(PATIO)),
+)
+NO_TRACK = dict.fromkeys(("title", "artist", "album", "album_art", "position", "uri"), "")
+
+
+class FakeZone:
+    """Stands in for soco.SoCo at one IP: only the reads SocoGateway makes, each recorded.
+
+    While `online` is False every read raises ConnectTimeout, as SoCo does for an unplugged speaker.
+    """
+
+    def __init__(self, online: bool = True, topology: str = "", model: str = "") -> None:
+        self.online, self.topology, self.model = online, topology, model
+        self.volume_value, self.muted, self.group_volume = 20, False, 20
+        self.transport, self.track, self.media = "STOPPED", NO_TRACK, {"uri": "", "channel": ""}
+        self.calls: list[str] = []
+        self.info_timeouts: list[object] = []
+        # Actions take SoCo's explicit argument list; a call without one would make real SoCo
+        # fetch the service description first, outside REQUEST_TIMEOUT.
+        self.zoneGroupTopology = SimpleNamespace(
+            GetZoneGroupState=lambda args: self._call(
+                "GetZoneGroupState", {"ZoneGroupState": self.topology}
+            )
+        )
+        self.groupRenderingControl = SimpleNamespace(
+            SnapshotGroupVolume=lambda args: self._call("SnapshotGroupVolume", True),
+            GetGroupVolume=lambda args: self._call(
+                "GetGroupVolume", {"CurrentVolume": str(self.group_volume)}
+            ),
+        )
+
+    def _call(self, action: str, result):
+        self.calls.append(action)
+        if not self.online:
+            raise ConnectTimeout(f"{action}: timed out")
+        return result
+
+    @property
+    def volume(self) -> int:
+        return self._call("GetVolume", self.volume_value)
+
+    @property
+    def mute(self) -> bool:
+        return self._call("GetMute", self.muted)
+
+    def get_current_transport_info(self) -> dict:
+        return self._call("GetTransportInfo", {"current_transport_state": self.transport})
+
+    def get_current_track_info(self) -> dict:
+        return self._call("GetPositionInfo", dict(self.track))
+
+    def get_current_media_info(self) -> dict:
+        return self._call("GetMediaInfo", dict(self.media))
+
+    def get_speaker_info(self, refresh: bool = False, timeout: object = None) -> dict:
+        self.info_timeouts.append(timeout)
+        return self._call("device_description", {"model_name": self.model})
+
+
+@pytest.fixture
+def network(monkeypatch):
+    """IP -> FakeZone. An IP without a registered zone behaves like an unplugged speaker."""
+    zones: dict[str, FakeZone] = {}
+    monkeypatch.setattr(soco_gateway, "SoCo", lambda ip: zones.setdefault(ip, FakeZone(False)))
+    # SocoGateway sets this process-wide; restore it after the test.
+    monkeypatch.setattr(soco.config, "REQUEST_TIMEOUT", soco.config.REQUEST_TIMEOUT)
+    return zones
+
+
+def _gateway(network, known=HOME, topology=TOPOLOGY, offline=frozenset()) -> SocoGateway:
+    """A gateway loaded with `known` (also its store rows); `offline` uuids don't answer."""
+    for uuid, ip, _, model in known:
+        network[ip] = FakeZone(uuid not in offline, topology, model)
+    gateway = SocoGateway(1401, lambda: list(known))
+    gateway.load([(uuid, ip) for uuid, ip, _, _ in known])
+    return gateway
+
+
+def test_parse_zone_group_state():
+    pair = f' ChannelMapSet="{KITCHEN}:LF,LF;{KITCHEN_R}:RF,RF"'
+    satellite = _member(KITCHEN_R, INVISIBLE, tag="Satellite")
+    xml = _zgs(
+        (PATIO, _member(PATIO)),
+        (BRIDGE, _member(BRIDGE, INVISIBLE)),
+        (DEN, _member(KITCHEN, pair) + _member(DEN, inner=satellite)),
+    )
+    assert parse_zone_group_state(xml) == [
+        TopologyGroup(
+            DEN,
+            (
+                TopologyMember(DEN, "192.168.1.22", "Den", True),
+                TopologyMember(KITCHEN, "192.168.1.23", "Kitchen", True),
+                TopologyMember(KITCHEN_R, "192.168.1.25", "Kitchen", False),
+            ),
+        ),
+        TopologyGroup(PATIO, (TopologyMember(PATIO, "192.168.1.24", "Patio", True),)),
+        TopologyGroup(BRIDGE, (TopologyMember(BRIDGE, "192.168.1.26", "BRIDGE", False),)),
+    ]
+
+
+def test_snapshot_reads_rooms_and_groups(network):
+    gateway = _gateway(network)
+    living, den, patio = network[IP[LIVING]], network[IP[DEN]], network[IP[PATIO]]
+    living.transport, living.group_volume = "PLAYING", 31
+    living.track = NO_TRACK | {
+        "title": "Song",
+        "artist": "Band",
+        "album_art": "http://192.168.1.21:1400/getaa?u=x",
+        "uri": "x-file-cifs://nas/song.mp3",
+    }
+    den.volume_value, den.muted = 12, True
+    patio.media = {"uri": "x-rincon-mp3radio://example.com/stream", "channel": "Example FM"}
+
+    state = gateway.snapshot()
+
+    names = sorted(r.name for r in state.rooms.values())
+    assert names == ["Den", "Kitchen", "Living Room", "Patio"]
+    assert state.rooms[DEN] == Room(
+        DEN, "Den", "Sonos Play:3", "192.168.1.22", 12, True, True, (DEN,)
+    )
+    song = Track(
+        "Song", "Band", None, "http://192.168.1.21:1400/getaa?u=x", "x-file-cifs://nas/song.mp3"
+    )
+    assert state.groups == (
+        Group(LIVING, (LIVING, DEN, KITCHEN), "PLAYING", song, 31),
+        Group(PATIO, (PATIO,), "STOPPED", Track(station="Example FM"), 20),
+    )
+    assert den.info_timeouts == [3]  # the device-description fetch is bounded too
+    assert "GetTransportInfo" not in den.calls  # only coordinators are asked about playback
+
+
+def test_stereo_pair_is_one_room_and_the_partner_is_never_contacted(network):
+    state = _gateway(network).snapshot()
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)
+    assert KITCHEN_R not in state.rooms
+    assert network[IP[KITCHEN_R]].calls == []
+
+
+def test_unreachable_member_is_an_offline_room_with_cached_values(network):
+    state = _gateway(network, offline={DEN}).snapshot()
+    assert state.rooms[DEN] == Room(
+        DEN, "Den", "Sonos Play:3", "192.168.1.22", 0, False, False, (DEN,)
+    )
+    assert [u for u, r in state.rooms.items() if not r.online] == [DEN]
+    assert DEN in state.groups[0].room_uuids
+    assert len(network[IP[DEN]].calls) == 1  # one timeout, not one per read
+
+
+def test_unreachable_coordinator_keeps_its_group(network):
+    state = _gateway(network, offline={PATIO}).snapshot()
+    assert state.rooms[PATIO].online is False
+    assert state.groups[1] == Group(PATIO, (PATIO,), "STOPPED", Track(), 0)
+    assert len(network[IP[PATIO]].calls) == 1
+
+
+def test_topology_comes_from_the_next_speaker_if_the_first_is_unreachable(network):
+    state = _gateway(network, offline={LIVING}).snapshot()
+    assert network[IP[LIVING]].calls == ["GetZoneGroupState"]  # not retried for its own reads
+    assert network[IP[DEN]].calls[0] == "GetZoneGroupState"
+    assert not state.rooms[LIVING].online and state.rooms[DEN].online
+    assert state.groups[0] == Group(LIVING, (LIVING, DEN, KITCHEN), "STOPPED", Track(), 0)
+
+
+def test_no_reachable_speaker_shows_every_known_room_offline(network):
+    state = _gateway(network, offline={uuid for uuid, *_ in HOME}).snapshot()
+    assert not any(r.online for r in state.rooms.values())
+    assert state.rooms[PATIO] == Room(
+        PATIO, "Patio", "Sonos Connect:Amp", "192.168.1.24", 0, False, False, (PATIO,)
+    )
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)  # folded by name
+    assert [g.room_uuids for g in state.groups] == [(LIVING,), (DEN,), (KITCHEN,), (PATIO,)]
+    assert all(g.transport == "STOPPED" and g.track == Track() for g in state.groups)
+    assert all(len(zone.calls) == 1 for zone in network.values())
+
+
+def test_known_speaker_missing_from_topology_is_an_offline_room(network):
+    topology = _zgs((LIVING, _member(LIVING) + _member(DEN)), (KITCHEN, _member(KITCHEN)))
+    state = _gateway(network, HOME[:4], topology, offline={PATIO}).snapshot()
+    assert state.rooms[PATIO].online is False
+    assert state.groups[-1] == Group(PATIO, (PATIO,), "STOPPED", Track(), 0)
+    assert network[IP[PATIO]].calls == []
+
+
+def test_bridge_is_neither_a_room_nor_contacted(network):
+    topology = _zgs((PATIO, _member(PATIO)), (BRIDGE, _member(BRIDGE, INVISIBLE)))
+    state = _gateway(network, [ROWS[PATIO], BRIDGE_ROW], topology).snapshot()
+    assert list(state.rooms) == [PATIO]
+    assert [g.coordinator_uuid for g in state.groups] == [PATIO]
+    assert network[IP[BRIDGE]].calls == []
+
+
+def test_gateway_satisfies_protocol_and_bounds_requests(network):
+    gateway = SocoGateway(1401, list)
+    assert isinstance(gateway, SonosGateway)
+    assert soco.config.REQUEST_TIMEOUT == 3
+
+
+def test_main_builds_a_soco_gateway_loaded_from_the_store(network, store, tmp_path):
+    store.upsert_speaker(PATIO, "192.168.1.24", "Patio", "Sonos Connect:Amp")
+    settings = Settings(_env_file=None, fake=False, db_path=str(tmp_path / "hub.db"))
+    gateway = build_gateway(settings, store)
+    assert isinstance(gateway, SocoGateway)
+    state = gateway.snapshot()
+    assert network["192.168.1.24"].calls == ["GetZoneGroupState"]  # loaded at startup
+    assert state.rooms[PATIO].name == "Patio" and not state.rooms[PATIO].online

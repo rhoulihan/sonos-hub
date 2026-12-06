@@ -104,10 +104,10 @@ def test_snapshot_to_dict_is_json_safe():
     assert d["rooms"][_uuid(g, "Patio")]["member_uuids"] == [_uuid(g, "Patio")]
 
 
-def test_main_builds_fake_gateway_in_fake_mode(settings):
+def test_main_builds_fake_gateway_in_fake_mode(settings, store):
     from sonos_hub.main import build_gateway
 
-    assert isinstance(build_gateway(settings), FakeGateway)
+    assert isinstance(build_gateway(settings, store), FakeGateway)
 
 
 def test_client_uses_fake_fixture(client, fake, ids):

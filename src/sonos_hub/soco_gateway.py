@@ -1,0 +1,338 @@
+"""SocoGateway: the real speakers over SoCo, and the pure build_state() that folds raw reads."""
+
+import logging
+import threading
+import xml.etree.ElementTree as ET
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import cast
+from urllib.parse import urlparse
+
+from soco import SoCo, config
+from soco.exceptions import SoCoException
+from soco.groups import ZoneGroup
+
+from sonos_hub.model import Favorite, Group, QueueItem, Room, SystemState, Track, Transport
+
+_LOG = logging.getLogger(__name__)
+
+REQUEST_TIMEOUT = 3  # seconds per speaker request, so an unplugged speaker fails fast
+# requests' RequestException (timeouts, refused connections, HTTP errors) is an OSError.
+_SPEAKER_ERRORS = (OSError, SoCoException)
+
+
+@dataclass(frozen=True)
+class RawSpeaker:
+    """One speaker as read from the network (or the store, when it can't be reached)."""
+
+    uuid: str
+    ip: str
+    name: str
+    model: str
+    volume: int
+    muted: bool
+    is_visible: bool
+    online: bool
+
+
+@dataclass(frozen=True)
+class RawGroup:
+    """One zone group, with SoCo's transport/track/media dicts read from its coordinator."""
+
+    coordinator_uuid: str
+    member_uuids: list[str]
+    transport: str
+    track_info: dict
+    media_info: dict
+    group_volume: int
+
+
+def build_state(speakers: list[RawSpeaker], groups: list[RawGroup]) -> SystemState:
+    """Fold raw reads into rooms and groups.
+
+    One Room per visible speaker. An invisible group member (stereo-pair partner, satellite)
+    joins the member_uuids of the visible speaker in its group that has the same name. A group
+    lists only visible rooms, and a group with none (e.g. a BRIDGE) is dropped.
+    """
+    visible = {s.uuid: s for s in speakers if s.is_visible}
+    invisible = {s.uuid: s for s in speakers if not s.is_visible}
+    members = {uuid: [uuid] for uuid in visible}
+    state_groups = []
+    for g in groups:
+        room_uuids = tuple(u for u in g.member_uuids if u in visible)
+        room_by_name = {visible[u].name: u for u in room_uuids}
+        for uuid in g.member_uuids:
+            partner = invisible.get(uuid)
+            if partner is not None and partner.name in room_by_name:
+                members[room_by_name[partner.name]].append(uuid)
+        if room_uuids:
+            transport = cast(Transport, g.transport)  # SoCo reports one of the four states
+            track = _track(g.track_info, g.media_info)
+            state_groups.append(
+                Group(g.coordinator_uuid, room_uuids, transport, track, g.group_volume)
+            )
+    rooms = {
+        u: Room(u, s.name, s.model, s.ip, s.volume, s.muted, s.online, tuple(members[u]))
+        for u, s in visible.items()
+    }
+    return SystemState(rooms=rooms, groups=tuple(state_groups))
+
+
+def _track(track_info: dict, media_info: dict) -> Track:
+    """SoCo's track/media dicts as a Track; SoCo's empty strings become None.
+
+    SoCo already makes album_art absolute (http://<coordinator>:1400/getaa?...).
+    """
+    return Track(
+        title=track_info.get("title") or None,
+        artist=track_info.get("artist") or None,
+        album=track_info.get("album") or None,
+        art_url=track_info.get("album_art") or None,
+        uri=track_info.get("uri") or None,
+        station=media_info.get("channel") or None,  # radio: the station's name
+    )
+
+
+# -- topology ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TopologyMember:
+    uuid: str
+    ip: str
+    name: str
+    is_visible: bool
+
+
+@dataclass(frozen=True)
+class TopologyGroup:
+    coordinator_uuid: str
+    members: tuple[TopologyMember, ...]
+
+
+def parse_zone_group_state(xml: str) -> list[TopologyGroup]:
+    """Every zone group in a ZoneGroupState payload, sorted by UUID so equal topologies match.
+
+    Satellites (home-theatre surrounds) count as invisible members of their group.
+    """
+    groups = []
+    for group in ET.fromstring(xml).iter("ZoneGroup"):
+        members = [
+            TopologyMember(
+                m.attrib["UUID"],
+                urlparse(m.attrib["Location"]).hostname or "",
+                m.get("ZoneName", ""),
+                m.tag == "ZoneGroupMember" and m.get("Invisible") != "1",
+            )
+            for m in group.iter()
+            if m.tag in ("ZoneGroupMember", "Satellite")
+        ]
+        members.sort(key=lambda m: m.uuid)
+        groups.append(TopologyGroup(group.attrib["Coordinator"], tuple(members)))
+    return sorted(groups, key=lambda g: g.coordinator_uuid)
+
+
+# -- gateway -----------------------------------------------------------------
+
+
+class SocoGateway:
+    """The real speakers over local UPnP/SOAP on port 1400.
+
+    `known_speakers` returns the store's (uuid, ip, name, model) rows: a speaker that can't be
+    reached still appears, offline, with its cached name, model and IP.
+    """
+
+    def __init__(
+        self, event_port: int, known_speakers: Callable[[], list[tuple[str, str, str, str]]]
+    ) -> None:
+        config.REQUEST_TIMEOUT = REQUEST_TIMEOUT
+        self._event_port = event_port  # the UPnP event listener's port (Task 7)
+        self._known_speakers = known_speakers
+        self._lock = threading.Lock()
+        self._loaded: dict[str, str] = {}  # uuid -> ip
+
+    def load(self, speakers: list[tuple[str, str]]) -> None:
+        with self._lock:
+            self._loaded = dict(speakers)
+
+    def snapshot(self) -> SystemState:
+        with self._lock:
+            ips = list(self._loaded.values())
+        speakers, groups = _Reading(self._known_speakers()).read(ips)
+        return build_state(speakers, groups)
+
+    def close(self) -> None:
+        """Nothing to release until event subscriptions exist (Task 7)."""
+
+    # -- later tasks -------------------------------------------------------
+
+    def play(self, coord: str) -> None:
+        raise NotImplementedError("Task 6")
+
+    def pause(self, coord: str) -> None:
+        raise NotImplementedError("Task 6")
+
+    def next(self, coord: str) -> None:
+        raise NotImplementedError("Task 6")
+
+    def previous(self, coord: str) -> None:
+        raise NotImplementedError("Task 6")
+
+    def set_volume(self, uuid: str, volume: int) -> None:
+        raise NotImplementedError("Task 6")
+
+    def set_group_volume(self, coord: str, volume: int) -> None:
+        raise NotImplementedError("Task 6")
+
+    def set_mute(self, uuid: str, muted: bool) -> None:
+        raise NotImplementedError("Task 6")
+
+    def join(self, uuid: str, coord: str) -> None:
+        raise NotImplementedError("Task 6")
+
+    def unjoin(self, uuid: str) -> None:
+        raise NotImplementedError("Task 6")
+
+    def party(self) -> None:
+        raise NotImplementedError("Task 6")
+
+    def subscribe(self, on_change: Callable[[], None]) -> None:
+        raise NotImplementedError("Task 7")
+
+    def favorites(self) -> list[Favorite]:
+        raise NotImplementedError("Task 8")
+
+    def play_favorite(self, coord: str, favorite_id: str) -> None:
+        raise NotImplementedError("Task 8")
+
+    def play_uri(self, coord: str, uri: str, title: str, radio: bool) -> None:
+        raise NotImplementedError("Task 8")
+
+    def queue(self, coord: str) -> list[QueueItem]:
+        raise NotImplementedError("Task 8")
+
+    def play_from_queue(self, coord: str, index: int) -> None:
+        raise NotImplementedError("Task 8")
+
+    def remove_from_queue(self, coord: str, index: int) -> None:
+        raise NotImplementedError("Task 8")
+
+    def move_in_queue(self, coord: str, index: int, new_index: int) -> None:
+        raise NotImplementedError("Task 8")
+
+    def clear_queue(self, coord: str) -> None:
+        raise NotImplementedError("Task 8")
+
+
+class _Reading:
+    """The network reads behind one snapshot.
+
+    A speaker that fails once is offline for the rest of the reading and is not asked again, so
+    each unreachable speaker costs one REQUEST_TIMEOUT.
+    """
+
+    def __init__(self, known_rows: list[tuple[str, str, str, str]]) -> None:
+        self._known = {uuid: (ip, name, model) for uuid, ip, name, model in known_rows}
+        self._down: set[str] = set()  # IPs that failed
+
+    def read(self, loaded_ips: list[str]) -> tuple[list[RawSpeaker], list[RawGroup]]:
+        topology = self._topology(loaded_ips)
+        speakers: list[RawSpeaker] = []
+        groups: list[RawGroup] = []
+        for group in topology:
+            if any(m.is_visible for m in group.members):  # a BRIDGE's group holds no room
+                groups.append(self._group(group))
+                speakers += [self._speaker(m) for m in group.members]
+        seen = {m.uuid for group in topology for m in group.members}
+        unseen_speakers, unseen_groups = self._unseen(seen)
+        return speakers + unseen_speakers, groups + unseen_groups
+
+    def _topology(self, ips: list[str]) -> list[TopologyGroup]:
+        """The zone groups, from the first loaded speaker that answers; [] if none does."""
+        for ip in ips:
+            groups = self._attempt(ip, _read_topology)
+            if groups is not None:
+                return groups
+        return []
+
+    def _group(self, group: TopologyGroup) -> RawGroup:
+        ip = next((m.ip for m in group.members if m.uuid == group.coordinator_uuid), None)
+        reading = self._attempt(ip, _read_group, group.coordinator_uuid) if ip else None
+        transport, track_info, media_info, volume = reading or _idle()
+        member_uuids = [m.uuid for m in group.members]
+        return RawGroup(
+            group.coordinator_uuid, member_uuids, transport, track_info, media_info, volume
+        )
+
+    def _speaker(self, m: TopologyMember) -> RawSpeaker:
+        cached_model = self._known.get(m.uuid, ("", "", ""))[2]
+        if not m.is_visible:  # only folded into its partner's room, so never read
+            return RawSpeaker(m.uuid, m.ip, m.name, cached_model, 0, False, False, True)
+        reading = self._attempt(m.ip, _read_speaker)
+        if reading is None:
+            return _offline(m.uuid, m.ip, m.name, cached_model, is_visible=True)
+        volume, muted, model = reading
+        return RawSpeaker(m.uuid, m.ip, m.name, model, volume, muted, True, True)
+
+    def _unseen(self, seen: set[str]) -> tuple[list[RawSpeaker], list[RawGroup]]:
+        """Known speakers missing from the topology, offline, each room in a group of its own.
+
+        Their visibility is unknown, so same-named speakers (a stereo pair) fold into one room
+        under the lowest UUID.
+        """
+        rooms: dict[str, list[str]] = {}
+        for uuid, (_, name, _) in self._known.items():
+            if uuid not in seen:
+                rooms.setdefault(name, []).append(uuid)
+        speakers, groups = [], []
+        for name, uuids in rooms.items():
+            for uuid in uuids:
+                ip, _, model = self._known[uuid]
+                speakers.append(_offline(uuid, ip, name, model, is_visible=uuid == uuids[0]))
+            groups.append(RawGroup(uuids[0], uuids, *_idle()))
+        return speakers, groups
+
+    def _attempt[T](self, ip: str, read: Callable[..., T], *args: object) -> T | None:
+        """`read(SoCo(ip), *args)`, or None if the speaker fails or already failed."""
+        if ip in self._down:
+            return None
+        try:
+            return read(SoCo(ip), *args)
+        except _SPEAKER_ERRORS as e:
+            _LOG.info("speaker at %s did not answer: %s", ip, e)
+            self._down.add(ip)
+            return None
+
+
+def _offline(uuid: str, ip: str, name: str, model: str, is_visible: bool) -> RawSpeaker:
+    return RawSpeaker(uuid, ip, name, model, 0, False, is_visible, False)
+
+
+def _idle() -> tuple[str, dict, dict, int]:
+    """Transport, track_info, media_info and group volume for a group nobody could read."""
+    return "STOPPED", {}, {}, 0
+
+
+def _read_topology(zone: SoCo) -> list[TopologyGroup]:
+    # The explicit (empty) argument list matters: without it SoCo first fetches the service's
+    # SCPD to compose the arguments, with a hard-coded 10 s timeout instead of REQUEST_TIMEOUT.
+    response = zone.zoneGroupTopology.GetZoneGroupState([])
+    return parse_zone_group_state(response["ZoneGroupState"])
+
+
+def _read_group(zone: SoCo, coordinator_uuid: str) -> tuple[str, dict, dict, int]:
+    """Transport state, track, media and group volume, read from a group coordinator."""
+    return (
+        zone.get_current_transport_info()["current_transport_state"],
+        zone.get_current_track_info(),
+        zone.get_current_media_info(),
+        # ZoneGroup.volume asks only the coordinator, so SoCo doesn't poll its own topology.
+        ZoneGroup(coordinator_uuid, zone).volume,
+    )
+
+
+def _read_speaker(zone: SoCo) -> tuple[int, bool, str]:
+    """Volume, mute and model name. SoCo caches the model after the first fetch."""
+    # get_speaker_info ignores config.REQUEST_TIMEOUT, so it gets its own bound.
+    info = zone.get_speaker_info(timeout=REQUEST_TIMEOUT)
+    return zone.volume, zone.mute, info["model_name"]
