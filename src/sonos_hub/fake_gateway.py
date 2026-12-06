@@ -134,7 +134,9 @@ class FakeGateway:
         with self._mutation("party"):
             led = [g for g in self._groups if g.coordinator not in self.offline]
             if not led:
-                raise SpeakerUnreachable(next(iter(self._rooms.values())).name)
+                if self._rooms:
+                    raise SpeakerUnreachable(next(iter(self._rooms.values())).name)
+                return
             target = next((g for g in led if g.transport == "PLAYING"), led[0])
             for uuid in self._rooms:
                 if uuid not in self.offline and uuid not in target.members:

@@ -57,9 +57,10 @@ class SonosGateway(Protocol):
         """Join every reachable room to one group, the music that is on if any.
 
         The target is the first PLAYING group whose coordinator is reachable, else the first group
-        whose coordinator is. Offline rooms are skipped and left as they are, so one unplugged
-        speaker doesn't stop the rest. Raises SpeakerUnreachable only when no coordinator is
-        reachable.
+        whose coordinator is. Rooms that are offline, or that fail or refuse to join, are skipped
+        and left as they are, so one unplugged speaker doesn't stop the rest. Raises
+        SpeakerUnreachable only when no coordinator is reachable; with no rooms at all it does
+        nothing.
         """
 
     def favorites(self) -> list[Favorite]: ...

@@ -488,6 +488,28 @@ def test_party_joins_every_reachable_room_to_the_playing_group(network):
     assert patio.sent == []
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConnectTimeout("SetAVTransportURI: timed out"),  # unplugged since the snapshot
+        SoCoUPnPException("UPnP Error 800 received", "800", "<x/>"),  # refused
+    ],
+    ids=["unreachable", "refused"],
+)
+def test_party_skips_a_room_that_fails_to_join_and_carries_on(network, caplog, failure):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.transport = "PLAYING"
+    network[IP[LIVING]].refuse["join"] = failure  # the first room party tries
+    gateway.party()
+    assert network[IP[LIVING]].sent == []
+    assert network[IP[DEN]].sent == [("join", patio)]
+    assert network[IP[KITCHEN]].sent == [("join", patio)]
+    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.levelname == "WARNING"] == [
+        ("WARNING", "party: skipped Living Room")
+    ]
+
+
 def test_party_without_playback_gathers_into_the_first_group(network):
     gateway = _gateway(network)
     gateway.party()

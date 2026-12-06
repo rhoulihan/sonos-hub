@@ -254,9 +254,12 @@ class SocoGateway:
                 raise SpeakerUnreachable(next(iter(state.rooms.values())).name)
             return
         master = next((g for g in led if g.transport == "PLAYING"), led[0])
-        for uuid in state.rooms:
+        for uuid, room in state.rooms.items():
             if uuid in online and uuid not in master.room_uuids:
-                self.join(uuid, master.coordinator_uuid)
+                try:
+                    self.join(uuid, master.coordinator_uuid)
+                except (SpeakerUnreachable, NotSupported) as e:  # skip it, as if offline
+                    _LOG.warning("party: skipped %s", room.name, exc_info=e)
 
     def _send[T](self, uuid: str, command: Callable[[SoCo], T]) -> T:
         """`command(SoCo(ip))` for room `uuid`, with the speaker's failures as gateway errors."""

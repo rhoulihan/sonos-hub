@@ -105,6 +105,14 @@ def test_party_ignores_a_playing_group_whose_coordinator_is_offline():
     assert _groups(g) == {living: {living, den, kitchen}, patio: {patio}}
 
 
+def test_party_in_a_house_without_rooms_does_nothing():
+    g = FakeGateway()
+    g._rooms.clear()  # no public way to empty the seeded home
+    g._groups.clear()
+    g.party()
+    assert g.snapshot().groups == ()
+
+
 def test_party_with_no_reachable_coordinator_raises():
     g = FakeGateway()
     g.offline.update(g.snapshot().rooms)
