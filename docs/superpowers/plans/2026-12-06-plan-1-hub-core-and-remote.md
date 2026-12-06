@@ -199,7 +199,7 @@ def test_survives_reopen(tmp_path):
 
 **Interfaces:**
 - Produces: `@dataclass SpeakerInfo(uuid, ip, name, model)`.
-- Produces: `discover(subnet: str, multicast: Callable[[], list[SpeakerInfo]] = soco_multicast, probe: Callable[[str], SpeakerInfo|None] = probe_ip, timeout: float = 0.5) -> list[SpeakerInfo]` — multicast first; if it returns nothing, probe every host in `subnet` concurrently (ThreadPatioExecutor, 64 workers) with a TCP connect to :1400, then `probe_ip` fetches `http://<ip>:1400/xml/device_description.xml` and parses `UDN` (strip `uuid:`), `roomName`, `modelName`. Results deduped by uuid.
+- Produces: `discover(subnet: str, multicast: Callable[[], list[SpeakerInfo]] = soco_multicast, probe: Callable[[str], SpeakerInfo|None] = probe_ip, timeout: float = 0.5) -> list[SpeakerInfo]` — multicast first; if it returns nothing, probe every host in `subnet` concurrently (ThreadPoolExecutor, 64 workers) with a TCP connect to :1400, then `probe_ip` fetches `http://<ip>:1400/xml/device_description.xml` and parses `UDN` (strip `uuid:`), `roomName`, `modelName`. Results deduped by uuid.
 - Produces: `POST /api/discover` → runs `discover`, `store.upsert_speaker` each, `gateway.load(store.speakers())`, `hub.refresh()` (Task 7; until then call `gateway.snapshot()`), returns `{"found": [{"uuid","ip","name","model"}...]}`.
 
 - [ ] **Step 1: Write failing tests**
