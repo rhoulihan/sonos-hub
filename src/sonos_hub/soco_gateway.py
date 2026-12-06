@@ -51,8 +51,10 @@ def build_state(speakers: list[RawSpeaker], groups: list[RawGroup]) -> SystemSta
     """Fold raw reads into rooms and groups.
 
     One Room per visible speaker. An invisible group member (stereo-pair partner, satellite)
-    joins the member_uuids of the visible speaker in its group that has the same name. A group
-    lists only visible rooms, and a group with none (e.g. a BRIDGE) is dropped.
+    joins the member_uuids of the visible speaker in its group that has the same name; an
+    invisible speaker that no group lists (a stereo half missing from the topology) joins the
+    visible room with its name. A group lists only visible rooms, and a group with none (e.g. a
+    BRIDGE) is dropped.
     """
     visible = {s.uuid: s for s in speakers if s.is_visible}
     invisible = {s.uuid: s for s in speakers if not s.is_visible}
@@ -71,6 +73,13 @@ def build_state(speakers: list[RawSpeaker], groups: list[RawGroup]) -> SystemSta
             state_groups.append(
                 Group(g.coordinator_uuid, room_uuids, transport, track, g.group_volume)
             )
+    grouped = {u for g in groups for u in g.member_uuids}
+    room_named: dict[str, str] = {}
+    for u, s in visible.items():
+        room_named.setdefault(s.name, u)
+    for uuid, s in invisible.items():
+        if uuid not in grouped and s.name in room_named:
+            members[room_named[s.name]].append(uuid)
     rooms = {
         u: Room(u, s.name, s.model, s.ip, s.volume, s.muted, s.online, tuple(members[u]))
         for u, s in visible.items()
@@ -251,8 +260,7 @@ class _Reading:
             if any(m.is_visible for m in group.members):  # a BRIDGE's group holds no room
                 groups.append(self._group(group))
                 speakers += [self._speaker(m) for m in group.members]
-        seen = {m.uuid for group in topology for m in group.members}
-        unseen_speakers, unseen_groups = self._unseen(seen)
+        unseen_speakers, unseen_groups = self._unseen(topology)
         return speakers + unseen_speakers, groups + unseen_groups
 
     def _topology(self, ips: list[str]) -> list[TopologyGroup]:
@@ -265,7 +273,7 @@ class _Reading:
 
     def _group(self, group: TopologyGroup) -> RawGroup:
         ip = next((m.ip for m in group.members if m.uuid == group.coordinator_uuid), None)
-        reading = self._attempt(ip, _read_group, group.coordinator_uuid) if ip else None
+        reading = self._attempt(ip, _read_group, group.coordinator_uuid)
         transport, track_info, media_info, volume = reading or _idle()
         member_uuids = [m.uuid for m in group.members]
         return RawGroup(
@@ -282,17 +290,26 @@ class _Reading:
         volume, muted, model = reading
         return RawSpeaker(m.uuid, m.ip, m.name, model, volume, muted, True, True)
 
-    def _unseen(self, seen: set[str]) -> tuple[list[RawSpeaker], list[RawGroup]]:
-        """Known speakers missing from the topology, offline, each room in a group of its own.
+    def _unseen(self, topology: list[TopologyGroup]) -> tuple[list[RawSpeaker], list[RawGroup]]:
+        """Known speakers missing from the topology, all offline.
 
-        Their visibility is unknown, so same-named speakers (a stereo pair) fold into one room
-        under the lowest UUID.
+        One named like a visible topology member (an unplugged stereo half) is passed on as
+        invisible, so build_state folds it into that room. The rest become rooms, each in a group
+        of its own; their visibility is unknown, so same-named ones (a stereo pair) fold into one
+        room under the lowest UUID.
         """
+        seen = {m.uuid for group in topology for m in group.members}
+        shown = {m.name for group in topology for m in group.members if m.is_visible}
+        speakers: list[RawSpeaker] = []
         rooms: dict[str, list[str]] = {}
-        for uuid, (_, name, _) in self._known.items():
-            if uuid not in seen:
+        for uuid, (ip, name, model) in self._known.items():
+            if uuid in seen:
+                continue
+            if name in shown:
+                speakers.append(_offline(uuid, ip, name, model, is_visible=False))
+            else:
                 rooms.setdefault(name, []).append(uuid)
-        speakers, groups = [], []
+        groups = []
         for name, uuids in rooms.items():
             for uuid in uuids:
                 ip, _, model = self._known[uuid]
@@ -300,9 +317,9 @@ class _Reading:
             groups.append(RawGroup(uuids[0], uuids, *_idle()))
         return speakers, groups
 
-    def _attempt[T](self, ip: str, read: Callable[..., T], *args: object) -> T | None:
-        """`read(SoCo(ip), *args)`, or None if the speaker fails or already failed."""
-        if ip in self._down:
+    def _attempt[T](self, ip: str | None, read: Callable[..., T], *args: object) -> T | None:
+        """`read(SoCo(ip), *args)`, or None if the IP is empty or its speaker has failed."""
+        if not ip or ip in self._down:
             return None
         try:
             return read(SoCo(ip), *args)
@@ -324,7 +341,10 @@ def _idle() -> tuple[str, dict, dict, int]:
 def _read_topology(zone: SoCo) -> list[TopologyGroup]:
     # Explicit [] args: else SoCo first fetches the service description with a fixed 10 s timeout.
     response = zone.zoneGroupTopology.GetZoneGroupState([])
-    return parse_zone_group_state(response["ZoneGroupState"])
+    try:
+        return parse_zone_group_state(response["ZoneGroupState"])
+    except (ET.ParseError, KeyError) as e:  # a malformed reply counts as no answer
+        raise SoCoException(f"malformed zone group state: {e!r}") from e
 
 
 def _read_group(zone: SoCo, coordinator_uuid: str) -> tuple[str, dict, dict, int]:

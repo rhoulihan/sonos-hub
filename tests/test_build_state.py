@@ -124,3 +124,15 @@ def test_group_without_visible_members_is_dropped():
     ]
     st = build_state(sp, groups)
     assert list(st.rooms) == ["P"] and [g.coordinator_uuid for g in st.groups] == ["P"]
+
+
+def test_invisible_speaker_in_no_group_joins_the_same_named_room():
+    # A stereo half missing from the topology: no group lists it, but its room does exist.
+    sp = [
+        RawSpeaker("L", "1", "Kitchen", "Play:5", 20, False, True, True),
+        RawSpeaker("R", "2", "Kitchen", "Play:5", 0, False, False, False),
+        RawSpeaker("X", "4", "Unknown", "Play:1", 0, False, False, False),
+    ]
+    st = build_state(sp, [RawGroup("L", ["L"], "STOPPED", {}, {}, 20)])
+    assert list(st.rooms) == ["L"] and st.rooms["L"].member_uuids == ("L", "R")
+    assert st.groups[0].room_uuids == ("L",)

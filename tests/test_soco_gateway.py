@@ -234,6 +234,46 @@ def test_known_speaker_missing_from_topology_is_an_offline_room(network):
     assert network[IP[PATIO]].calls == []
 
 
+def test_stereo_half_missing_from_topology_folds_into_its_room(network):
+    # The pair's right channel is unplugged and Sonos has dropped it from the topology.
+    topology = _zgs(
+        (LIVING, _member(LIVING) + _member(DEN) + _member(KITCHEN)), (PATIO, _member(PATIO))
+    )
+    state = _gateway(network, topology=topology, offline={KITCHEN_R}).snapshot()
+    assert [r.name for r in state.rooms.values()].count("Kitchen") == 1
+    assert KITCHEN_R not in state.rooms
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)
+    assert state.rooms[KITCHEN].online
+    assert [g.coordinator_uuid for g in state.groups] == [LIVING, PATIO]
+    assert network[IP[KITCHEN_R]].calls == []
+
+
+@pytest.mark.parametrize(
+    "bad_topology",
+    [
+        "<ZoneGroupState><ZoneGroups>",  # truncated XML
+        _zgs((LIVING, f'<ZoneGroupMember UUID="{LIVING}" ZoneName="Living Room"/>')),  # no Location
+    ],
+)
+def test_malformed_topology_counts_as_no_answer(network, bad_topology):
+    gateway = _gateway(network)
+    network[IP[LIVING]].topology = bad_topology
+    state = gateway.snapshot()
+    assert network[IP[LIVING]].calls == ["GetZoneGroupState"]
+    assert not state.rooms[LIVING].online and state.rooms[DEN].online
+    assert len(state.groups) == 2
+
+
+def test_member_without_an_address_is_offline_and_never_contacted(network):
+    nowhere = (
+        f'<ZoneGroupMember UUID="{DEN}" Location="/xml/device_description.xml" ZoneName="Den"/>'
+    )
+    topology = _zgs((LIVING, _member(LIVING) + nowhere))
+    state = _gateway(network, HOME[:2], topology).snapshot()
+    assert state.rooms[DEN].online is False and state.rooms[LIVING].online
+    assert "" not in network
+
+
 def test_bridge_is_neither_a_room_nor_contacted(network):
     topology = _zgs((PATIO, _member(PATIO)), (BRIDGE, _member(BRIDGE, INVISIBLE)))
     state = _gateway(network, [ROWS[PATIO], BRIDGE_ROW], topology).snapshot()
