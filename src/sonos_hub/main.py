@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import uvicorn
+from fastapi import FastAPI
 
 from sonos_hub.api import create_app
 from sonos_hub.config import Settings
@@ -18,12 +19,19 @@ def build_gateway(settings: Settings, store: Store) -> SonosGateway:
     return gateway
 
 
-def main() -> None:
-    settings = Settings()
+def build_app(settings: Settings) -> FastAPI:
+    """The hub. In FAKE mode it is the placeholder home in memory, Discover included: FAKE mode
+    never touches the network."""
     Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
     store = Store(settings.db_path)
-    app = create_app(gateway=build_gateway(settings, store), store=store, settings=settings)
-    uvicorn.run(app, host="0.0.0.0", port=settings.port)
+    gateway = build_gateway(settings, store)
+    discover_speakers = gateway.discover if isinstance(gateway, FakeGateway) else None
+    return create_app(gateway, store, settings, discover_speakers=discover_speakers)
+
+
+def main() -> None:
+    settings = Settings()
+    uvicorn.run(build_app(settings), host="0.0.0.0", port=settings.port)
 
 
 if __name__ == "__main__":

@@ -237,3 +237,36 @@ def test_failed_discover_frees_the_lock(client, monkeypatch):
         client.post("/api/discover")
     monkeypatch.setattr(discovery, "discover", lambda subnet: [])
     assert client.post("/api/discover").status_code == 200
+
+
+def test_fake_hub_discovers_its_own_home_and_never_the_network(settings, monkeypatch):
+    """FAKE mode as `sonos-hub` builds it: Discover answers from the placeholder home."""
+    from fastapi.testclient import TestClient
+
+    from sonos_hub.main import build_app
+
+    def network(*args, **kwargs):
+        raise AssertionError("FAKE mode touched the network")
+
+    monkeypatch.setattr(discovery, "discover", network)
+    monkeypatch.setattr(discovery, "soco_multicast", network)
+    monkeypatch.setattr(discovery, "probe_ip", network)
+    app = build_app(settings)
+    with TestClient(app) as client:
+        r = client.post("/api/discover")
+        assert r.status_code == 200
+        found = sorted(r.json()["found"], key=lambda s: s["name"])
+        assert [(s["name"], s["model"], s["ip"]) for s in found] == [
+            ("Den", "Play:3", "192.168.1.22"),
+            ("Kitchen", "Play:5", "192.168.1.23"),
+            ("Living Room", "Play:3", "192.168.1.21"),
+            ("Patio", "Connect:Amp", "192.168.1.24"),
+        ]
+        # Saved and loaded as a real Discover's speakers are.
+        assert sorted(row[2] for row in app.state.store.speaker_rows()) == [
+            "Den",
+            "Kitchen",
+            "Living Room",
+            "Patio",
+        ]
+        assert app.state.gateway.calls[-1][0] == "load"

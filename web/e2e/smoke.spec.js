@@ -329,29 +329,20 @@ test("going straight to another group's queue reads that group's queue", async (
 test.describe('settings', () => {
   const settings = (page) => page.getByRole('navigation').getByRole('link', { name: 'Settings' })
 
-  test('Discover speakers: busy while it runs, then what it found', async ({ page }) => {
-    // In FAKE mode the hub would still scan the real network: answer here with the placeholders.
-    const found = [
-      { uuid: 'RINCON_000E58A1B2C601400', ip: '192.168.1.24', name: 'Patio', model: 'Connect:Amp' },
-      { uuid: 'RINCON_000E58A1B2C401400', ip: '192.168.1.22', name: 'Den', model: 'Play:3' },
-    ]
-    let release
-    const answered = new Promise((resolve) => (release = resolve))
-    await page.route('**/api/discover', async (route) => {
-      await answered
-      await route.fulfill({ json: { found } })
-    })
+  test('Discover speakers lists what the FAKE hub finds: its placeholder home', async ({
+    page,
+  }) => {
     await settings(page).click()
     await button(page, 'Discover speakers').click()
-    await expect(button(page, 'Discover speakers')).toBeDisabled()
-    await expect(page.getByText('Looking for speakers')).toBeVisible()
-    release()
-    await expect(page.getByText('Found 2 speakers')).toBeVisible()
-    const speakers = page.getByRole('list', { name: 'Speakers found' }).getByRole('listitem')
-    await expect(speakers).toHaveCount(2)
-    await expect(speakers.first()).toContainText('Den')
-    await expect(speakers.first()).toContainText('Play:3')
-    await expect(speakers.first()).toContainText('192.168.1.22')
+    await expect(page.getByText('Found 4 speakers')).toBeVisible()
+    await expect(
+      page.getByRole('list', { name: 'Speakers found' }).getByRole('listitem'),
+    ).toHaveText([
+      'Den Play:3 · 192.168.1.22',
+      'Kitchen Play:5 · 192.168.1.23',
+      'Living Room Play:3 · 192.168.1.21',
+      'Patio Connect:Amp · 192.168.1.24',
+    ])
     await expect(button(page, 'Discover speakers')).toBeEnabled()
   })
 

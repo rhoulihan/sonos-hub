@@ -44,23 +44,29 @@ class Hub {
   }
 }
 
+/** This process's environment without any SONOS_HUB_* setting: the hub gets only the test's. */
+const inherited = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => !name.startsWith('SONOS_HUB_')),
+)
+
 /**
  * Every test gets a fresh hub, so no test depends on another: the real backend in FAKE mode (the
  * placeholder home, in memory) on its own empty database, serving the SPA that global-setup built.
+ * It runs in its own temp dir, so the repo's .env (the owner's real home) is never read.
  */
 export const test = base.extend({
   hub: async ({}, use, testInfo) => {
     const port = 8765 + testInfo.parallelIndex
     if (await answers(port)) throw new Error(`port ${port} is taken: stop whatever runs there`)
     const dir = mkdtempSync(join(tmpdir(), 'sonos-hub-e2e-'))
-    const hub = spawn('uv', ['run', 'sonos-hub'], {
-      cwd: repo,
+    const hub = spawn('uv', ['run', '--project', repo, 'sonos-hub'], {
+      cwd: dir,
       env: {
-        ...process.env,
+        ...inherited,
         SONOS_HUB_FAKE: '1',
         SONOS_HUB_PORT: String(port),
         SONOS_HUB_DB_PATH: join(dir, 'hub.db'),
-        SONOS_HUB_STATIC_DIR: 'web/dist',
+        SONOS_HUB_STATIC_DIR: join(repo, 'web/dist'),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })

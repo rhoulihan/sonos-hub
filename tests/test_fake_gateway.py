@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.fake_gateway import FakeGateway
 from sonos_hub.gateway import SonosGateway, SpeakerUnreachable, UnknownItem, UnknownRoom
 from sonos_hub.model import QueueItem
@@ -149,6 +150,29 @@ def test_snapshot_to_dict_is_json_safe():
     d = g.snapshot().to_dict()
     assert json.loads(json.dumps(d)) == d
     assert d["rooms"][_uuid(g, "Patio")]["member_uuids"] == [_uuid(g, "Patio")]
+
+
+def test_discover_finds_the_placeholder_home_without_the_network():
+    g = FakeGateway()
+    assert sorted(g.discover("192.168.1.0/24"), key=lambda s: s.name) == [
+        SpeakerInfo("RINCON_000E58A1B2C401400", "192.168.1.22", "Den", "Play:3"),
+        SpeakerInfo("RINCON_000E58A1B2C501400", "192.168.1.23", "Kitchen", "Play:5"),
+        SpeakerInfo("RINCON_000E58A1B2C301400", "192.168.1.21", "Living Room", "Play:3"),
+        SpeakerInfo("RINCON_000E58A1B2C601400", "192.168.1.24", "Patio", "Connect:Amp"),
+    ]
+
+
+def test_discover_finds_the_current_ip_and_skips_an_offline_speaker():
+    g = FakeGateway()
+    den, patio = _uuid(g, "Den"), _uuid(g, "Patio")
+    g.load([(den, "192.168.1.99")])
+    g.offline.add(patio)
+    found = {s.name: s.ip for s in g.discover("192.168.1.0/24")}
+    assert found == {
+        "Den": "192.168.1.99",
+        "Kitchen": "192.168.1.23",
+        "Living Room": "192.168.1.21",
+    }
 
 
 def test_main_builds_fake_gateway_in_fake_mode(settings, store):

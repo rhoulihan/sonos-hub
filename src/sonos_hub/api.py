@@ -34,6 +34,8 @@ from sonos_hub.store import Store
 
 _LOG = logging.getLogger(__name__)
 
+DiscoverSpeakers = Callable[[str], list[SpeakerInfo]]  # subnet -> the speakers found on it
+
 
 class _Body(BaseModel):
     model_config = ConfigDict(strict=True)  # JSON types only: "50" is not a volume
@@ -105,7 +107,15 @@ async def gateway_error(request: Request, exc: Exception) -> JSONResponse:
     raise exc
 
 
-def create_app(gateway: SonosGateway, store: Store, settings: Settings) -> FastAPI:
+def create_app(
+    gateway: SonosGateway,
+    store: Store,
+    settings: Settings,
+    discover_speakers: DiscoverSpeakers | None = None,
+) -> FastAPI:
+    """The hub's API and SPA. `discover_speakers` runs POST /api/discover's search; by default
+    sonos_hub.discovery.discover (multicast, then a subnet scan)."""
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         hub = StateHub(gateway, asyncio.get_running_loop())
@@ -175,8 +185,8 @@ def create_app(gateway: SonosGateway, store: Store, settings: Settings) -> FastA
     # -- discovery ---------------------------------------------------------
 
     def discover_and_load() -> list[SpeakerInfo]:
-        # Looked up at call time so tests can monkeypatch sonos_hub.discovery.discover.
-        found = discovery.discover(settings.subnet)
+        # The default is looked up at call time so tests can monkeypatch it.
+        found = (discover_speakers or discovery.discover)(settings.subnet)
         for s in found:
             store.upsert_speaker(s.uuid, s.ip, s.name, s.model)
         gateway.load(store.speakers())

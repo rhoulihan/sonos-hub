@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
+from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.gateway import SpeakerUnreachable, UnknownItem, UnknownRoom
 from sonos_hub.model import Favorite, Group, QueueItem, Room, SystemState, Track, Transport
 
@@ -83,6 +84,16 @@ class FakeGateway:
         with self._lock:
             items = self.queues.get(self._leader(coord), [])
             return [replace(item, index=i) for i, item in enumerate(items)]
+
+    def discover(self, subnet: str) -> list[SpeakerInfo]:
+        """Discover for FAKE mode, without the network: every speaker that answers (not
+        `offline`), at its current IP. `subnet` is ignored."""
+        with self._lock:
+            return [
+                SpeakerInfo(r.uuid, r.ip, r.name, r.model)
+                for r in self._rooms.values()
+                if r.uuid not in self.offline
+            ]
 
     # -- mutations ---------------------------------------------------------
 
