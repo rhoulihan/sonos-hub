@@ -28,3 +28,11 @@ export function groupCards(state) {
 export function roomsByName(state) {
   return Object.values(state?.rooms ?? {}).sort(byName)
 }
+
+/** The card of the group `coord` leads, or null when it leads none (e.g. a stale link). */
+export function groupCard(state, coord) {
+  return groupCards(state).find((card) => card.group && card.key === coord) ?? null
+}
+
+/** A card's title: its rooms' names, the coordinator first. */
+export const groupTitle = (card) => card.rooms.map((room) => room.name).join(' + ')

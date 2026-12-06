@@ -1,5 +1,6 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { deferred } from '../../test/home.js'
 import { reactive } from '../../test/reactive.svelte.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
@@ -23,16 +24,6 @@ let target
 let component
 let props
 let requests // one per join/unjoin call, settled by the test
-
-function deferred() {
-  let resolve
-  let reject
-  const promise = new Promise((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
 
 function render(members, coord = 'LR') {
   props = reactive({ coord, name: 'Living Room', members, rooms: ROOMS })

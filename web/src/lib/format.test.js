@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { ApiError } from './api.js'
-import { errorText, nowPlaying } from './format.js'
+import { errorText, invalidFields, nowPlaying } from './format.js'
 
 describe('nowPlaying', () => {
   test('station first', () =>
@@ -49,11 +49,46 @@ describe('errorText', () => {
   test('the hub could not be reached', () =>
     expect(errorText(new ApiError(0, 'network'))).toBe("Can't reach the hub"))
 
+  test('a command the source cannot do', () =>
+    expect(errorText(new ApiError(409, 'not_supported'))).toBe(
+      "That isn't supported for this source",
+    ))
+
+  test('a Discover while one runs', () =>
+    expect(errorText(new ApiError(409, 'discover_in_progress'))).toBe(
+      'Discovery is already running',
+    ))
+
   test.each([
-    new ApiError(409, 'not_supported'),
     new ApiError(404, 'unknown_room'),
+    new ApiError(404, 'unknown_item'),
     new ApiError(500, 'http_error'),
     new TypeError('a bug'),
   ])('anything else is a short generic message: %s', (error) =>
     expect(errorText(error)).toBe('Something went wrong'))
+})
+
+describe('invalidFields', () => {
+  const unprocessable = (...fields) =>
+    new ApiError(
+      422,
+      'http_error',
+      null,
+      fields.map((field) => ({ type: 'value_error', loc: ['body', field], msg: 'bad' })),
+    )
+
+  test('the body fields a 422 names', () =>
+    expect(invalidFields(unprocessable('url', 'logo_url'))).toEqual(['url', 'logo_url']))
+
+  test('a problem with the body as a whole names no field', () =>
+    expect(
+      invalidFields(new ApiError(422, 'http_error', null, [{ loc: ['body'], msg: 'bad' }])),
+    ).toEqual([]))
+
+  test.each([
+    new ApiError(404, 'http_error', null, 'Not Found'),
+    new ApiError(503, 'unreachable', 'Patio'),
+    new ApiError(422, 'http_error'),
+    new TypeError('a bug'),
+  ])('anything else names none: %s', (error) => expect(invalidFields(error)).toEqual([]))
 })

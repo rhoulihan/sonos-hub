@@ -5,15 +5,17 @@
  * `status` is the HTTP status (0 when the hub could not be reached), `error` the hub's code
  * (`unreachable`, `unknown_room`, `unknown_item`, `not_supported`, `discover_in_progress`;
  * `http_error` when the reply has none, as for a 422; `network` for status 0), and `room` the
- * name of the speaker that did not answer (503), else null.
+ * name of the speaker that did not answer (503), else null. `detail` is the reply's `detail`, if
+ * any: on a 422, FastAPI's list of the request fields it refused (`{loc: ['body', 'url'], ...}`).
  */
 export class ApiError extends Error {
-  constructor(status, error, room = null) {
+  constructor(status, error, room = null, detail = null) {
     super(room ? `${error}: ${room}` : `${error} (${status})`)
     this.name = 'ApiError'
     this.status = status
     this.error = error
     this.room = room
+    this.detail = detail
   }
 }
 
@@ -37,7 +39,12 @@ export async function call(method, path, body) {
   }
   if (!response.ok) {
     const reply = await readJson(response).catch(() => null) // e.g. a proxy's HTML error page
-    throw new ApiError(response.status, reply?.error ?? 'http_error', reply?.room ?? null)
+    throw new ApiError(
+      response.status,
+      reply?.error ?? 'http_error',
+      reply?.room ?? null,
+      reply?.detail ?? null,
+    )
   }
   return readJson(response)
 }

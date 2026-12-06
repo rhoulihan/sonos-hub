@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy } from 'svelte'
+  import { onDestroy, tick } from 'svelte'
   import { createLive } from './lib/live.svelte.js'
   import { parseRoute } from './lib/route.js'
   import Picker from './routes/Picker.svelte'
@@ -14,19 +14,30 @@
   let route = $state(parseRoute(location.hash))
   // The nav tab a route belongs to: Picker and Queue are reached from Rooms.
   const tab = $derived(route.name === 'settings' ? 'settings' : 'rooms')
+
+  let main
+
+  // A new page puts focus on its heading (each page's h1 has tabindex="-1"), so a screen reader
+  // or a keyboard starts from the top of it, not from what was focused on the page before.
+  async function navigate() {
+    route = parseRoute(location.hash)
+    await tick()
+    main.querySelector('h1')?.focus()
+  }
 </script>
 
-<svelte:window onhashchange={() => (route = parseRoute(location.hash))} />
+<svelte:window onhashchange={navigate} />
 
 {#if live.reconnecting}
   <div class="banner" role="status">Reconnecting…</div>
 {/if}
 
-<main>
+<main bind:this={main}>
+  <!-- Keyed: another group's page is a new page, read afresh (e.g. its queue). -->
   {#if route.name === 'pick'}
-    <Picker {live} coord={route.coord} />
+    {#key route.coord}<Picker {live} coord={route.coord} />{/key}
   {:else if route.name === 'queue'}
-    <Queue {live} coord={route.coord} />
+    {#key route.coord}<Queue {live} coord={route.coord} />{/key}
   {:else if route.name === 'settings'}
     <Settings />
   {:else}

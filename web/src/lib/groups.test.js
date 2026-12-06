@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { groupCards, roomsByName } from './groups.js'
+import { groupCard, groupCards, groupTitle, roomsByName } from './groups.js'
 
 const room = (uuid, name, online = true) => ({
   uuid,
@@ -70,4 +70,19 @@ test('roomsByName lists every room by name', () => {
     'Patio',
   ])
   expect(roomsByName(null)).toEqual([])
+})
+
+test('groupCard finds the card of the group a room leads', () => {
+  const home = state([LR, DEN, KIT, PAT], [group('LR', ['DEN', 'LR', 'KIT']), group('PAT', ['PAT'])])
+  expect(groupCard(home, 'LR').rooms.map((r) => r.uuid)).toEqual(['LR', 'DEN', 'KIT'])
+  expect(groupTitle(groupCard(home, 'LR'))).toBe('Living Room + Den + Kitchen')
+  expect(groupTitle(groupCard(home, 'PAT'))).toBe('Patio')
+})
+
+test('groupCard is null for a room that leads no group, or an unknown id, or no state', () => {
+  const home = state([LR, DEN, PAT], [group('LR', ['LR', 'DEN'])]) // Patio: offline, in no group
+  expect(groupCard(home, 'DEN')).toBeNull() // a member, not the coordinator: a stale link
+  expect(groupCard(home, 'PAT')).toBeNull()
+  expect(groupCard(home, 'NOPE')).toBeNull()
+  expect(groupCard(null, 'LR')).toBeNull()
 })

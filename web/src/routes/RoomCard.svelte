@@ -5,6 +5,8 @@
   // says it's offline.
   import * as api from '../lib/api.js'
   import { nowPlaying } from '../lib/format.js'
+  import { groupTitle } from '../lib/groups.js'
+  import Art from './Art.svelte'
   import GroupSheet from './GroupSheet.svelte'
   import VolumeSlider from './VolumeSlider.svelte'
 
@@ -13,16 +15,13 @@
   const coord = $derived(card.key)
   const group = $derived(card.group)
   const leader = $derived(card.rooms[0]) // the coordinator
-  const title = $derived(card.rooms.map((room) => room.name).join(' + '))
+  const title = $derived(groupTitle(card))
   const reachable = $derived(leader.online) // group commands go to the coordinator
   const track = $derived(group?.track)
   const lines = $derived(nowPlaying(track))
   const playing = $derived(group?.transport === 'PLAYING' || group?.transport === 'TRANSITIONING')
   // A stream has no next or previous track: the hub would answer 409.
   const radio = $derived(Boolean(track?.station))
-
-  let brokenArt = $state(null)
-  const art = $derived(track?.art_url && track.art_url !== brokenArt ? track.art_url : null)
 
   let expanded = $state(false)
   let sheet = $state() // the GroupSheet, while the card has a group
@@ -45,17 +44,7 @@
     </p>
   {:else if group}
     <div class="now">
-      {#if art}
-        <img class="art" src={art} alt="" onerror={() => (brokenArt = art)} />
-      {:else}
-        <div class="art blank" aria-hidden="true">
-          <svg class="glyph" viewBox="0 0 24 24" width="36" height="36">
-            <path fill="none" stroke="currentColor" stroke-width="2" d="M9 17V5l10-2v12" />
-            <circle fill="currentColor" cx="6.5" cy="17" r="2.5" />
-            <circle fill="currentColor" cx="16.5" cy="15" r="2.5" />
-          </svg>
-        </div>
-      {/if}
+      <div class="art-box"><Art src={track?.art_url} /></div>
       <div class="lines">
         <p class="line1">{lines.line1}</p>
         {#if lines.line2}<p class="line2">{lines.line2}</p>{/if}
@@ -227,19 +216,12 @@
     align-items: center;
   }
 
-  .art {
+  .art-box {
+    position: relative;
     flex: none;
     width: 88px;
     height: 88px;
     margin-right: 16px;
-    border-radius: 8px;
-    background: var(--placeholder);
-    object-fit: cover;
-  }
-
-  .art.blank {
-    padding-top: 26px;
-    color: var(--muted);
   }
 
   .glyph {

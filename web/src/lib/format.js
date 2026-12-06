@@ -9,11 +9,23 @@ export function nowPlaying(track) {
   return { line1: 'Nothing playing', line2: '' }
 }
 
-/** A failed command, for a toast. */
+// The hub's 409s, by error code.
+const CONFLICTS = new Map([
+  ['not_supported', "That isn't supported for this source"],
+  ['discover_in_progress', 'Discovery is already running'],
+])
+
+/** A failed request, for a toast. */
 export function errorText(error) {
-  if (error instanceof ApiError && error.status === 503) {
-    return `${error.room ?? 'A speaker'} isn't responding`
-  }
-  if (error instanceof ApiError && error.status === 0) return "Can't reach the hub"
-  return 'Something went wrong'
+  if (!(error instanceof ApiError)) return 'Something went wrong'
+  if (error.status === 503) return `${error.room ?? 'A speaker'} isn't responding`
+  if (error.status === 0) return "Can't reach the hub"
+  return (error.status === 409 && CONFLICTS.get(error.error)) || 'Something went wrong'
+}
+
+/** The request body's fields a 422 says were refused, e.g. ['url']; none for any other error. */
+export function invalidFields(error) {
+  const detail = error instanceof ApiError && error.status === 422 ? error.detail : null
+  if (!Array.isArray(detail)) return []
+  return detail.filter((d) => d.loc?.[0] === 'body' && d.loc.length > 1).map((d) => d.loc[1])
 }

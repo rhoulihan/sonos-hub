@@ -1,26 +1,17 @@
 <script>
   // The main screen: a card per group, "All rooms", and a toast when a command fails.
-  import { onDestroy } from 'svelte'
-  import { ApiError, party } from '../lib/api.js'
-  import { errorText } from '../lib/format.js'
+  import { party } from '../lib/api.js'
   import { groupCards, roomsByName } from '../lib/groups.js'
   import RoomCard from './RoomCard.svelte'
+  import Toast from './Toast.svelte'
 
   let { live } = $props()
 
   const cards = $derived(groupCards(live.state))
   const rooms = $derived(roomsByName(live.state))
 
-  let toast = $state('')
-  let toastTimer
-  onDestroy(() => clearTimeout(toastTimer))
-
-  function report(error) {
-    if (!(error instanceof ApiError)) console.error(error) // a bug, not the hub saying no
-    toast = errorText(error)
-    clearTimeout(toastTimer)
-    toastTimer = setTimeout(() => (toast = ''), 4000)
-  }
+  let toast
+  const report = (error) => toast.report(error)
 
   let partying = $state(false)
 
@@ -37,7 +28,7 @@
 </script>
 
 <div class="header">
-  <h1 class="heading">Rooms</h1>
+  <h1 class="heading" tabindex="-1">Rooms</h1>
   <button class="party" type="button" disabled={partying || rooms.length < 2} onclick={allRooms}>
     All rooms
   </button>
@@ -55,9 +46,7 @@
   </div>
 {/if}
 
-<div class="toast-region" role="status" aria-live="polite">
-  {#if toast}<p class="toast">{toast}</p>{/if}
-</div>
+<Toast bind:this={toast} />
 
 <style>
   .header {
@@ -102,26 +91,5 @@
     .cards {
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     }
-  }
-
-  .toast-region {
-    position: fixed;
-    right: 16px;
-    bottom: calc(var(--nav-height) + 16px + env(safe-area-inset-bottom));
-    left: 16px;
-    z-index: 3;
-    text-align: center;
-    pointer-events: none;
-  }
-
-  .toast {
-    display: inline-block;
-    max-width: 480px;
-    margin: 0;
-    padding: 12px 16px;
-    border-radius: 10px;
-    background: var(--toast-bg);
-    color: var(--toast-text);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
   }
 </style>

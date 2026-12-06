@@ -1,6 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fakeLive } from '../../test/fake-live.svelte.js'
+import { home, track } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
 import Rooms from './Rooms.svelte'
@@ -22,48 +23,6 @@ vi.mock('../lib/api.js', async (importOriginal) => {
     party: stub(),
   }
 })
-
-// The placeholder home, as the hub sends it: Living Room + Den + Kitchen, and Patio alone.
-const room = (uuid, name, extra = {}) => ({
-  uuid,
-  name,
-  model: 'Play:3',
-  ip: '192.168.1.21',
-  volume: 20,
-  muted: false,
-  online: true,
-  member_uuids: [uuid],
-  ...extra,
-})
-const track = (extra = {}) => ({
-  title: null,
-  artist: null,
-  album: null,
-  art_url: null,
-  uri: null,
-  station: null,
-  ...extra,
-})
-const group = (coordinator_uuid, room_uuids, extra = {}) => ({
-  coordinator_uuid,
-  room_uuids,
-  transport: 'STOPPED',
-  track: track(),
-  group_volume: 20,
-  ...extra,
-})
-function home({ rooms = {}, living = {}, patio = {} } = {}) {
-  const all = [
-    room('LR', 'Living Room', rooms.LR),
-    room('DEN', 'Den', rooms.DEN),
-    room('KIT', 'Kitchen', rooms.KIT),
-    room('PAT', 'Patio', rooms.PAT),
-  ]
-  return {
-    rooms: Object.fromEntries(all.map((r) => [r.uuid, r])),
-    groups: [group('PAT', ['PAT'], patio), group('LR', ['LR', 'DEN', 'KIT'], living)],
-  }
-}
 
 let target
 let component

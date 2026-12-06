@@ -223,3 +223,176 @@ test.describe('errors', () => {
     await expect(title(page, 'Patio')).toHaveText('Patio')
   })
 })
+
+test.describe('music picker', () => {
+  const settings = (page) => page.getByRole('navigation').getByRole('link', { name: 'Settings' })
+
+  test('a station added in Settings plays from Picker › Radio, then back to Rooms', async ({
+    page,
+    hub,
+  }) => {
+    await settings(page).click()
+    await page.getByLabel('Name', { exact: true }).fill('Test FM')
+    await page.getByLabel('Stream URL').fill('http://example.com/s')
+    await button(page, 'Add station').click()
+    await expect(page.getByRole('list', { name: 'Radio stations' })).toContainText('Test FM')
+    expect(await hub.request('GET', '/api/stations')).toEqual([
+      { id: 1, name: 'Test FM', url: 'http://example.com/s', logo_url: null },
+    ])
+
+    await page.getByRole('navigation').getByRole('link', { name: 'Rooms' }).click()
+    await card(page, 'Patio').getByRole('link', { name: 'Music' }).click()
+    await expect(page.getByRole('heading', { name: 'Music' })).toBeFocused()
+    await expect(page.getByText('Plays on Patio')).toBeVisible()
+    await page.getByRole('tab', { name: 'Radio' }).click()
+    await button(page.getByRole('tabpanel', { name: 'Radio' }), 'Test FM').click()
+
+    await expect(page).toHaveURL(/#\/$/)
+    await expect(card(page, 'Patio')).toContainText('Test FM')
+    await expect(page.getByRole('heading', { name: 'Rooms' })).toBeFocused()
+  })
+
+  test('a favorite plays on the group the picker was opened for', async ({ page, hub }) => {
+    await card(page, 'Living Room').getByRole('link', { name: 'Music' }).click()
+    await expect(page.getByText('Plays on Living Room + Den + Kitchen')).toBeVisible()
+    await expect(page.getByRole('tab', { name: 'Favorites' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    await button(page.getByRole('tabpanel', { name: 'Favorites' }), 'Morning Jazz').click()
+    await expect(page).toHaveURL(/#\/$/)
+    await expect(card(page, 'Living Room')).toContainText('Morning Jazz')
+    expect((await hub.groupOf('Den')).transport).toBe('PLAYING')
+    expect((await hub.groupOf('Patio')).transport).toBe('STOPPED')
+  })
+
+  test('a link to a group that is gone says so and links back to Rooms', async ({ page }) => {
+    await page.goto('/#/pick/RINCON_000000000000001400')
+    await expect(page.getByText('This group is gone')).toBeVisible()
+    await page.getByRole('main').getByRole('link', { name: 'Back to Rooms' }).click()
+    await expect(page.getByRole('article')).toHaveCount(2)
+  })
+})
+
+test.describe('queue', () => {
+  // The FAKE hub's queues start empty and the public API cannot fill one, so the first GET of
+  // Patio's queue is answered here; everything after it goes to the hub.
+  const QUEUE = [
+    { index: 0, title: 'Track A', artist: 'Artist A', art_url: null },
+    { index: 1, title: 'Track B', artist: 'Artist B', art_url: null },
+    { index: 2, title: 'Track C', artist: null, art_url: null },
+  ]
+
+  test('Clear queue, once confirmed, empties the list', async ({ page, hub }) => {
+    const patio = await hub.room('Patio')
+    let served = false
+    await page.route(`**/api/groups/${patio.uuid}/queue`, (route) => {
+      if (route.request().method() !== 'GET' || served) return route.fallback()
+      served = true
+      return route.fulfill({ json: QUEUE })
+    })
+    await card(page, 'Patio').getByRole('link', { name: 'Queue' }).click()
+    const list = page.getByRole('list', { name: 'Queue' })
+    await expect(list.getByRole('listitem')).toHaveCount(3)
+    await expect(list.getByRole('listitem').first()).toContainText('1')
+    await expect(list.getByRole('listitem').first()).toContainText('Track A')
+    await expect(list.getByRole('listitem').first()).toContainText('Artist A')
+    await expect(button(list, 'Move Track A up')).toBeDisabled()
+    await expect(button(list, 'Move Track C down')).toBeDisabled()
+
+    await button(page, 'Clear queue').click()
+    await button(page, 'Cancel').click()
+    await expect(list.getByRole('listitem')).toHaveCount(3) // nothing asked of the hub
+
+    const cleared = page.waitForRequest(
+      (request) => request.method() === 'DELETE' && request.url().endsWith('/queue'),
+    )
+    await button(page, 'Clear queue').click()
+    await button(page, 'Clear').click()
+    await cleared
+    await expect(page.getByText('The queue is empty')).toBeVisible()
+    await expect(list.getByRole('listitem')).toHaveCount(0)
+  })
+})
+
+test("going straight to another group's queue reads that group's queue", async ({ page, hub }) => {
+  const living = await hub.room('Living Room')
+  const patio = await hub.room('Patio')
+  await page.goto(`/#/queue/${living.uuid}`)
+  await expect(page.getByText('Living Room + Den + Kitchen')).toBeVisible()
+  const read = page.waitForRequest((r) => r.url().endsWith(`/api/groups/${patio.uuid}/queue`))
+  await page.evaluate((uuid) => (location.hash = `#/queue/${uuid}`), patio.uuid)
+  await read
+  await expect(page.getByText('Patio', { exact: true })).toBeVisible()
+})
+
+test.describe('settings', () => {
+  const settings = (page) => page.getByRole('navigation').getByRole('link', { name: 'Settings' })
+
+  test('Discover speakers: busy while it runs, then what it found', async ({ page }) => {
+    // In FAKE mode the hub would still scan the real network: answer here with the placeholders.
+    const found = [
+      { uuid: 'RINCON_000E58A1B2C601400', ip: '192.168.1.24', name: 'Patio', model: 'Connect:Amp' },
+      { uuid: 'RINCON_000E58A1B2C401400', ip: '192.168.1.22', name: 'Den', model: 'Play:3' },
+    ]
+    let release
+    const answered = new Promise((resolve) => (release = resolve))
+    await page.route('**/api/discover', async (route) => {
+      await answered
+      await route.fulfill({ json: { found } })
+    })
+    await settings(page).click()
+    await button(page, 'Discover speakers').click()
+    await expect(button(page, 'Discover speakers')).toBeDisabled()
+    await expect(page.getByText('Looking for speakers')).toBeVisible()
+    release()
+    await expect(page.getByText('Found 2 speakers')).toBeVisible()
+    const speakers = page.getByRole('list', { name: 'Speakers found' }).getByRole('listitem')
+    await expect(speakers).toHaveCount(2)
+    await expect(speakers.first()).toContainText('Den')
+    await expect(speakers.first()).toContainText('Play:3')
+    await expect(speakers.first()).toContainText('192.168.1.22')
+    await expect(button(page, 'Discover speakers')).toBeEnabled()
+  })
+
+  test('a station URL the hub refuses is flagged on its field', async ({ page, hub }) => {
+    await settings(page).click()
+    await page.getByLabel('Name', { exact: true }).fill('Bad FM')
+    await page.getByLabel('Stream URL').fill('ftp://example.com/s')
+    await button(page, 'Add station').click()
+    await expect(page.getByLabel('Stream URL')).toHaveAttribute('aria-invalid', 'true')
+    await expect(page.getByLabel('Stream URL')).toBeFocused()
+    await expect(page.getByText('Enter a URL that starts with http:// or https://')).toBeVisible()
+    expect(await hub.request('GET', '/api/stations')).toEqual([])
+  })
+
+  test('edit a station, then delete it once confirmed', async ({ page, hub }) => {
+    await hub.request('POST', '/api/stations', {
+      name: 'Example FM',
+      url: 'http://example.com/stream',
+      logo_url: null,
+    })
+    await settings(page).click()
+    const stations = page.getByRole('list', { name: 'Radio stations' })
+    await button(stations, 'Edit Example FM').click()
+    await expect(page.getByLabel('Name', { exact: true })).toBeFocused()
+    await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Example FM')
+    await page.getByLabel('Name', { exact: true }).fill('Example FM 2')
+    await page.getByLabel('Logo URL').fill('http://example.com/logo.png')
+    await button(page, 'Save').click()
+    await expect(stations).toContainText('Example FM 2')
+    expect(await hub.request('GET', '/api/stations')).toEqual([
+      {
+        id: 1,
+        name: 'Example FM 2',
+        url: 'http://example.com/stream',
+        logo_url: 'http://example.com/logo.png',
+      },
+    ])
+
+    await button(stations, 'Delete Example FM 2').click()
+    await button(stations, 'Delete').click()
+    await expect(stations.getByRole('listitem')).toHaveCount(0)
+    expect(await hub.request('GET', '/api/stations')).toEqual([])
+  })
+})

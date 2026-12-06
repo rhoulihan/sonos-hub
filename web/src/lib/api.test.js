@@ -71,6 +71,19 @@ describe('call', () => {
     expect(e).toMatchObject({ status: 422, error: 'http_error', room: null })
   })
 
+  test("a 422 carries FastAPI's detail: which fields were refused", async () => {
+    const detail = [{ type: 'value_error', loc: ['body', 'url'], msg: 'Value error, bad' }]
+    fetch.mockResolvedValue(json(422, { detail }))
+    const e = await call('POST', '/api/stations', { name: 'x', url: 'ftp://x' }).catch((e) => e)
+    expect(e.detail).toEqual(detail)
+  })
+
+  test('an error reply without a detail has none', async () => {
+    fetch.mockResolvedValue(json(503, { error: 'unreachable', room: 'Patio' }))
+    const e = await call('POST', '/api/groups/R1/play').catch((e) => e)
+    expect(e.detail).toBeNull()
+  })
+
   test('an error with a body that is not JSON is still an ApiError', async () => {
     fetch.mockResolvedValue(new Response('<html>Bad Gateway</html>', { status: 502 }))
     const e = await call('GET', '/api/state').catch((e) => e)
