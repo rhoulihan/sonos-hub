@@ -1,0 +1,10 @@
+services:
+  sonos-hub:
+    build: .
+    image: sonos-hub
+    # Host networking: Sonos speakers call back to the UPnP event listener at the host's LAN IP.
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./data:/data
+    env_file: .env

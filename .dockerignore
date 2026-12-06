@@ -1,0 +1,14 @@
+.git
+.venv
+data
+.env
+.superpowers
+web/node_modules
+web/dist
+web/test-results
+web/playwright-report
+tests
+docs
+**/__pycache__
+.pytest_cache
+.ruff_cache
