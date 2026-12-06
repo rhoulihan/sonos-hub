@@ -1,0 +1,249 @@
+"""StateHub against the FakeGateway: debounced refreshes, change-only broadcasts, subscribers."""
+
+import asyncio
+import threading
+import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+
+import pytest
+
+from sonos_hub.fake_gateway import FakeGateway
+from sonos_hub.model import SystemState
+from sonos_hub.state_hub import QUEUE_SIZE, StateHub
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"  # the hub is built on asyncio's loop and queues
+
+
+class CountingFake(FakeGateway):
+    """A FakeGateway that counts its snapshots."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.snapshots = 0
+
+    def snapshot(self) -> SystemState:
+        self.snapshots += 1
+        return super().snapshot()
+
+
+class BrokenFake(CountingFake):
+    """Every snapshot fails while `broken` is set, as when no speaker can be read."""
+
+    broken = True
+
+    def snapshot(self) -> SystemState:
+        if self.broken:
+            self.snapshots += 1
+            raise OSError("no route to host")
+        return super().snapshot()
+
+
+class GatedFake(CountingFake):
+    """After `hold()`, the next snapshot reads the state, then waits for `release` to return it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.held, self.release = threading.Event(), threading.Event()
+        self._hold = False
+
+    def hold(self) -> None:
+        self._hold = True
+
+    def snapshot(self) -> SystemState:
+        state = super().snapshot()
+        if self._hold:
+            self._hold = False
+            self.held.set()
+            self.release.wait(5)
+        return state
+
+
+def _uuid(gateway: FakeGateway, name: str) -> str:
+    return next(u for u, r in gateway.snapshot().rooms.items() if r.name == name)
+
+
+@asynccontextmanager
+async def running(gateway: FakeGateway, **timing: float) -> AsyncIterator[StateHub]:
+    hub = StateHub(gateway, asyncio.get_running_loop(), **timing)
+    await hub.start()
+    try:
+        yield hub
+    finally:
+        await hub.stop()
+
+
+async def until(condition: Callable[[], bool], timeout: float = 2) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "condition not met in time"
+        await asyncio.sleep(0.01)
+
+
+def drain(queue: asyncio.Queue) -> list[dict]:
+    return [queue.get_nowait() for _ in range(queue.qsize())]
+
+
+# -- the brief's tests -------------------------------------------------------------------------
+
+
+async def test_burst_of_notifies_coalesces_to_one_refresh():
+    g = CountingFake()
+    hub = StateHub(g, asyncio.get_running_loop(), debounce_s=0.05)
+    await hub.start()
+    try:
+        g.snapshots = 0
+        for _ in range(10):
+            hub.notify()
+        await asyncio.sleep(0.15)
+        assert g.snapshots == 1
+    finally:
+        await hub.stop()
+
+
+async def test_unchanged_state_not_broadcast():
+    async with running(CountingFake()) as hub:
+        q = hub.subscribe()
+        await hub.refresh()
+        await hub.refresh()
+        assert q.qsize() == 0
+
+
+# -- refresh and broadcast ---------------------------------------------------------------------
+
+
+async def test_start_reads_the_state():
+    g = FakeGateway()
+    async with running(g) as hub:
+        assert hub.state == g.snapshot()
+
+
+async def test_change_is_broadcast_to_every_subscriber():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    async with running(g, debounce_s=60) as hub:  # only the explicit refresh below runs
+        a, b = hub.subscribe(), hub.subscribe()
+        g.set_mute(patio, True)
+        await hub.refresh()
+        expected = {"type": "state", "state": g.snapshot().to_dict()}
+        assert drain(a) == [expected] and drain(b) == [expected]
+        assert hub.state.rooms[patio].muted
+
+
+async def test_unsubscribed_queue_gets_nothing():
+    g = FakeGateway()
+    async with running(g, debounce_s=60) as hub:
+        q = hub.subscribe()
+        hub.unsubscribe(q)
+        hub.unsubscribe(q)  # twice is harmless
+        g.set_mute(_uuid(g, "Patio"), True)
+        await hub.refresh()
+        assert q.empty()
+
+
+async def test_slow_subscriber_keeps_only_the_latest_messages():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    async with running(g, debounce_s=60) as hub:
+        q = hub.subscribe()  # never read while ten changes go out
+        for volume in range(1, 11):
+            g.set_volume(patio, volume)
+            await hub.refresh()
+        volumes = [m["state"]["rooms"][patio]["volume"] for m in drain(q)]
+        assert volumes == list(range(11 - QUEUE_SIZE, 11))  # the oldest were dropped
+
+
+async def test_an_older_slow_reading_never_replaces_a_newer_one():
+    g = GatedFake()
+    patio = _uuid(g, "Patio")
+    async with running(g, debounce_s=60) as hub:
+        g.hold()
+        older = asyncio.create_task(hub.refresh())  # reads Patio unmuted, then stalls
+        await until(g.held.is_set)
+        g.set_mute(patio, True)
+        newer = asyncio.create_task(hub.refresh())
+        await asyncio.sleep(0.05)
+        g.release.set()
+        await asyncio.gather(older, newer)
+        assert hub.state.rooms[patio].muted
+
+
+async def test_refreshes_waiting_behind_a_running_one_share_one_reading():
+    g = GatedFake()
+    async with running(g, debounce_s=60) as hub:
+        g.hold()
+        running_one = asyncio.create_task(hub.refresh())
+        await until(g.held.is_set)
+        g.snapshots = 0
+        waiting = [asyncio.create_task(hub.refresh()) for _ in range(5)]
+        await asyncio.sleep(0.05)
+        g.release.set()
+        await asyncio.gather(running_one, *waiting)
+        assert g.snapshots == 1  # the five callers shared the reading after the running one
+
+
+# -- notify, reconcile and the hub's lifetime ----------------------------------------------------
+
+
+async def test_gateway_change_is_pushed_after_the_debounce():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    async with running(g, debounce_s=0.05) as hub:
+        q = hub.subscribe()
+        g.set_volume(patio, 55)  # the fake notifies, as a UPnP event does
+        message = await asyncio.wait_for(q.get(), 1)
+        assert message["state"]["rooms"][patio]["volume"] == 55
+
+
+async def test_notify_from_another_thread_wakes_the_loop():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    async with running(g, debounce_s=0.05) as hub:
+        q = hub.subscribe()
+        g.offline.add(patio)  # a change the fake does not report itself
+        # As SoCo's listener thread does, once the loop is asleep waiting on the queue.
+        threading.Timer(0.05, hub.notify).start()
+        message = await asyncio.wait_for(q.get(), 1)
+        assert message["state"]["rooms"][patio]["online"] is False
+
+
+async def test_reconcile_picks_up_a_change_no_event_reported():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    async with running(g, reconcile_s=0.05) as hub:
+        g.offline.add(patio)  # an unplugged speaker sends no event
+        await until(lambda: not hub.state.rooms[patio].online)
+
+
+async def test_hub_starts_empty_when_the_first_refresh_fails_and_keeps_reconciling(caplog):
+    g = BrokenFake()
+    async with running(g, reconcile_s=0.05) as hub:
+        assert hub.state == SystemState(rooms={}, groups=())
+        assert "refresh failed" in caplog.text
+        g.broken = False
+        await until(lambda: len(hub.state.rooms) == 4)
+
+
+async def test_stop_cancels_a_pending_refresh_and_ignores_later_notifies():
+    g = CountingFake()
+    hub = StateHub(g, asyncio.get_running_loop(), debounce_s=0.05)
+    await hub.start()
+    hub.notify()
+    await asyncio.sleep(0)  # the notify is scheduled
+    await hub.stop()
+    g.snapshots = 0
+    hub.notify()
+    await asyncio.sleep(0.15)
+    assert g.snapshots == 0
+
+
+def test_notify_after_the_loop_closed_is_ignored():
+    loop = asyncio.new_event_loop()
+    hub = StateHub(FakeGateway(), loop)
+    loop.close()
+    hub.notify()  # SoCo's listener thread may deliver one last event during shutdown

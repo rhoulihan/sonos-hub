@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import soco
 from requests.exceptions import ConnectTimeout
+from soco import events as soco_events
 from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 
 from sonos_hub import soco_gateway
@@ -58,11 +59,39 @@ TOPOLOGY = _zgs(
 NO_TRACK = dict.fromkeys(("title", "artist", "album", "album_art", "position", "uri"), "")
 
 
+class FakeSubscription:
+    """Stands in for a soco.events.Subscription to one service of one speaker."""
+
+    def __init__(self, service: str, auto_renew: bool, event_queue) -> None:
+        self.service, self.auto_renew, self.events = service, auto_renew, event_queue
+        self.auto_renew_fail = None  # SoCo calls it from its renewal thread when a renewal fails
+        self.unsubscribed = False
+
+    def event(self) -> None:
+        """A NOTIFY arrives: SoCo's listener thread puts the event on the subscription's queue."""
+        self.events.put(object())
+
+    def unsubscribe(self, strict: bool = True) -> None:
+        self.unsubscribed = True
+
+
+class FakeListener:
+    """Stands in for SoCo's process-wide event listener."""
+
+    def __init__(self) -> None:
+        self.requested_port_number = 1400  # what SoCo's listener reads at import
+        self.stopped = False
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
 class FakeZone:
     """Stands in for soco.SoCo at one IP: the reads and commands SocoGateway makes, each recorded.
 
     While `online` is False every call raises ConnectTimeout, as SoCo does for an unplugged speaker.
-    A command named in `refuse` raises that exception instead, as a speaker's UPnP fault does.
+    A command named in `refuse` raises that exception instead, as a speaker's UPnP fault does;
+    `refuse["subscribe"]` fails every event subscription.
     """
 
     def __init__(
@@ -75,12 +104,17 @@ class FakeZone:
         self.sent: list[tuple[str, object]] = []  # commands that went through, with their args
         self.refuse: dict[str, Exception] = {}
         self.info_timeouts: list[object] = []
+        self.subscriptions: list[FakeSubscription] = []
         # Actions take SoCo's explicit argument list; a call without one would make real SoCo
         # fetch the service description first, outside REQUEST_TIMEOUT.
         self.zoneGroupTopology = SimpleNamespace(
             GetZoneGroupState=lambda args: self._call(
                 "GetZoneGroupState", {"ZoneGroupState": self.topology}
-            )
+            ),
+            subscribe=partial(self._subscribe, "zoneGroupTopology"),
+        )
+        self.renderingControl = SimpleNamespace(
+            subscribe=partial(self._subscribe, "renderingControl")
         )
         self.groupRenderingControl = SimpleNamespace(
             SnapshotGroupVolume=lambda args: self._call("SnapshotGroupVolume", True),
@@ -90,7 +124,8 @@ class FakeZone:
             SetGroupVolume=lambda args: self._send("SetGroupVolume", args),
         )
         self.avTransport = SimpleNamespace(
-            **{a: partial(self._send, a) for a in ("Play", "Pause", "Next", "Previous")}
+            **{a: partial(self._send, a) for a in ("Play", "Pause", "Next", "Previous")},
+            subscribe=partial(self._subscribe, "avTransport"),
         )
 
     def _call(self, action: str, result):
@@ -98,6 +133,16 @@ class FakeZone:
         if not self.online:
             raise ConnectTimeout(f"{action}: timed out")
         return result
+
+    def _subscribe(
+        self, service: str, requested_timeout=None, auto_renew=False, event_queue=None, strict=True
+    ) -> FakeSubscription:
+        self._call(f"subscribe {service}", None)
+        if "subscribe" in self.refuse:
+            raise self.refuse["subscribe"]
+        subscription = FakeSubscription(service, auto_renew, event_queue)
+        self.subscriptions.append(subscription)
+        return subscription
 
     def _send(self, action: str, args: object):
         self._call(action, None)
@@ -151,8 +196,10 @@ def network(monkeypatch):
     """IP -> FakeZone. An IP without a registered zone behaves like an unplugged speaker."""
     zones: dict[str, FakeZone] = {}
     monkeypatch.setattr(soco_gateway, "SoCo", lambda ip: zones.setdefault(ip, FakeZone(False)))
-    # SocoGateway sets this process-wide; restore it after the test.
+    # SocoGateway sets these process-wide; restore them after the test.
     monkeypatch.setattr(soco.config, "REQUEST_TIMEOUT", soco.config.REQUEST_TIMEOUT)
+    monkeypatch.setattr(soco.config, "EVENT_LISTENER_PORT", soco.config.EVENT_LISTENER_PORT)
+    monkeypatch.setattr(soco_events, "event_listener", FakeListener())
     return zones
 
 
@@ -381,6 +428,24 @@ def test_commands_go_to_the_address_in_the_latest_topology(network):
     assert network["192.168.1.77"].sent == [("volume", 32)]
 
 
+def test_snapshot_racing_a_load_does_not_bring_back_the_old_addresses(network):
+    gateway = _gateway(network)
+    network["192.168.1.77"] = FakeZone(True, TOPOLOGY, "Sonos Connect:Amp", PATIO)
+    living = network[IP[LIVING]]
+    read_topology = living.zoneGroupTopology.GetZoneGroupState
+
+    def topology_then_discover(args):
+        reply = read_topology(args)
+        gateway.load([(PATIO, "192.168.1.77")])  # a Discover lands while the snapshot reads on
+        return reply
+
+    living.zoneGroupTopology.GetZoneGroupState = topology_then_discover
+    gateway.snapshot()  # reads Patio at its old .24
+    gateway.set_volume(PATIO, 32)
+    assert network["192.168.1.77"].sent == [("volume", 32)]
+    assert network[IP[PATIO]].sent == []
+
+
 def test_unknown_room(network):
     gateway = _gateway(network)
     with pytest.raises(UnknownRoom):
@@ -521,3 +586,117 @@ def test_party_with_no_reachable_coordinator_is_unreachable(network):
     gateway = _gateway(network, offline={uuid for uuid, *_ in HOME})
     with pytest.raises(SpeakerUnreachable):
         gateway.party()
+
+
+# -- events ------------------------------------------------------------------------------------
+
+SERVICES = ["avTransport", "renderingControl", "zoneGroupTopology"]
+ROOMS = (LIVING, DEN, KITCHEN, PATIO)
+
+
+def _services(zone: FakeZone) -> list[str]:
+    return [s.service for s in zone.subscriptions]
+
+
+def _all_subscriptions(network) -> list[FakeSubscription]:
+    return [s for zone in network.values() for s in zone.subscriptions]
+
+
+def _warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_subscribe_sets_the_listener_port(network):
+    _gateway(network).subscribe(lambda: None)
+    assert soco.config.EVENT_LISTENER_PORT == 1401
+    # SoCo's listener read the configured port when soco.events was imported.
+    assert soco_events.event_listener.requested_port_number == 1401
+
+
+def test_each_visible_speaker_is_subscribed_to_three_services(network):
+    _gateway(network).subscribe(lambda: None)
+    for uuid in ROOMS:
+        assert _services(network[IP[uuid]]) == SERVICES
+    assert all(s.auto_renew for s in _all_subscriptions(network))
+    assert network[IP[KITCHEN_R]].calls == []  # a stereo partner: its room is subscribed
+
+
+def test_every_event_reports_a_change(network):
+    changes = []
+    _gateway(network).subscribe(lambda: changes.append(1))
+    subscriptions = _all_subscriptions(network)
+    for s in subscriptions:
+        s.event()
+    assert len(changes) == len(subscriptions) == 12
+
+
+def test_load_before_subscribe_subscribes_nothing(network):
+    _gateway(network)  # loads, as main does at startup before the hub subscribes
+    assert _all_subscriptions(network) == []
+
+
+def test_a_speaker_that_cannot_be_subscribed_is_skipped_with_a_warning(network, caplog):
+    _gateway(network, offline={DEN}).subscribe(lambda: None)  # listed in the topology, unplugged
+    assert network[IP[DEN]].calls == ["subscribe avTransport"]  # one attempt, not three
+    assert all(_services(network[IP[uuid]]) == SERVICES for uuid in (LIVING, KITCHEN, PATIO))
+    [warning] = _warnings(caplog)
+    assert warning.startswith("no events from Den:")
+
+
+def test_no_reachable_speaker_subscribes_nothing_and_does_not_raise(network):
+    _gateway(network, offline=set(ROOMS)).subscribe(lambda: None)
+    assert _all_subscriptions(network) == []
+
+
+def test_a_listener_that_cannot_start_is_logged_not_raised(network, caplog):
+    gateway = _gateway(network)
+    for uuid in ROOMS:
+        # What SoCo raises when its listener found no local address to listen on.
+        network[IP[uuid]].refuse["subscribe"] = ValueError("not enough values to unpack")
+    gateway.subscribe(lambda: None)
+    assert len(_warnings(caplog)) == 4
+
+
+def test_renewal_failure_is_logged(network, caplog):
+    _gateway(network).subscribe(lambda: None)
+    renewal = network[IP[PATIO]].subscriptions[0]
+    renewal.auto_renew_fail(ConnectTimeout("renew: timed out"))
+    [warning] = _warnings(caplog)
+    assert "Patio" in warning
+
+
+def test_load_replaces_every_subscription(network):
+    changes = []
+    gateway = _gateway(network)
+    gateway.subscribe(lambda: changes.append(1))
+    old = _all_subscriptions(network)
+    # A Discover finds Patio at .99; the topology already says so.
+    moved = (
+        f'<ZoneGroupMember UUID="{PATIO}" ZoneName="Patio"'
+        ' Location="http://192.168.1.99:1400/xml/device_description.xml"/>'
+    )
+    topology = _zgs(
+        (LIVING, _member(LIVING) + _member(DEN) + _member(KITCHEN) + _member(KITCHEN_R, INVISIBLE)),
+        (PATIO, moved),
+    )
+    for zone in network.values():
+        zone.topology = topology
+    network["192.168.1.99"] = FakeZone(True, topology, "Sonos Connect:Amp", PATIO)
+    gateway.load([(LIVING, IP[LIVING]), (PATIO, "192.168.1.99")])
+
+    assert len(old) == 12 and all(s.unsubscribed for s in old)
+    new = [s for s in _all_subscriptions(network) if s not in old]
+    assert len(new) == 12 and not any(s.unsubscribed for s in new)
+    assert _services(network["192.168.1.99"]) == SERVICES
+    assert _services(network[IP[PATIO]]) == SERVICES  # only the old ones
+    new[0].event()
+    assert changes == [1]
+
+
+def test_close_unsubscribes_everything_and_stops_the_listener(network):
+    gateway = _gateway(network)
+    gateway.subscribe(lambda: None)
+    gateway.close()
+    subscriptions = _all_subscriptions(network)
+    assert len(subscriptions) == 12 and all(s.unsubscribed for s in subscriptions)
+    assert soco_events.event_listener.stopped

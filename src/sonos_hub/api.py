@@ -1,8 +1,12 @@
+import asyncio
+import contextlib
 import threading
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
@@ -17,6 +21,7 @@ from sonos_hub.gateway import (
     UnknownItem,
     UnknownRoom,
 )
+from sonos_hub.state_hub import StateHub
 from sonos_hub.store import Store
 
 
@@ -51,12 +56,36 @@ async def gateway_error(request: Request, exc: Exception) -> JSONResponse:
 
 
 def create_app(gateway: SonosGateway, store: Store, settings: Settings) -> FastAPI:
-    app = FastAPI(title="Sonos Hub", version=__version__)
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        hub = StateHub(gateway, asyncio.get_running_loop())
+        app.state.hub = hub
+        try:
+            await hub.start()
+            yield
+        finally:
+            await hub.stop()
+            await run_in_threadpool(gateway.close)
+            store.close()
+
+    app = FastAPI(title="Sonos Hub", version=__version__, lifespan=lifespan)
     app.state.gateway = gateway
     app.state.store = store
     app.state.settings = settings
     for error in (SpeakerUnreachable, UnknownRoom, UnknownItem, NotSupported):
         app.add_exception_handler(error, gateway_error)
+
+    def hub() -> StateHub:
+        return app.state.hub
+
+    async def command(action: Callable[..., None], *args: object) -> None:
+        """Run a gateway command, then refresh, so the state is current even if no event comes."""
+        try:
+            await run_in_threadpool(action, *args)
+        except SpeakerUnreachable:
+            hub().notify()  # the room is likely offline now: show it, without holding up the 503
+            raise
+        await hub().refresh()
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -64,8 +93,22 @@ def create_app(gateway: SonosGateway, store: Store, settings: Settings) -> FastA
 
     @app.get("/api/state")
     async def state() -> dict[str, Any]:
-        # becomes the StateHub's current state once it exists (Task 7)
-        return (await run_in_threadpool(gateway.snapshot)).to_dict()
+        return hub().state.to_dict()
+
+    @app.websocket("/ws")
+    async def live(websocket: WebSocket) -> None:
+        """The full state on connect, then again on every change. The client sends nothing."""
+        await websocket.accept()
+        queue = hub().subscribe()
+        first = {"type": "state", "state": hub().state.to_dict()}
+        push = asyncio.create_task(_push(websocket, first, queue))
+        try:
+            # receive() returns the disconnect as soon as the client goes, even while idle.
+            while (await websocket.receive())["type"] != "websocket.disconnect":
+                pass
+        finally:
+            hub().unsubscribe(queue)
+            push.cancel()
 
     # -- discovery ---------------------------------------------------------
 
@@ -75,7 +118,6 @@ def create_app(gateway: SonosGateway, store: Store, settings: Settings) -> FastA
         for s in found:
             store.upsert_speaker(s.uuid, s.ip, s.name, s.model)
         gateway.load(store.speakers())
-        gateway.snapshot()  # becomes `await hub.refresh()` once the StateHub exists (Task 7)
         return found
 
     discovering = threading.Lock()  # one subnet scan at a time
@@ -86,6 +128,7 @@ def create_app(gateway: SonosGateway, store: Store, settings: Settings) -> FastA
             return JSONResponse({"error": "discover_in_progress"}, status_code=409)
         try:
             found = await run_in_threadpool(discover_and_load)
+            await hub().refresh()
         finally:
             discovering.release()
         return {"found": [asdict(s) for s in found]}
@@ -94,44 +137,55 @@ def create_app(gateway: SonosGateway, store: Store, settings: Settings) -> FastA
 
     @app.post("/api/groups/{coord}/play", status_code=204)
     async def play(coord: str) -> None:
-        await run_in_threadpool(gateway.play, coord)
+        await command(gateway.play, coord)
 
     @app.post("/api/groups/{coord}/pause", status_code=204)
     async def pause(coord: str) -> None:
-        await run_in_threadpool(gateway.pause, coord)
+        await command(gateway.pause, coord)
 
     @app.post("/api/groups/{coord}/next", status_code=204)
     async def next_track(coord: str) -> None:
-        await run_in_threadpool(gateway.next, coord)
+        await command(gateway.next, coord)
 
     @app.post("/api/groups/{coord}/previous", status_code=204)
     async def previous_track(coord: str) -> None:
-        await run_in_threadpool(gateway.previous, coord)
+        await command(gateway.previous, coord)
 
     @app.post("/api/groups/{coord}/volume", status_code=204)
     async def set_group_volume(coord: str, body: VolumeBody) -> None:
-        await run_in_threadpool(gateway.set_group_volume, coord, body.volume)
+        await command(gateway.set_group_volume, coord, body.volume)
 
     # -- room commands -----------------------------------------------------
 
     @app.post("/api/rooms/{uuid}/volume", status_code=204)
     async def set_volume(uuid: str, body: VolumeBody) -> None:
-        await run_in_threadpool(gateway.set_volume, uuid, body.volume)
+        await command(gateway.set_volume, uuid, body.volume)
 
     @app.post("/api/rooms/{uuid}/mute", status_code=204)
     async def set_mute(uuid: str, body: MuteBody) -> None:
-        await run_in_threadpool(gateway.set_mute, uuid, body.muted)
+        await command(gateway.set_mute, uuid, body.muted)
 
     @app.post("/api/rooms/{uuid}/join", status_code=204)
     async def join(uuid: str, body: JoinBody) -> None:
-        await run_in_threadpool(gateway.join, uuid, body.coordinator)
+        await command(gateway.join, uuid, body.coordinator)
 
     @app.post("/api/rooms/{uuid}/unjoin", status_code=204)
     async def unjoin(uuid: str) -> None:
-        await run_in_threadpool(gateway.unjoin, uuid)
+        await command(gateway.unjoin, uuid)
 
     @app.post("/api/party", status_code=204)
     async def party() -> None:
-        await run_in_threadpool(gateway.party)
+        await command(gateway.party)
 
     return app
+
+
+async def _push(
+    websocket: WebSocket, first: dict[str, Any], queue: asyncio.Queue[dict[str, Any]]
+) -> None:
+    """Send `first`, then every message from `queue`, until the client is gone."""
+    with contextlib.suppress(WebSocketDisconnect):
+        message = first
+        while True:
+            await websocket.send_json(message)
+            message = await queue.get()

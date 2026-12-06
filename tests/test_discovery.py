@@ -194,6 +194,14 @@ def test_discover_endpoint_persists(client, monkeypatch, settings, store, fake, 
     assert fake.snapshot().rooms[patio].ip == "192.168.1.99"
 
 
+def test_discover_endpoint_refreshes_the_state(deaf_client, monkeypatch, ids):
+    patio = ids["Patio"]
+    found = [SpeakerInfo(patio, "192.168.1.99", "Patio", "Sonos Connect:Amp")]
+    monkeypatch.setattr(discovery, "discover", lambda subnet: found)
+    assert deaf_client.post("/api/discover").status_code == 200
+    assert deaf_client.get("/api/state").json()["rooms"][patio]["ip"] == "192.168.1.99"
+
+
 def test_discover_endpoint_with_nothing_found(client, monkeypatch, store, fake):
     monkeypatch.setattr(discovery, "discover", lambda subnet: [])
     r = client.post("/api/discover")

@@ -35,3 +35,12 @@ def client(settings, fake, store):
     app = create_app(gateway=fake, store=store, settings=settings)
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture
+def deaf_client(settings, fake, store, monkeypatch):
+    """A client whose gateway never reports a change, as if every UPnP event were lost."""
+    monkeypatch.setattr(fake, "subscribe", lambda on_change: None)
+    app = create_app(gateway=fake, store=store, settings=settings)
+    with TestClient(app) as c:
+        yield c

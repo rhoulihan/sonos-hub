@@ -4,12 +4,15 @@ import logging
 import threading
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import NamedTuple, cast
 from urllib.parse import urlparse
 
 from soco import SoCo, config
+from soco import events as soco_events
 from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 from soco.groups import ZoneGroup
 
@@ -23,8 +26,13 @@ REQUEST_TIMEOUT = 3  # seconds per speaker request, so an unplugged speaker fail
 _SPEAKER_ERRORS = (OSError, SoCoException)
 # A speaker that answers but refuses the action: a UPnP fault, or HTTP 405.
 _REFUSALS = (SoCoUPnPException, NotSupportedException)
+# A failed event subscription: the speaker's failures, or ValueError when SoCo's listener could
+# not start (it found no local address to listen on).
+_SUBSCRIBE_ERRORS = (*_SPEAKER_ERRORS, ValueError)
 # The arguments SoCo's play(), pause(), next() and previous() send.
 _TRANSPORT_ARGS = [("InstanceID", 0), ("Speed", 1)]
+# The UPnP services whose events change a room: playback, volume and mute, grouping.
+_EVENT_SERVICES = ("avTransport", "renderingControl", "zoneGroupTopology")
 
 
 @dataclass(frozen=True)
@@ -173,34 +181,96 @@ class SocoGateway:
 
     Commands go to a room's address in the latest snapshot, whose topology has the current IP;
     before the first snapshot, or after load(), to the loaded address.
+
+    Once subscribed, every visible speaker in the topology reports UPnP events through SoCo's
+    threaded listener on `event_port`; load() moves the subscriptions to the new addresses.
     """
 
     def __init__(
         self, event_port: int, known_speakers: Callable[[], list[tuple[str, str, str, str]]]
     ) -> None:
         config.REQUEST_TIMEOUT = REQUEST_TIMEOUT
-        self._event_port = event_port  # the UPnP event listener's port (Task 7)
+        self._event_port = event_port
         self._known_speakers = known_speakers
         self._lock = threading.Lock()
         self._loaded: dict[str, str] = {}  # uuid -> ip
+        self._generation = 0  # counts load()s, so a snapshot begun before one is not kept
         self._latest: SystemState | None = None
+        # Event subscriptions change under their own lock: they wait on the network.
+        self._events_lock = threading.Lock()
+        self._on_change: Callable[[], None] | None = None
+        self._subscriptions: list[soco_events.Subscription] = []
 
     def load(self, speakers: list[tuple[str, str]]) -> None:
         with self._lock:
             self._loaded = dict(speakers)
+            self._generation += 1
             self._latest = None  # a Discover's addresses are newer than the last snapshot's
+        with self._events_lock:
+            if self._on_change is not None:
+                self._resubscribe(self._on_change)
 
     def snapshot(self) -> SystemState:
         with self._lock:
             ips = list(self._loaded.values())
+            generation = self._generation
         speakers, groups = _Reading(self._known_speakers()).read(ips)
         state = build_state(speakers, groups)
         with self._lock:
-            self._latest = state
+            if generation == self._generation:  # else a load() came in while this one read
+                self._latest = state
         return state
 
+    # -- events ------------------------------------------------------------
+
+    def subscribe(self, on_change: Callable[[], None]) -> None:
+        """Call `on_change()` on SoCo's listener thread for every event from a visible speaker.
+
+        Subscriptions renew themselves. A speaker that can't be subscribed, or a renewal that
+        fails, is logged and left to the hub's reconcile.
+        """
+        config.EVENT_LISTENER_PORT = self._event_port
+        # SoCo's listener read the port when soco.events was imported; set it there too.
+        soco_events.event_listener.requested_port_number = self._event_port
+        with self._events_lock:
+            self._on_change = on_change
+            self._resubscribe(on_change)
+
     def close(self) -> None:
-        """Nothing to release until event subscriptions exist (Task 7)."""
+        """Unsubscribe every event subscription and stop SoCo's event listener."""
+        with self._events_lock:
+            self._on_change = None
+            self._unsubscribe_all()
+        soco_events.event_listener.stop()
+
+    def _resubscribe(self, on_change: Callable[[], None]) -> None:
+        """Replace every subscription with ones for the visible speakers in the topology now."""
+        self._unsubscribe_all()
+        with self._lock:
+            ips = list(self._loaded.values())
+        topology = _Reading(self._known_speakers()).topology(ips)
+        sink = _ChangeSink(on_change)
+        for member in (m for group in topology for m in group.members):
+            if member.is_visible and member.ip:
+                self._subscribe_speaker(member, sink)
+
+    def _subscribe_speaker(self, member: TopologyMember, sink: "_ChangeSink") -> None:
+        zone = SoCo(member.ip)
+        for service in _EVENT_SERVICES:
+            try:
+                subscription = getattr(zone, service).subscribe(auto_renew=True, event_queue=sink)
+            except _SUBSCRIBE_ERRORS as e:
+                _LOG.warning("no events from %s: %s", member.name, e)
+                return  # its other services would fail the same way
+            subscription.auto_renew_fail = partial(_renewal_failed, member.name)
+            self._subscriptions.append(subscription)
+
+    def _unsubscribe_all(self) -> None:
+        subscriptions, self._subscriptions = self._subscriptions, []
+        # At once: each one to a speaker that is gone waits out its own timeout.
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for subscription in subscriptions:
+                pool.submit(subscription.unsubscribe, strict=False)  # failures are logged by SoCo
 
     # -- commands ----------------------------------------------------------
     # Transport goes straight to avTransport with SoCo's own arguments. SoCo's play() & co. first
@@ -285,9 +355,6 @@ class SocoGateway:
 
     # -- later tasks -------------------------------------------------------
 
-    def subscribe(self, on_change: Callable[[], None]) -> None:
-        raise NotImplementedError("Task 7")
-
     def favorites(self) -> list[Favorite]:
         raise NotImplementedError("Task 8")
 
@@ -325,7 +392,7 @@ class _Reading:
         self._down: set[str] = set()  # IPs that failed
 
     def read(self, loaded_ips: list[str]) -> tuple[list[RawSpeaker], list[RawGroup]]:
-        topology = self._topology(loaded_ips)
+        topology = self.topology(loaded_ips)
         speakers: list[RawSpeaker] = []
         groups: list[RawGroup] = []
         for group in topology:
@@ -335,7 +402,7 @@ class _Reading:
         unseen_speakers, unseen_groups = self._unseen(topology)
         return speakers + unseen_speakers, groups + unseen_groups
 
-    def _topology(self, ips: list[str]) -> list[TopologyGroup]:
+    def topology(self, ips: list[str]) -> list[TopologyGroup]:
         """The zone groups, from the first loaded speaker that answers; [] if none does."""
         for ip in ips:
             groups = self._attempt(ip, _read_topology)
@@ -399,6 +466,24 @@ class _Reading:
             _LOG.info("speaker at %s did not answer: %s", ip, e)
             self._down.add(ip)
             return None
+
+
+class _ChangeSink:
+    """A subscription's event queue that reports each event instead of keeping it.
+
+    SoCo's listener thread puts every event for the subscription here.
+    """
+
+    def __init__(self, on_change: Callable[[], None]) -> None:
+        self._on_change = on_change
+
+    def put(self, event: object) -> None:
+        self._on_change()
+
+
+def _renewal_failed(room_name: str, error: Exception) -> None:
+    """SoCo cancels a subscription whose renewal fails; the hub's reconcile carries on without."""
+    _LOG.warning("events from %s stopped: renewal failed: %s", room_name, error)
 
 
 @contextmanager
