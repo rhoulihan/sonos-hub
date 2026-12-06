@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from sonos_hub.api import create_app
 from sonos_hub.config import Settings
 from sonos_hub.fake_gateway import FakeGateway
+from sonos_hub.store import Store
 
 
 @pytest.fixture
@@ -23,7 +24,14 @@ def ids(fake):
 
 
 @pytest.fixture
-def client(settings, fake):
-    app = create_app(gateway=fake, store=None, settings=settings)
+def store(settings):
+    s = Store(settings.db_path)
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def client(settings, fake, store):
+    app = create_app(gateway=fake, store=store, settings=settings)
     with TestClient(app) as c:
         yield c

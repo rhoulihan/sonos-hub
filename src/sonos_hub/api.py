@@ -4,10 +4,11 @@ from fastapi import FastAPI
 
 from sonos_hub import __version__
 from sonos_hub.config import Settings
+from sonos_hub.store import Store
 
 
-def create_app(gateway: Any, store: Any, settings: Settings) -> FastAPI:
-    # gateway/store become SonosGateway/Store once those land (Tasks 2/3).
+def create_app(gateway: Any, store: Store, settings: Settings) -> FastAPI:
+    # gateway becomes SonosGateway once the API routes use it.
     app = FastAPI(title="Sonos Hub", version=__version__)
     app.state.gateway = gateway
     app.state.store = store

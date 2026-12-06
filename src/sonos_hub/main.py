@@ -1,9 +1,12 @@
+from pathlib import Path
+
 import uvicorn
 
 from sonos_hub.api import create_app
 from sonos_hub.config import Settings
 from sonos_hub.fake_gateway import FakeGateway
 from sonos_hub.gateway import SonosGateway
+from sonos_hub.store import Store
 
 
 def build_gateway(settings: Settings) -> SonosGateway:
@@ -15,8 +18,9 @@ def build_gateway(settings: Settings) -> SonosGateway:
 
 def main() -> None:
     settings = Settings()
-    # Store is wired in once it exists (Task 3).
-    app = create_app(gateway=build_gateway(settings), store=None, settings=settings)
+    Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
+    store = Store(settings.db_path)
+    app = create_app(gateway=build_gateway(settings), store=store, settings=settings)
     uvicorn.run(app, host="0.0.0.0", port=settings.port)
 
 
