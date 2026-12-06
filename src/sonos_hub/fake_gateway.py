@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from sonos_hub.gateway import SpeakerUnreachable
+from sonos_hub.gateway import SpeakerUnreachable, UnknownItem, UnknownRoom
 from sonos_hub.model import Favorite, Group, QueueItem, Room, SystemState, Track, Transport
 
 # (uuid, name, model, ip) -- the placeholder home from the design spec.
@@ -140,7 +140,9 @@ class FakeGateway:
 
     def play_favorite(self, coord: str, favorite_id: str) -> None:
         with self._mutation("play_favorite", coord, favorite_id, rooms=(coord,)):
-            fav = {f.id: f for f in self._favorites}[favorite_id]  # KeyError if unknown
+            fav = next((f for f in self._favorites if f.id == favorite_id), None)
+            if fav is None:
+                raise UnknownItem(favorite_id)
             self._start(coord, Track(title=fav.title, art_url=fav.art_url))
 
     def play_uri(self, coord: str, uri: str, title: str, radio: bool) -> None:
@@ -150,16 +152,16 @@ class FakeGateway:
 
     def play_from_queue(self, coord: str, index: int) -> None:
         with self._mutation("play_from_queue", coord, index, rooms=(coord,)):
-            item = self.queues.get(coord, [])[index]
+            item = self._queue_items(coord, index)[index]
             self._start(coord, Track(title=item.title, artist=item.artist, art_url=item.art_url))
 
     def remove_from_queue(self, coord: str, index: int) -> None:
         with self._mutation("remove_from_queue", coord, index, rooms=(coord,)):
-            del self.queues.get(coord, [])[index]
+            del self._queue_items(coord, index)[index]
 
     def move_in_queue(self, coord: str, index: int, new_index: int) -> None:
         with self._mutation("move_in_queue", coord, index, new_index, rooms=(coord,)):
-            items = self.queues.get(coord, [])
+            items = self._queue_items(coord, index, new_index)
             items.insert(new_index, items.pop(index))
 
     def clear_queue(self, coord: str) -> None:
@@ -189,10 +191,18 @@ class FakeGateway:
     def _check(self, *uuids: str) -> None:
         for uuid in uuids:
             if uuid not in self._rooms:
-                raise KeyError(uuid)
+                raise UnknownRoom(uuid)
         for uuid in uuids:
             if uuid in self.offline:
                 raise SpeakerUnreachable(self._rooms[uuid].name)
+
+    def _queue_items(self, coord: str, *indexes: int) -> list[QueueItem]:
+        """The coordinator's queue, after checking every index addresses an existing entry."""
+        items = self.queues.setdefault(coord, [])
+        for index in indexes:
+            if not 0 <= index < len(items):
+                raise UnknownItem(index)
+        return items
 
     def _group_of(self, uuid: str) -> _Group:
         return next(g for g in self._groups if uuid in g.members)

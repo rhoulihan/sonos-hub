@@ -3,7 +3,7 @@ import json
 import pytest
 
 from sonos_hub.fake_gateway import FakeGateway
-from sonos_hub.gateway import SonosGateway, SpeakerUnreachable
+from sonos_hub.gateway import SonosGateway, SpeakerUnreachable, UnknownItem, UnknownRoom
 from sonos_hub.model import QueueItem
 
 
@@ -113,3 +113,47 @@ def test_main_builds_fake_gateway_in_fake_mode(settings):
 def test_client_uses_fake_fixture(client, fake, ids):
     assert client.app.state.gateway is fake
     assert ids["Patio"] == "RINCON_000E58A1B2C601400"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda g: g.play("NOPE"),
+        lambda g: g.set_volume("NOPE", 10),
+        lambda g: g.join("NOPE", _uuid(g, "Patio")),
+        lambda g: g.join(_uuid(g, "Patio"), "NOPE"),
+        lambda g: g.queue("NOPE"),
+    ],
+)
+def test_unknown_room_raises_unknown_room(call):
+    g = FakeGateway()
+    with pytest.raises(UnknownRoom) as e:
+        call(g)
+    assert e.value.uuid == "NOPE"
+    assert g.calls == []
+
+
+def test_unknown_favorite_raises_unknown_item():
+    g = FakeGateway()
+    with pytest.raises(UnknownItem) as e:
+        g.play_favorite(_uuid(g, "Patio"), "FV:2/99")
+    assert e.value.item_id == "FV:2/99"
+    assert g.calls == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda g, p: g.play_from_queue(p, 3),
+        lambda g, p: g.remove_from_queue(p, -1),
+        lambda g, p: g.move_in_queue(p, 5, 0),
+        lambda g, p: g.move_in_queue(p, 0, 3),
+    ],
+)
+def test_bad_queue_index_raises_unknown_item(call):
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    g.queues[patio] = [QueueItem(i, t, None, None) for i, t in enumerate("ABC")]
+    with pytest.raises(UnknownItem):
+        call(g, patio)
+    assert [q.title for q in g.queue(patio)] == ["A", "B", "C"] and g.calls == []

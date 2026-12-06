@@ -12,12 +12,29 @@ class SpeakerUnreachable(Exception):
         self.room_name = room_name
 
 
+class UnknownRoom(Exception):
+    """No room with this UUID is known to the gateway."""
+
+    def __init__(self, uuid: str) -> None:
+        super().__init__(f"unknown room: {uuid}")
+        self.uuid = uuid
+
+
+class UnknownItem(Exception):
+    """No favorite with this id, or no queue entry at this index."""
+
+    def __init__(self, item_id: str | int) -> None:
+        super().__init__(f"unknown item: {item_id}")
+        self.item_id = item_id
+
+
 @runtime_checkable
 class SonosGateway(Protocol):
     """Synchronous speaker control; the API calls it via run_in_threadpool.
 
     `coord` is a group coordinator's UUID, `uuid` any room's UUID. Volumes are clamped to 0-100.
-    Network failures raise SpeakerUnreachable.
+    Network failures raise SpeakerUnreachable; an unknown room UUID raises UnknownRoom; an unknown
+    favorite id or out-of-range queue index raises UnknownItem.
     """
 
     def snapshot(self) -> SystemState: ...
