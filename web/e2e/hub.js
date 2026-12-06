@@ -1,0 +1,111 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { connect } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { test as base } from '@playwright/test'
+
+const repo = fileURLToPath(new URL('../../', import.meta.url))
+
+/** A running hub: its URL, and its REST API for setting up and checking a test. */
+class Hub {
+  constructor(url) {
+    this.url = url
+  }
+
+  async request(method, path, body) {
+    const init = { method }
+    if (body !== undefined) {
+      init.headers = { 'Content-Type': 'application/json' }
+      init.body = JSON.stringify(body)
+    }
+    const response = await fetch(this.url + path, init)
+    if (!response.ok) throw new Error(`${method} ${path}: ${response.status}`)
+    const text = await response.text()
+    return text ? JSON.parse(text) : null
+  }
+
+  state() {
+    return this.request('GET', '/api/state')
+  }
+
+  /** The room called `name`, as the hub has it now. */
+  async room(name) {
+    const { rooms } = await this.state()
+    return Object.values(rooms).find((r) => r.name === name)
+  }
+
+  /** The group room `name` is in, as the hub has it now. */
+  async groupOf(name) {
+    const { rooms, groups } = await this.state()
+    return groups.find((g) => g.room_uuids.some((u) => rooms[u].name === name))
+  }
+}
+
+/**
+ * Every test gets a fresh hub, so no test depends on another: the real backend in FAKE mode (the
+ * placeholder home, in memory) on its own empty database, serving the SPA that global-setup built.
+ */
+export const test = base.extend({
+  hub: async ({}, use, testInfo) => {
+    const port = 8765 + testInfo.parallelIndex
+    if (await answers(port)) throw new Error(`port ${port} is taken: stop whatever runs there`)
+    const dir = mkdtempSync(join(tmpdir(), 'sonos-hub-e2e-'))
+    const hub = spawn('uv', ['run', 'sonos-hub'], {
+      cwd: repo,
+      env: {
+        ...process.env,
+        SONOS_HUB_FAKE: '1',
+        SONOS_HUB_PORT: String(port),
+        SONOS_HUB_DB_PATH: join(dir, 'hub.db'),
+        SONOS_HUB_STATIC_DIR: 'web/dist',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let log = ''
+    hub.stdout.on('data', (chunk) => (log += chunk))
+    hub.stderr.on('data', (chunk) => (log += chunk))
+    try {
+      const url = `http://127.0.0.1:${port}`
+      await upOrExited(url, hub, () => log)
+      await use(new Hub(url))
+    } finally {
+      if (hub.exitCode === null && hub.signalCode === null) {
+        hub.kill('SIGTERM')
+        await once(hub, 'exit')
+      }
+      rmSync(dir, { recursive: true, force: true })
+      if (testInfo.status !== testInfo.expectedStatus) {
+        await testInfo.attach('hub.log', { body: log, contentType: 'text/plain' })
+      }
+    }
+  },
+  baseURL: async ({ hub }, use) => use(hub.url),
+})
+
+function answers(port) {
+  return new Promise((resolve) => {
+    const socket = connect(port, '127.0.0.1')
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve(true)
+    })
+    socket.once('error', () => resolve(false))
+  })
+}
+
+async function upOrExited(url, hub, log, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (hub.exitCode !== null) throw new Error(`the hub exited (${hub.exitCode}):\n${log()}`)
+    try {
+      if ((await fetch(`${url}/api/health`)).ok) return
+    } catch {
+      // not listening yet
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  throw new Error(`the hub did not start within ${timeoutMs} ms:\n${log()}`)
+}

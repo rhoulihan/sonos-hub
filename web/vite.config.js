@@ -16,5 +16,6 @@ export default defineConfig({
   },
   // Tests run Svelte's browser build, so runes are compiled as they ship: reactive.
   resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
-  test: { environment: 'jsdom' },
+  // e2e/ holds the Playwright tests (npm run e2e).
+  test: { environment: 'jsdom', include: ['src/**/*.test.js', 'test/**/*.test.js'] },
 })

@@ -1,0 +1,295 @@
+import { flushSync, mount, unmount } from 'svelte'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { fakeLive } from '../../test/fake-live.svelte.js'
+import * as api from '../lib/api.js'
+import { ApiError } from '../lib/api.js'
+import Rooms from './Rooms.svelte'
+
+vi.mock('../lib/api.js', async (importOriginal) => {
+  const real = await importOriginal()
+  const stub = () => vi.fn(async () => null)
+  return {
+    ...real,
+    play: stub(),
+    pause: stub(),
+    next: stub(),
+    previous: stub(),
+    setGroupVolume: stub(),
+    setRoomVolume: stub(),
+    setMute: stub(),
+    join: stub(),
+    unjoin: stub(),
+    party: stub(),
+  }
+})
+
+// The placeholder home, as the hub sends it: Living Room + Den + Kitchen, and Patio alone.
+const room = (uuid, name, extra = {}) => ({
+  uuid,
+  name,
+  model: 'Play:3',
+  ip: '192.168.1.21',
+  volume: 20,
+  muted: false,
+  online: true,
+  member_uuids: [uuid],
+  ...extra,
+})
+const track = (extra = {}) => ({
+  title: null,
+  artist: null,
+  album: null,
+  art_url: null,
+  uri: null,
+  station: null,
+  ...extra,
+})
+const group = (coordinator_uuid, room_uuids, extra = {}) => ({
+  coordinator_uuid,
+  room_uuids,
+  transport: 'STOPPED',
+  track: track(),
+  group_volume: 20,
+  ...extra,
+})
+function home({ rooms = {}, living = {}, patio = {} } = {}) {
+  const all = [
+    room('LR', 'Living Room', rooms.LR),
+    room('DEN', 'Den', rooms.DEN),
+    room('KIT', 'Kitchen', rooms.KIT),
+    room('PAT', 'Patio', rooms.PAT),
+  ]
+  return {
+    rooms: Object.fromEntries(all.map((r) => [r.uuid, r])),
+    groups: [group('PAT', ['PAT'], patio), group('LR', ['LR', 'DEN', 'KIT'], living)],
+  }
+}
+
+let target
+let component
+let live
+
+function render(state) {
+  live = fakeLive(state)
+  component = mount(Rooms, { target, props: { live } })
+  flushSync()
+}
+
+const cards = () => [...target.querySelectorAll('article')]
+const card = (name) => cards().find((a) => a.querySelector('h2').textContent.startsWith(name))
+const labelled = (root, label) => root.querySelector(`[aria-label="${label}"]`)
+const withText = (root, selector, text) =>
+  [...root.querySelectorAll(selector)].find((e) => e.textContent.trim() === text)
+const toast = () => target.querySelector('[aria-live]').textContent.trim()
+
+function click(element) {
+  element.click()
+  flushSync()
+}
+
+function slide(slider, value) {
+  slider.value = String(value)
+  slider.dispatchEvent(new Event('input', { bubbles: true }))
+  flushSync()
+}
+
+beforeEach(() => {
+  target = document.createElement('div')
+  document.body.append(target)
+  vi.clearAllMocks()
+})
+
+afterEach(() => {
+  unmount(component)
+  target.remove()
+  vi.useRealTimers()
+})
+
+describe('cards', () => {
+  test('one card per group, ordered by coordinator name, its rooms in the title', () => {
+    render(home())
+    expect(cards().map((a) => a.querySelector('h2').textContent)).toEqual([
+      'Living Room + Den + Kitchen',
+      'Patio',
+    ])
+  })
+
+  test('nothing playing: a placeholder instead of the art, and Play', () => {
+    render(home())
+    const patio = card('Patio')
+    expect(patio.textContent).toContain('Nothing playing')
+    expect(patio.querySelector('img')).toBeNull()
+    expect(labelled(patio, 'Play')).not.toBeNull()
+  })
+
+  test('a playing track: its art, title, artist and album, and Pause', () => {
+    render(
+      home({
+        patio: {
+          transport: 'PLAYING',
+          track: track({ title: 'T', artist: 'A', album: 'B', art_url: 'http://x/art.jpg' }),
+        },
+      }),
+    )
+    const patio = card('Patio')
+    expect(patio.querySelector('img').getAttribute('src')).toBe('http://x/art.jpg')
+    expect(patio.textContent).toContain('T')
+    expect(patio.textContent).toContain('A — B')
+    expect(labelled(patio, 'Pause')).not.toBeNull()
+    expect(labelled(patio, 'Play')).toBeNull()
+  })
+
+  test('art that fails to load falls back to the placeholder', () => {
+    render(home({ patio: { track: track({ title: 'T', art_url: 'http://x/gone.jpg' }) } }))
+    card('Patio').querySelector('img').dispatchEvent(new Event('error'))
+    flushSync()
+    expect(card('Patio').querySelector('img')).toBeNull()
+  })
+
+  test('a station: its name first, and previous and next are off', () => {
+    render(home({ patio: { track: track({ station: 'Example FM', title: 'Song' }) } }))
+    const patio = card('Patio')
+    expect(patio.textContent).toContain('Example FM')
+    expect(labelled(patio, 'Previous track').disabled).toBe(true)
+    expect(labelled(patio, 'Next track').disabled).toBe(true)
+    expect(labelled(card('Living Room'), 'Next track').disabled).toBe(false)
+  })
+
+  test('Music and Queue link to the group pages', () => {
+    render(home())
+    const patio = card('Patio')
+    expect(withText(patio, 'a', 'Music').getAttribute('href')).toBe('#/pick/PAT')
+    expect(withText(patio, 'a', 'Queue').getAttribute('href')).toBe('#/queue/PAT')
+  })
+
+  test('no state yet, and no speakers at all', () => {
+    render(null)
+    expect(cards()).toEqual([])
+    expect(target.textContent).toContain('Connecting')
+    live.set({ rooms: {}, groups: [] })
+    flushSync()
+    expect(target.textContent).toContain('Discover')
+  })
+})
+
+describe('offline', () => {
+  test("an offline coordinator's card is greyed, says Offline, and has no controls", () => {
+    render(home({ rooms: { PAT: { online: false } } }))
+    const patio = card('Patio')
+    expect(patio.classList.contains('offline')).toBe(true)
+    expect(patio.textContent).toContain('Offline')
+    expect(patio.querySelector('button')).toBeNull()
+    expect(patio.querySelector('input')).toBeNull()
+    expect(card('Living Room').classList.contains('offline')).toBe(false)
+  })
+
+  test('a room no group lists still shows, offline', () => {
+    const state = home({ rooms: { PAT: { online: false } } })
+    state.groups = state.groups.filter((g) => g.coordinator_uuid !== 'PAT')
+    render(state)
+    expect(cards().length).toBe(2)
+    expect(card('Patio').textContent).toContain('Offline')
+  })
+
+  test("an offline member is marked in its card's room list, its controls off", () => {
+    render(home({ rooms: { KIT: { online: false } } }))
+    const living = card('Living Room')
+    click(withText(living, 'button', 'Rooms'))
+    const kitchen = [...living.querySelectorAll('li')].find((li) => li.textContent.includes('Kitchen'))
+    expect(kitchen.textContent).toContain('Offline')
+    expect(kitchen.classList.contains('offline')).toBe(true)
+    expect(labelled(living, 'Kitchen volume').disabled).toBe(true)
+    expect(labelled(living, 'Mute Kitchen').disabled).toBe(true)
+    expect(labelled(living, 'Den volume').disabled).toBe(false)
+  })
+})
+
+describe('commands', () => {
+  test('play, pause, previous and next go to the coordinator', () => {
+    render(home({ living: { transport: 'PLAYING' } }))
+    click(labelled(card('Patio'), 'Play'))
+    click(labelled(card('Living Room'), 'Pause'))
+    click(labelled(card('Living Room'), 'Previous track'))
+    click(labelled(card('Living Room'), 'Next track'))
+    expect(api.play).toHaveBeenCalledWith('PAT')
+    expect(api.pause).toHaveBeenCalledWith('LR')
+    expect(api.previous).toHaveBeenCalledWith('LR')
+    expect(api.next).toHaveBeenCalledWith('LR')
+  })
+
+  test('mute sends the opposite of the room state', () => {
+    render(home({ rooms: { DEN: { muted: true } } }))
+    const living = card('Living Room')
+    click(withText(living, 'button', 'Rooms'))
+    expect(labelled(living, 'Mute Den').getAttribute('aria-pressed')).toBe('true')
+    click(labelled(living, 'Mute Kitchen'))
+    click(labelled(living, 'Mute Den'))
+    expect(api.setMute).toHaveBeenCalledWith('KIT', true)
+    expect(api.setMute).toHaveBeenCalledWith('DEN', false)
+  })
+
+  test('a room slider sets that room', () => {
+    render(home())
+    const living = card('Living Room')
+    click(withText(living, 'button', 'Rooms'))
+    slide(labelled(living, 'Den volume'), 45)
+    expect(api.setRoomVolume).toHaveBeenCalledWith('DEN', 45)
+  })
+
+  test('All rooms calls party', () => {
+    render(home())
+    click(withText(target, 'button', 'All rooms'))
+    expect(api.party).toHaveBeenCalledOnce()
+  })
+
+  test("a speaker that doesn't answer: a toast names it", async () => {
+    api.play.mockRejectedValueOnce(new ApiError(503, 'unreachable', 'Patio'))
+    render(home())
+    click(labelled(card('Patio'), 'Play'))
+    await vi.waitFor(() => expect(toast()).toBe("Patio isn't responding"))
+  })
+
+  test('the hub out of reach: a toast says so', async () => {
+    api.party.mockRejectedValueOnce(new ApiError(0, 'network'))
+    render(home())
+    click(withText(target, 'button', 'All rooms'))
+    await vi.waitFor(() => expect(toast()).toBe("Can't reach the hub"))
+  })
+})
+
+describe('group volume slider', () => {
+  test('keeps the dragged value until its last send settles, then follows the state', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let settle
+    api.setGroupVolume.mockImplementation(() => new Promise((resolve) => (settle = resolve)))
+    render(home())
+    const slider = () => labelled(card('Patio'), 'Group volume, Patio')
+
+    slide(slider(), 60)
+    expect(api.setGroupVolume).toHaveBeenCalledWith('PAT', 60)
+    live.set(home({ patio: { group_volume: 25 } })) // an older reading arrives mid-drag
+    flushSync()
+    expect(slider().value).toBe('60')
+
+    slider().dispatchEvent(new Event('change', { bubbles: true })) // released
+    flushSync()
+    expect(slider().value).toBe('60') // its send is still in flight
+
+    live.set(home({ patio: { group_volume: 58 } })) // the hub's reading after the command
+    settle()
+    await vi.advanceTimersByTimeAsync(150)
+    flushSync()
+    expect(slider().value).toBe('58') // the state wins
+
+    live.set(home({ patio: { group_volume: 35 } })) // someone else turns it down
+    flushSync()
+    expect(slider().value).toBe('35')
+  })
+
+  test('follows the state when nobody drags it', () => {
+    render(home())
+    live.set(home({ patio: { group_volume: 42 } }))
+    flushSync()
+    expect(labelled(card('Patio'), 'Group volume, Patio').value).toBe('42')
+  })
+})

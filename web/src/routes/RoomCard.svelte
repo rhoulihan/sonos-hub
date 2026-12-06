@@ -1,0 +1,385 @@
+<script>
+  // One group: what it plays, its transport and volume, and each of its rooms. A group whose
+  // coordinator is offline, or a room no group lists (`card.group` null), only says it's offline.
+  import * as api from '../lib/api.js'
+  import { nowPlaying } from '../lib/format.js'
+  import GroupSheet from './GroupSheet.svelte'
+  import VolumeSlider from './VolumeSlider.svelte'
+
+  let { card, rooms, onerror } = $props()
+
+  const coord = $derived(card.key)
+  const group = $derived(card.group)
+  const leader = $derived(card.rooms[0]) // the coordinator
+  const title = $derived(card.rooms.map((room) => room.name).join(' + '))
+  const offline = $derived(!group || !leader.online)
+  const track = $derived(group?.track)
+  const lines = $derived(nowPlaying(track))
+  const playing = $derived(group?.transport === 'PLAYING' || group?.transport === 'TRANSITIONING')
+  // A stream has no next or previous track: the hub would answer 409.
+  const radio = $derived(Boolean(track?.station))
+
+  let brokenArt = $state(null)
+  const art = $derived(track?.art_url && track.art_url !== brokenArt ? track.art_url : null)
+
+  let expanded = $state(false)
+  let sheet = $state() // the GroupSheet, while the card is online
+
+  function send(request) {
+    request.catch(onerror)
+  }
+</script>
+
+<article class="card" class:offline aria-labelledby="card-{coord}">
+  <div class="head">
+    <h2 class="title" id="card-{coord}">{title}</h2>
+    {#if offline}<span class="tag">Offline</span>{/if}
+  </div>
+
+  {#if offline}
+    <p class="hint">
+      Not responding. If it has a new address, run Discover in <a href="#/settings">Settings</a>.
+    </p>
+  {:else}
+    <div class="now">
+      {#if art}
+        <img class="art" src={art} alt="" onerror={() => (brokenArt = art)} />
+      {:else}
+        <div class="art blank" aria-hidden="true">
+          <svg class="glyph" viewBox="0 0 24 24" width="36" height="36">
+            <path fill="none" stroke="currentColor" stroke-width="2" d="M9 17V5l10-2v12" />
+            <circle fill="currentColor" cx="6.5" cy="17" r="2.5" />
+            <circle fill="currentColor" cx="16.5" cy="15" r="2.5" />
+          </svg>
+        </div>
+      {/if}
+      <div class="lines">
+        <p class="line1">{lines.line1}</p>
+        {#if lines.line2}<p class="line2">{lines.line2}</p>{/if}
+      </div>
+    </div>
+
+    <div class="transport">
+      <button
+        class="skip"
+        type="button"
+        aria-label="Previous track"
+        disabled={radio}
+        onclick={() => send(api.previous(coord))}
+      >
+        <svg class="glyph" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+          <path fill="currentColor" d="M6 5h2v14H6zM19 5v14L9 12z" />
+        </svg>
+      </button>
+      <button
+        class="play"
+        type="button"
+        aria-label={playing ? 'Pause' : 'Play'}
+        onclick={() => send(playing ? api.pause(coord) : api.play(coord))}
+      >
+        <svg class="glyph" viewBox="0 0 24 24" width="32" height="32" aria-hidden="true">
+          {#if playing}
+            <path fill="currentColor" d="M7 5h4v14H7zM13 5h4v14h-4z" />
+          {:else}
+            <path fill="currentColor" d="M8 5v14l11-7z" />
+          {/if}
+        </svg>
+      </button>
+      <button
+        class="skip"
+        type="button"
+        aria-label="Next track"
+        disabled={radio}
+        onclick={() => send(api.next(coord))}
+      >
+        <svg class="glyph" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+          <path fill="currentColor" d="M16 5h2v14h-2zM5 5v14l10-7z" />
+        </svg>
+      </button>
+    </div>
+
+    <VolumeSlider
+      value={group.group_volume}
+      label="Group volume, {title}"
+      onvolume={(volume) => api.setGroupVolume(coord, volume)}
+      {onerror}
+    />
+
+    <div class="actions">
+      <button
+        class="action"
+        type="button"
+        aria-expanded={expanded}
+        onclick={() => (expanded = !expanded)}
+      >
+        Rooms
+      </button>
+      <button class="action" type="button" onclick={() => sheet.open()}>Group…</button>
+      <a class="action" href="#/pick/{encodeURIComponent(coord)}">Music</a>
+      <a class="action" href="#/queue/{encodeURIComponent(coord)}">Queue</a>
+    </div>
+
+    {#if expanded}
+      <ul class="members">
+        {#each card.rooms as room (room.uuid)}
+          <li class="member" class:offline={!room.online}>
+            <div class="member-head">
+              <span class="member-name">{room.name}</span>
+              {#if !room.online}<span class="tag">Offline</span>{/if}
+            </div>
+            <div class="member-controls">
+              <div class="member-volume">
+                <VolumeSlider
+                  value={room.volume}
+                  label="{room.name} volume"
+                  icon={false}
+                  disabled={!room.online}
+                  onvolume={(volume) => api.setRoomVolume(room.uuid, volume)}
+                  {onerror}
+                />
+              </div>
+              <button
+                class="mute"
+                type="button"
+                aria-label="Mute {room.name}"
+                aria-pressed={room.muted}
+                disabled={!room.online}
+                onclick={() => send(api.setMute(room.uuid, !room.muted))}
+              >
+                <svg class="glyph" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                  <path fill="currentColor" d="M3 9h4l5-4v14l-5-4H3z" />
+                  {#if room.muted}
+                    <path fill="none" stroke="currentColor" stroke-width="2" d="M15 9l6 6M21 9l-6 6" />
+                  {:else}
+                    <path fill="none" stroke="currentColor" stroke-width="2" d="M15 9a4 4 0 0 1 0 6" />
+                  {/if}
+                </svg>
+              </button>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  {/if}
+</article>
+
+{#if !offline}
+  <!-- Outside the card: a closed dialog takes no grid cell, an open one is in the top layer. -->
+  <GroupSheet bind:this={sheet} {coord} name={leader.name} members={group.room_uuids} {rooms} />
+{/if}
+
+<style>
+  .card {
+    min-width: 0;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .card.offline {
+    opacity: 0.6;
+  }
+
+  .head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+
+  .title {
+    margin: 0;
+    font-size: 1.125rem;
+    font-weight: 600;
+  }
+
+  .tag {
+    flex: none;
+    margin-left: 8px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--border);
+    color: var(--muted);
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+
+  .hint {
+    margin: 0;
+    color: var(--muted);
+  }
+
+  .now {
+    display: flex;
+    align-items: center;
+  }
+
+  .art {
+    flex: none;
+    width: 88px;
+    height: 88px;
+    margin-right: 16px;
+    border-radius: 8px;
+    background: var(--placeholder);
+    object-fit: cover;
+  }
+
+  .art.blank {
+    padding-top: 26px;
+    color: var(--muted);
+  }
+
+  .glyph {
+    display: block;
+    margin: 0 auto;
+  }
+
+  .lines {
+    min-width: 0; /* so the lines can be cut short */
+  }
+
+  .line1 {
+    margin: 0;
+    overflow: hidden;
+    font-size: 1.05rem;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .line2 {
+    margin: 0;
+    overflow: hidden;
+    color: var(--muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .transport {
+    margin: 12px 0 4px;
+    text-align: center;
+  }
+
+  .skip,
+  .play {
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    vertical-align: middle;
+    cursor: pointer;
+  }
+
+  .skip {
+    width: 52px;
+    height: 52px;
+    margin: 0 20px;
+    background: transparent;
+    color: var(--text);
+  }
+
+  .skip:disabled {
+    opacity: 0.3;
+    cursor: default;
+  }
+
+  .play {
+    width: 64px;
+    height: 64px;
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+
+  .actions {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-gap: 8px;
+    margin-top: 8px;
+  }
+
+  @media (max-width: 359px) {
+    .actions {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .action {
+    display: block;
+    height: 44px;
+    padding: 0 4px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text);
+    font-size: 0.95rem;
+    font-weight: 500;
+    line-height: 42px;
+    text-align: center;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .action[aria-expanded='true'] {
+    background: var(--border);
+  }
+
+  .members {
+    margin: 12px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .member {
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+
+  .member.offline {
+    color: var(--muted);
+  }
+
+  .member-head {
+    display: flex;
+    align-items: center;
+  }
+
+  .member-name {
+    font-weight: 500;
+  }
+
+  .member-controls {
+    display: flex;
+    align-items: center;
+  }
+
+  .member-volume {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .mute {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    margin-left: 8px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  .mute[aria-pressed='true'] {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+
+  .mute:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+</style>
