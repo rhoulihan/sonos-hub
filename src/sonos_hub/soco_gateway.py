@@ -3,15 +3,17 @@
 import logging
 import threading
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import cast
+from typing import NamedTuple, cast
 from urllib.parse import urlparse
 
 from soco import SoCo, config
-from soco.exceptions import SoCoException
+from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 from soco.groups import ZoneGroup
 
+from sonos_hub.gateway import NotSupported, SpeakerUnreachable, UnknownRoom
 from sonos_hub.model import Favorite, Group, QueueItem, Room, SystemState, Track, Transport
 
 _LOG = logging.getLogger(__name__)
@@ -19,6 +21,10 @@ _LOG = logging.getLogger(__name__)
 REQUEST_TIMEOUT = 3  # seconds per speaker request, so an unplugged speaker fails fast
 # requests' RequestException (timeouts, refused connections, HTTP errors) is an OSError.
 _SPEAKER_ERRORS = (OSError, SoCoException)
+# A speaker that answers but refuses the action: a UPnP fault, or HTTP 405.
+_REFUSALS = (SoCoUPnPException, NotSupportedException)
+# The arguments SoCo's play(), pause(), next() and previous() send.
+_TRANSPORT_ARGS = [("InstanceID", 0), ("Speed", 1)]
 
 
 @dataclass(frozen=True)
@@ -152,11 +158,21 @@ def parse_zone_group_state(xml: str) -> list[TopologyGroup]:
 # -- gateway -----------------------------------------------------------------
 
 
+class _Target(NamedTuple):
+    """Where a command for a room goes."""
+
+    name: str
+    ip: str
+
+
 class SocoGateway:
     """The real speakers over local UPnP/SOAP on port 1400.
 
     `known_speakers` returns the store's (uuid, ip, name, model) rows: a speaker that can't be
     reached still appears, offline, with its cached name, model and IP.
+
+    Commands go to a room's address in the latest snapshot, whose topology has the current IP;
+    before the first snapshot, or after load(), to the loaded address.
     """
 
     def __init__(
@@ -167,51 +183,104 @@ class SocoGateway:
         self._known_speakers = known_speakers
         self._lock = threading.Lock()
         self._loaded: dict[str, str] = {}  # uuid -> ip
+        self._latest: SystemState | None = None
 
     def load(self, speakers: list[tuple[str, str]]) -> None:
         with self._lock:
             self._loaded = dict(speakers)
+            self._latest = None  # a Discover's addresses are newer than the last snapshot's
 
     def snapshot(self) -> SystemState:
         with self._lock:
             ips = list(self._loaded.values())
         speakers, groups = _Reading(self._known_speakers()).read(ips)
-        return build_state(speakers, groups)
+        state = build_state(speakers, groups)
+        with self._lock:
+            self._latest = state
+        return state
 
     def close(self) -> None:
         """Nothing to release until event subscriptions exist (Task 7)."""
 
-    # -- later tasks -------------------------------------------------------
+    # -- commands ----------------------------------------------------------
+    # Transport goes straight to avTransport with SoCo's own arguments. SoCo's play() & co. first
+    # check is_coordinator, which looks up the household and topology with argument-less calls:
+    # each fetches a service description with a fixed 10 s timeout, not REQUEST_TIMEOUT.
 
     def play(self, coord: str) -> None:
-        raise NotImplementedError("Task 6")
+        self._send(coord, lambda zone: zone.avTransport.Play(_TRANSPORT_ARGS))
 
     def pause(self, coord: str) -> None:
-        raise NotImplementedError("Task 6")
+        self._send(coord, lambda zone: zone.avTransport.Pause(_TRANSPORT_ARGS))
 
     def next(self, coord: str) -> None:
-        raise NotImplementedError("Task 6")
+        self._send(coord, lambda zone: zone.avTransport.Next(_TRANSPORT_ARGS))
 
     def previous(self, coord: str) -> None:
-        raise NotImplementedError("Task 6")
+        self._send(coord, lambda zone: zone.avTransport.Previous(_TRANSPORT_ARGS))
 
     def set_volume(self, uuid: str, volume: int) -> None:
-        raise NotImplementedError("Task 6")
+        self._send(uuid, lambda zone: setattr(zone, "volume", volume))
 
     def set_group_volume(self, coord: str, volume: int) -> None:
-        raise NotImplementedError("Task 6")
+        self._send(coord, lambda zone: setattr(ZoneGroup(coord, zone), "volume", volume))
 
     def set_mute(self, uuid: str, muted: bool) -> None:
-        raise NotImplementedError("Task 6")
+        self._send(uuid, lambda zone: setattr(zone, "mute", muted))
 
     def join(self, uuid: str, coord: str) -> None:
-        raise NotImplementedError("Task 6")
+        self._target(uuid)  # an unknown member fails before anything is sent
+        # SoCo's join() needs the coordinator's uid; fetching it here names the right room if
+        # the coordinator doesn't answer.
+        master_uid, master = self._send(coord, lambda zone: (zone.uid, zone))
+        if master_uid != coord:  # its address now belongs to another speaker
+            raise SpeakerUnreachable(self._target(coord).name)
+        self._send(uuid, lambda zone: zone.join(master))
 
     def unjoin(self, uuid: str) -> None:
-        raise NotImplementedError("Task 6")
+        self._send(uuid, lambda zone: zone.unjoin())
 
     def party(self) -> None:
-        raise NotImplementedError("Task 6")
+        """Join every reachable room to one group: the first that is playing, else the first.
+
+        Rooms are joined one by one with SoCo's join() rather than partymode(), which also
+        re-joins rooms already in the group and stops at the first speaker that is down.
+        """
+        state = self.snapshot()
+        online = {uuid for uuid, room in state.rooms.items() if room.online}
+        led = [g for g in state.groups if g.coordinator_uuid in online]
+        if not led:
+            if state.rooms:
+                raise SpeakerUnreachable(next(iter(state.rooms.values())).name)
+            return
+        master = next((g for g in led if g.transport == "PLAYING"), led[0])
+        for uuid in state.rooms:
+            if uuid in online and uuid not in master.room_uuids:
+                self.join(uuid, master.coordinator_uuid)
+
+    def _send[T](self, uuid: str, command: Callable[[SoCo], T]) -> T:
+        """`command(SoCo(ip))` for room `uuid`, with the speaker's failures as gateway errors."""
+        target = self._target(uuid)
+        if not target.ip:
+            raise SpeakerUnreachable(target.name)
+        with _speaker_errors(target.name):
+            return command(SoCo(target.ip))
+
+    def _target(self, uuid: str) -> _Target:
+        """The room's name and address; UnknownRoom if `uuid` is not a room."""
+        with self._lock:
+            latest, loaded = self._latest, self._loaded
+        if latest is not None:
+            room = latest.rooms.get(uuid)
+            if room is None:
+                raise UnknownRoom(uuid)
+            return _Target(room.name, room.ip)
+        if uuid not in loaded:
+            raise UnknownRoom(uuid)
+        names = {row[0]: row[2] for row in self._known_speakers()}
+        return _Target(names.get(uuid, uuid), loaded[uuid])
+
+    # -- later tasks -------------------------------------------------------
 
     def subscribe(self, on_change: Callable[[], None]) -> None:
         raise NotImplementedError("Task 7")
@@ -327,6 +396,18 @@ class _Reading:
             _LOG.info("speaker at %s did not answer: %s", ip, e)
             self._down.add(ip)
             return None
+
+
+@contextmanager
+def _speaker_errors(room_name: str) -> Iterator[None]:
+    """A refused action raises NotSupported; any other speaker failure SpeakerUnreachable."""
+    try:
+        yield
+    except _REFUSALS as e:
+        raise NotSupported(str(e)) from e
+    except _SPEAKER_ERRORS as e:
+        _LOG.info("%s did not answer: %s", room_name, e)
+        raise SpeakerUnreachable(room_name) from e
 
 
 def _offline(uuid: str, ip: str, name: str, model: str, is_visible: bool) -> RawSpeaker:

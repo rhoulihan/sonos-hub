@@ -28,13 +28,18 @@ class UnknownItem(Exception):
         self.item_id = item_id
 
 
+class NotSupported(Exception):
+    """The speaker answered but refused the action, e.g. next or previous on a radio stream."""
+
+
 @runtime_checkable
 class SonosGateway(Protocol):
     """Synchronous speaker control; the API calls it via run_in_threadpool.
 
     `coord` is a group coordinator's UUID, `uuid` any room's UUID. Volumes are clamped to 0-100.
     Network failures raise SpeakerUnreachable; an unknown room UUID raises UnknownRoom; an unknown
-    favorite id or out-of-range queue index raises UnknownItem.
+    favorite id or out-of-range queue index raises UnknownItem; an action the speaker refuses in
+    its current state raises NotSupported.
     """
 
     def snapshot(self) -> SystemState: ...

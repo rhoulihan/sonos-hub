@@ -22,6 +22,8 @@ _MULTICAST_TIMEOUT = 2.0  # seconds; speakers answer SSDP within MX=1 s
 _HTTP_TIMEOUT = 3.0  # seconds to fetch the description once the port is known to be open
 _MAX_DESCRIPTION_BYTES = 64 * 1024  # a real description is ~9 KB
 _NS = {"d": "urn:schemas-upnp-org:device-1-0"}
+# Speakers are on the LAN: an http_proxy from the environment must not capture these requests.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 @dataclass(frozen=True)
@@ -64,7 +66,7 @@ def probe_ip(ip: str, timeout: float = 0.5) -> SpeakerInfo | None:
         with socket.create_connection((ip, SONOS_PORT), timeout=timeout):
             pass
         url = f"http://{ip}:{SONOS_PORT}/xml/device_description.xml"
-        with urllib.request.urlopen(url, timeout=_HTTP_TIMEOUT) as resp:
+        with _DIRECT.open(url, timeout=_HTTP_TIMEOUT) as resp:
             body = resp.read(_MAX_DESCRIPTION_BYTES)
         return parse_device_description(body, ip)
     except (OSError, HTTPException, ValueError):

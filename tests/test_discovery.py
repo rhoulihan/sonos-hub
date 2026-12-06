@@ -1,5 +1,7 @@
 import socket
 import threading
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -110,6 +112,21 @@ def test_probe_ip_returns_none_when_port_closed(monkeypatch):
     assert probe_ip("127.0.0.1", timeout=0.2) is None
 
 
+def test_probe_ip_ignores_proxy_settings(speaker_http, monkeypatch):
+    # An http_proxy meant for the internet must not capture requests to speakers on the LAN.
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        dead_proxy = f"http://127.0.0.1:{s.getsockname()[1]}"
+    for name in ("http_proxy", "HTTP_PROXY"):
+        monkeypatch.setenv(name, dead_proxy)
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    # A fresh default opener for urlopen, which would read the proxy env; restored afterwards.
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    monkeypatch.setattr(discovery, "SONOS_PORT", speaker_http)
+    assert probe_ip("127.0.0.1") == SpeakerInfo(PLAY3.uuid, "127.0.0.1", PLAY3.name, PLAY3.model)
+
+
 def test_default_scan_probes_with_the_given_timeout(speaker_http, monkeypatch):
     monkeypatch.setattr(discovery, "SONOS_PORT", speaker_http)
     timeouts = []
@@ -182,3 +199,33 @@ def test_discover_endpoint_with_nothing_found(client, monkeypatch, store, fake):
     r = client.post("/api/discover")
     assert r.status_code == 200 and r.json() == {"found": []}
     assert store.speakers() == [] and fake.calls == [("load", [])]
+
+
+def test_concurrent_discover_is_refused(client, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+
+    def slow_discover(subnet):
+        started.set()
+        release.wait(5)
+        return []
+
+    monkeypatch.setattr(discovery, "discover", slow_discover)
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(client.post, "/api/discover")
+        assert started.wait(5)
+        second = client.post("/api/discover")
+        release.set()
+        assert first.result(5).status_code == 200
+    assert (second.status_code, second.json()) == (409, {"error": "discover_in_progress"})
+    assert client.post("/api/discover").status_code == 200  # free again once the first is done
+
+
+def test_failed_discover_frees_the_lock(client, monkeypatch):
+    def broken(subnet):
+        raise RuntimeError("scan failed")
+
+    monkeypatch.setattr(discovery, "discover", broken)
+    with pytest.raises(RuntimeError):
+        client.post("/api/discover")
+    monkeypatch.setattr(discovery, "discover", lambda subnet: [])
+    assert client.post("/api/discover").status_code == 200

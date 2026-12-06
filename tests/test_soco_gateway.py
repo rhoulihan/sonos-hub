@@ -1,14 +1,16 @@
-"""SocoGateway against stand-in speakers: topology, offline rooms, fail-fast reads, wiring."""
+"""SocoGateway against stand-in speakers: topology, offline rooms, fail-fast reads, commands."""
 
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 import soco
 from requests.exceptions import ConnectTimeout
+from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 
 from sonos_hub import soco_gateway
 from sonos_hub.config import Settings
-from sonos_hub.gateway import SonosGateway
+from sonos_hub.gateway import NotSupported, SonosGateway, SpeakerUnreachable, UnknownRoom
 from sonos_hub.main import build_gateway
 from sonos_hub.model import Group, Room, Track
 from sonos_hub.soco_gateway import (
@@ -57,16 +59,21 @@ NO_TRACK = dict.fromkeys(("title", "artist", "album", "album_art", "position", "
 
 
 class FakeZone:
-    """Stands in for soco.SoCo at one IP: only the reads SocoGateway makes, each recorded.
+    """Stands in for soco.SoCo at one IP: the reads and commands SocoGateway makes, each recorded.
 
-    While `online` is False every read raises ConnectTimeout, as SoCo does for an unplugged speaker.
+    While `online` is False every call raises ConnectTimeout, as SoCo does for an unplugged speaker.
+    A command named in `refuse` raises that exception instead, as a speaker's UPnP fault does.
     """
 
-    def __init__(self, online: bool = True, topology: str = "", model: str = "") -> None:
-        self.online, self.topology, self.model = online, topology, model
+    def __init__(
+        self, online: bool = True, topology: str = "", model: str = "", uid: str = ""
+    ) -> None:
+        self.online, self.topology, self.model, self.uid_value = online, topology, model, uid
         self.volume_value, self.muted, self.group_volume = 20, False, 20
         self.transport, self.track, self.media = "STOPPED", NO_TRACK, {"uri": "", "channel": ""}
         self.calls: list[str] = []
+        self.sent: list[tuple[str, object]] = []  # commands that went through, with their args
+        self.refuse: dict[str, Exception] = {}
         self.info_timeouts: list[object] = []
         # Actions take SoCo's explicit argument list; a call without one would make real SoCo
         # fetch the service description first, outside REQUEST_TIMEOUT.
@@ -80,6 +87,10 @@ class FakeZone:
             GetGroupVolume=lambda args: self._call(
                 "GetGroupVolume", {"CurrentVolume": str(self.group_volume)}
             ),
+            SetGroupVolume=lambda args: self._send("SetGroupVolume", args),
+        )
+        self.avTransport = SimpleNamespace(
+            **{a: partial(self._send, a) for a in ("Play", "Pause", "Next", "Previous")}
         )
 
     def _call(self, action: str, result):
@@ -88,13 +99,38 @@ class FakeZone:
             raise ConnectTimeout(f"{action}: timed out")
         return result
 
+    def _send(self, action: str, args: object):
+        self._call(action, None)
+        if action in self.refuse:
+            raise self.refuse[action]
+        self.sent.append((action, args))
+        return True
+
+    @property
+    def uid(self) -> str:
+        return self._call("uid", self.uid_value)
+
     @property
     def volume(self) -> int:
         return self._call("GetVolume", self.volume_value)
 
+    @volume.setter
+    def volume(self, value: int) -> None:
+        self._send("volume", value)
+
     @property
     def mute(self) -> bool:
         return self._call("GetMute", self.muted)
+
+    @mute.setter
+    def mute(self, value: bool) -> None:
+        self._send("mute", value)
+
+    def join(self, master: "FakeZone") -> None:
+        self._send("join", master)
+
+    def unjoin(self) -> None:
+        self._send("unjoin", None)
 
     def get_current_transport_info(self) -> dict:
         return self._call("GetTransportInfo", {"current_transport_state": self.transport})
@@ -123,7 +159,7 @@ def network(monkeypatch):
 def _gateway(network, known=HOME, topology=TOPOLOGY, offline=frozenset()) -> SocoGateway:
     """A gateway loaded with `known` (also its store rows); `offline` uuids don't answer."""
     for uuid, ip, _, model in known:
-        network[ip] = FakeZone(uuid not in offline, topology, model)
+        network[ip] = FakeZone(uuid not in offline, topology, model, uuid)
     gateway = SocoGateway(1401, lambda: list(known))
     gateway.load([(uuid, ip) for uuid, ip, _, _ in known])
     return gateway
@@ -296,3 +332,170 @@ def test_main_builds_a_soco_gateway_loaded_from_the_store(network, store, tmp_pa
     state = gateway.snapshot()
     assert network["192.168.1.24"].calls == ["GetZoneGroupState"]  # loaded at startup
     assert state.rooms[PATIO].name == "Patio" and not state.rooms[PATIO].online
+
+
+# -- commands ----------------------------------------------------------------------------------
+
+TRANSPORT_ARGS = [("InstanceID", 0), ("Speed", 1)]  # what SoCo's play/pause/next/previous send
+
+
+@pytest.mark.parametrize("action", ["Play", "Pause", "Next", "Previous"])
+def test_transport_is_sent_to_the_coordinator_with_explicit_args(network, action):
+    gateway = _gateway(network)
+    getattr(gateway, action.lower())(LIVING)
+    living = network[IP[LIVING]]
+    assert living.sent == [(action, TRANSPORT_ARGS)]
+    assert living.calls == [action]  # no household or topology lookup first
+
+
+def test_volume_mute_and_group_volume(network):
+    gateway = _gateway(network)
+    gateway.set_volume(DEN, 30)
+    gateway.set_mute(DEN, True)
+    gateway.set_group_volume(LIVING, 40)
+    assert network[IP[DEN]].sent == [("volume", 30), ("mute", True)]
+    assert network[IP[LIVING]].sent == [
+        ("SetGroupVolume", [("InstanceID", 0), ("DesiredVolume", 40)])
+    ]
+
+
+def test_commands_go_to_the_address_in_the_latest_topology(network):
+    # DHCP moved Patio from its cached .24 to .99; the topology knows, the store does not yet.
+    moved = (
+        f'<ZoneGroupMember UUID="{PATIO}" ZoneName="Patio"'
+        ' Location="http://192.168.1.99:1400/xml/device_description.xml"/>'
+    )
+    topology = _zgs((LIVING, _member(LIVING) + _member(DEN)), (PATIO, moved))
+    gateway = _gateway(network, HOME[:2] + HOME[3:4], topology)
+    network["192.168.1.99"] = FakeZone(True, topology, "Sonos Connect:Amp", PATIO)
+
+    gateway.set_volume(PATIO, 30)  # before any snapshot: the loaded address
+    gateway.snapshot()
+    gateway.set_volume(PATIO, 31)
+    gateway.load([(PATIO, "192.168.1.77")])  # a Discover's addresses are newer than any snapshot
+    network["192.168.1.77"] = FakeZone(True, topology, "Sonos Connect:Amp", PATIO)
+    gateway.set_volume(PATIO, 32)
+
+    assert network[IP[PATIO]].sent == [("volume", 30)]
+    assert network["192.168.1.99"].sent == [("volume", 31)]
+    assert network["192.168.1.77"].sent == [("volume", 32)]
+
+
+def test_unknown_room(network):
+    gateway = _gateway(network)
+    with pytest.raises(UnknownRoom):
+        gateway.play("RINCON_NOPE")
+    gateway.snapshot()
+    with pytest.raises(UnknownRoom):
+        gateway.set_volume(KITCHEN_R, 10)  # a stereo partner is part of a room, not a room
+    assert network[IP[KITCHEN_R]].calls == []
+
+
+@pytest.mark.parametrize("after_snapshot", [False, True], ids=["before-snapshot", "after-snapshot"])
+def test_unreachable_speaker_names_its_room_after_one_attempt(network, after_snapshot):
+    gateway = _gateway(network, offline={DEN})
+    if after_snapshot:
+        gateway.snapshot()
+    den = network[IP[DEN]]
+    den.calls.clear()
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.set_mute(DEN, True)
+    assert e.value.room_name == "Den"
+    assert den.calls == ["mute"]
+
+
+def test_room_without_an_address_is_unreachable_without_contact(network):
+    nowhere = (
+        f'<ZoneGroupMember UUID="{DEN}" Location="/xml/device_description.xml" ZoneName="Den"/>'
+    )
+    gateway = _gateway(network, HOME[:2], _zgs((LIVING, _member(LIVING) + nowhere)))
+    gateway.snapshot()
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.set_volume(DEN, 5)
+    assert e.value.room_name == "Den"
+    assert "" not in network
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        SoCoUPnPException("UPnP Error 701 received: Transition not available", "701", "<x/>"),
+        NotSupportedException("Next not supported on 192.168.1.24"),  # HTTP 405
+    ],
+    ids=["upnp-fault", "http-405"],
+)
+def test_refused_action_is_not_supported(network, fault):
+    gateway = _gateway(network)
+    network[IP[PATIO]].refuse["Next"] = fault
+    with pytest.raises(NotSupported):
+        gateway.next(PATIO)
+
+
+def test_other_soco_failure_is_unreachable(network):
+    gateway = _gateway(network)
+    network[IP[PATIO]].refuse["Pause"] = SoCoException("unparseable reply")
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.pause(PATIO)
+    assert e.value.room_name == "Patio"
+
+
+def test_join_sends_the_member_to_the_coordinator(network):
+    gateway = _gateway(network)
+    gateway.join(PATIO, LIVING)
+    living = network[IP[LIVING]]
+    assert network[IP[PATIO]].sent == [("join", living)]
+    assert living.calls == ["uid"] and living.sent == []
+
+
+@pytest.mark.parametrize(("down", "named"), [(LIVING, "Living Room"), (PATIO, "Patio")])
+def test_join_names_the_room_that_did_not_answer(network, down, named):
+    gateway = _gateway(network, offline={down})
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.join(PATIO, LIVING)
+    assert e.value.room_name == named
+
+
+def test_join_refuses_a_coordinator_address_now_held_by_another_speaker(network):
+    gateway = _gateway(network)
+    network[IP[LIVING]].uid_value = DEN
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.join(PATIO, LIVING)
+    assert e.value.room_name == "Living Room"
+    assert network[IP[PATIO]].sent == []
+
+
+def test_join_with_an_unknown_member_contacts_nobody(network):
+    gateway = _gateway(network)
+    with pytest.raises(UnknownRoom):
+        gateway.join("RINCON_NOPE", LIVING)
+    assert network[IP[LIVING]].calls == []
+
+
+def test_unjoin(network):
+    gateway = _gateway(network)
+    gateway.unjoin(DEN)
+    assert network[IP[DEN]].sent == [("unjoin", None)]
+
+
+def test_party_joins_every_reachable_room_to_the_playing_group(network):
+    gateway = _gateway(network, offline={DEN})
+    patio = network[IP[PATIO]]
+    patio.transport = "PLAYING"
+    gateway.party()
+    assert network[IP[LIVING]].sent == [("join", patio)]
+    assert network[IP[KITCHEN]].sent == [("join", patio)]
+    assert network[IP[DEN]].sent == [] and network[IP[KITCHEN_R]].calls == []
+    assert patio.sent == []
+
+
+def test_party_without_playback_gathers_into_the_first_group(network):
+    gateway = _gateway(network)
+    gateway.party()
+    assert network[IP[PATIO]].sent == [("join", network[IP[LIVING]])]
+    assert all(network[IP[u]].sent == [] for u in (LIVING, DEN, KITCHEN))
+
+
+def test_party_with_no_reachable_coordinator_is_unreachable(network):
+    gateway = _gateway(network, offline={uuid for uuid, *_ in HOME})
+    with pytest.raises(SpeakerUnreachable):
+        gateway.party()
