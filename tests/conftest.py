@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 
 from sonos_hub.api import create_app
 from sonos_hub.config import Settings
+from sonos_hub.fake_gateway import FakeGateway
 
 
 @pytest.fixture
@@ -11,7 +12,18 @@ def settings(tmp_path):
 
 
 @pytest.fixture
-def client(settings):
-    app = create_app(gateway=None, store=None, settings=settings)
+def fake():
+    return FakeGateway()
+
+
+@pytest.fixture
+def ids(fake):
+    """Room name -> uuid for the placeholder home."""
+    return {r.name: u for u, r in fake.snapshot().rooms.items()}
+
+
+@pytest.fixture
+def client(settings, fake):
+    app = create_app(gateway=fake, store=None, settings=settings)
     with TestClient(app) as c:
         yield c

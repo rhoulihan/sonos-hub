@@ -1,0 +1,115 @@
+import json
+
+import pytest
+
+from sonos_hub.fake_gateway import FakeGateway
+from sonos_hub.gateway import SonosGateway, SpeakerUnreachable
+from sonos_hub.model import QueueItem
+
+
+def _uuid(g: FakeGateway, name: str) -> str:
+    return next(u for u, r in g.snapshot().rooms.items() if r.name == name)
+
+
+def test_seed_has_four_rooms_two_groups():
+    s = FakeGateway().snapshot()
+    assert {r.name for r in s.rooms.values()} == {"Living Room", "Den", "Kitchen", "Patio"}
+    assert len(s.groups) == 2
+
+
+def test_seed_defaults():
+    g = FakeGateway()
+    s = g.snapshot()
+    assert all(r.volume == 20 and r.online for r in s.rooms.values())
+    assert all(grp.transport == "STOPPED" for grp in s.groups)
+    living = next(grp for grp in s.groups if grp.coordinator_uuid == _uuid(g, "Living Room"))
+    assert set(living.room_uuids) == {_uuid(g, n) for n in ("Living Room", "Den", "Kitchen")}
+    assert len(g.favorites()) == 2
+    assert g.queue(_uuid(g, "Patio")) == []
+
+
+def test_fake_satisfies_protocol():
+    assert isinstance(FakeGateway(), SonosGateway)
+
+
+def test_unjoin_creates_own_group_and_notifies():
+    g = FakeGateway()
+    calls = []
+    g.subscribe(lambda: calls.append(1))
+    kitchen = _uuid(g, "Kitchen")
+    g.unjoin(kitchen)
+    assert len(g.snapshot().groups) == 3 and calls == [1]
+
+
+def test_join_moves_room_into_coordinators_group():
+    g = FakeGateway()
+    patio, living = _uuid(g, "Patio"), _uuid(g, "Living Room")
+    g.join(patio, living)
+    groups = g.snapshot().groups
+    assert len(groups) == 1 and patio in groups[0].room_uuids
+
+
+def test_volume_clamped_0_100():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    g.set_volume(patio, 140)
+    assert g.snapshot().rooms[patio].volume == 100
+    g.set_volume(patio, -5)
+    assert g.snapshot().rooms[patio].volume == 0
+
+
+def test_offline_speaker_raises_with_room_name():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    g.offline.add(patio)
+    with pytest.raises(SpeakerUnreachable) as e:
+        g.play(patio)
+    assert e.value.room_name == "Patio"
+    assert g.snapshot().rooms[patio].online is False
+
+
+def test_party_puts_all_rooms_in_one_group():
+    g = FakeGateway()
+    g.party()
+    assert len(g.snapshot().groups) == 1
+
+
+def test_mutations_recorded_in_calls():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    g.play(patio)
+    g.play_uri(patio, "https://example.com/s", "Test FM", True)
+    assert g.calls == [
+        ("play", patio),
+        ("play_uri", patio, "https://example.com/s", "Test FM", True),
+    ]
+    grp = next(grp for grp in g.snapshot().groups if grp.coordinator_uuid == patio)
+    assert grp.transport == "PLAYING" and grp.track.station == "Test FM"
+
+
+def test_queue_move_and_remove():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    g.queues[patio] = [QueueItem(i, t, None, None) for i, t in enumerate("ABC")]
+    g.move_in_queue(patio, 0, 2)
+    assert [q.title for q in g.queue(patio)] == ["B", "C", "A"]
+    g.remove_from_queue(patio, 0)
+    assert [(q.index, q.title) for q in g.queue(patio)] == [(0, "C"), (1, "A")]
+
+
+def test_snapshot_to_dict_is_json_safe():
+    g = FakeGateway()
+    d = g.snapshot().to_dict()
+    assert json.loads(json.dumps(d)) == d
+    assert d["rooms"][_uuid(g, "Patio")]["member_uuids"] == [_uuid(g, "Patio")]
+
+
+def test_main_builds_fake_gateway_in_fake_mode(settings):
+    from sonos_hub.main import build_gateway
+
+    assert isinstance(build_gateway(settings), FakeGateway)
+
+
+def test_client_uses_fake_fixture(client, fake, ids):
+    assert client.app.state.gateway is fake
+    assert ids["Patio"] == "RINCON_000E58A1B2C601400"
