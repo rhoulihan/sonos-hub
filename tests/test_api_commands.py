@@ -120,6 +120,25 @@ def test_offline_room_volume_503(client, ids, fake):
     assert (r.status_code, r.json()) == (503, {"error": "unreachable", "room": "Den"})
 
 
+def test_party_with_a_room_offline_204_and_leaves_it_alone(client, ids, fake):
+    living, den = ids["Living Room"], ids["Den"]
+    client.post(f"/api/rooms/{den}/unjoin")
+    fake.offline.add(den)
+    r = client.post("/api/party")
+    assert (r.status_code, r.content) == (204, b"")
+    groups = {
+        g["coordinator_uuid"]: g["room_uuids"] for g in client.get("/api/state").json()["groups"]
+    }
+    assert groups[den] == [den]
+    assert sorted(groups[living]) == sorted(ids[n] for n in ("Living Room", "Kitchen", "Patio"))
+
+
+def test_party_with_every_room_offline_503(client, ids, fake):
+    fake.offline.update(ids.values())
+    r = client.post("/api/party")
+    assert r.status_code == 503 and r.json()["error"] == "unreachable"
+
+
 def test_refused_action_409(client, ids, fake, monkeypatch):
     def next_on_radio(coord):
         raise NotSupported("UPnP Error 701 received: Transition not available")

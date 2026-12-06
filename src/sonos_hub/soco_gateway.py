@@ -241,7 +241,7 @@ class SocoGateway:
         self._send(uuid, lambda zone: zone.unjoin())
 
     def party(self) -> None:
-        """Join every reachable room to one group: the first that is playing, else the first.
+        """SonosGateway.party, on a fresh snapshot.
 
         Rooms are joined one by one with SoCo's join() rather than partymode(), which also
         re-joins rooms already in the group and stops at the first speaker that is down.

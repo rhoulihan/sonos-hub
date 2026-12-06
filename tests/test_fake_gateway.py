@@ -74,6 +74,45 @@ def test_party_puts_all_rooms_in_one_group():
     assert len(g.snapshot().groups) == 1
 
 
+def _groups(g: FakeGateway) -> dict[str, set[str]]:
+    return {grp.coordinator_uuid: set(grp.room_uuids) for grp in g.snapshot().groups}
+
+
+def test_party_gathers_into_the_playing_group():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    g.play(patio)
+    g.party()
+    assert _groups(g) == {patio: set(g.snapshot().rooms)}
+
+
+def test_party_leaves_offline_rooms_alone():
+    g = FakeGateway()
+    living, den, kitchen, patio = (_uuid(g, n) for n in ("Living Room", "Den", "Kitchen", "Patio"))
+    g.unjoin(den)
+    g.offline.add(den)
+    g.party()
+    assert _groups(g) == {living: {living, kitchen, patio}, den: {den}}
+    assert g.calls[-1] == ("party",)
+
+
+def test_party_ignores_a_playing_group_whose_coordinator_is_offline():
+    g = FakeGateway()
+    living, den, kitchen, patio = (_uuid(g, n) for n in ("Living Room", "Den", "Kitchen", "Patio"))
+    g.play(patio)
+    g.offline.add(patio)
+    g.party()
+    assert _groups(g) == {living: {living, den, kitchen}, patio: {patio}}
+
+
+def test_party_with_no_reachable_coordinator_raises():
+    g = FakeGateway()
+    g.offline.update(g.snapshot().rooms)
+    with pytest.raises(SpeakerUnreachable):
+        g.party()
+    assert g.calls == []
+
+
 def test_mutations_recorded_in_calls():
     g = FakeGateway()
     patio = _uuid(g, "Patio")

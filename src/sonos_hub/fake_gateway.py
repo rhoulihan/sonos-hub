@@ -131,10 +131,13 @@ class FakeGateway:
                 self._groups.append(_Group(uuid, [uuid]))
 
     def party(self) -> None:
-        with self._mutation("party", rooms=tuple(self._rooms)):
-            target = self._groups[0]
+        with self._mutation("party"):
+            led = [g for g in self._groups if g.coordinator not in self.offline]
+            if not led:
+                raise SpeakerUnreachable(next(iter(self._rooms.values())).name)
+            target = next((g for g in led if g.transport == "PLAYING"), led[0])
             for uuid in self._rooms:
-                if uuid not in target.members:
+                if uuid not in self.offline and uuid not in target.members:
                     self._detach(uuid)
                     target.members.append(uuid)
 
