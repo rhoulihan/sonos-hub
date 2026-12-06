@@ -782,6 +782,45 @@ def test_failed_subscription_is_logged_and_retried_at_the_next_snapshot(network,
     assert _services(patio) == list(SERVICES)
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        KeyError("sid"),  # a SUBSCRIBE reply without the headers SoCo expects
+        RuntimeError("can't start new thread"),  # SoCo's auto-renew thread
+        UnboundLocalError("server"),  # SoCo's listener found every port in use
+    ],
+    ids=["missing-header", "no-thread", "no-port"],
+)
+def test_any_subscription_error_is_logged_and_retried_without_failing_the_snapshot(
+    network, caplog, error
+):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.refuse["subscribe"] = error
+    gateway.subscribe(lambda: None)
+    state = gateway.snapshot()
+    assert len(state.rooms) == 4 and state.rooms[PATIO].online
+    [warning] = _warnings(caplog)
+    assert warning.startswith("no events from Patio yet")
+    assert all(_services(network[IP[uuid]]) == list(SERVICES) for uuid in (LIVING, DEN, KITCHEN))
+    del patio.refuse["subscribe"]
+    gateway.snapshot()
+    assert _services(patio) == list(SERVICES)
+
+
+def test_subscription_trouble_never_fails_a_snapshot(network, caplog, monkeypatch):
+    def broken_sync(self, state):
+        raise RuntimeError("subscriptions in a bad state")
+
+    monkeypatch.setattr(soco_events.EventSubscriptions, "sync", broken_sync)
+    gateway = _gateway(network)
+    gateway.subscribe(lambda: None)
+    assert len(gateway.snapshot().rooms) == 4
+    assert "subscriptions in a bad state" in caplog.text
+    gateway.set_volume(PATIO, 30)  # and commands still go where the snapshot says
+    assert network[IP[PATIO]].sent == [("volume", 30)]
+
+
 def test_a_listener_that_cannot_start_is_logged_not_raised(network, caplog):
     gateway = _gateway(network)
     for uuid in ROOMS:

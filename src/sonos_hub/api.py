@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import logging
 import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -23,6 +24,8 @@ from sonos_hub.gateway import (
 )
 from sonos_hub.state_hub import StateHub
 from sonos_hub.store import Store
+
+_LOG = logging.getLogger(__name__)
 
 
 class _Body(BaseModel):
@@ -83,7 +86,11 @@ def create_app(gateway: SonosGateway, store: Store, settings: Settings) -> FastA
         try:
             await run_in_threadpool(action, *args)
         except SpeakerUnreachable:
-            hub().notify()  # the room is likely offline now: show it, without holding up the 503
+            # The gateway now holds the speaker down, so this reading skips it and is quick.
+            try:
+                await hub().refresh()
+            except Exception:  # noqa: BLE001 -- the 503 matters more than a fresh state
+                _LOG.exception("state refresh after an unreachable room failed")
             raise
         await hub().refresh()
 

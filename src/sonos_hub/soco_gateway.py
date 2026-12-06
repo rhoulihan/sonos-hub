@@ -217,7 +217,10 @@ class SocoGateway:
             if current:
                 self._latest = state
         if current:
-            self._events.sync(state)
+            try:
+                self._events.sync(state)
+            except Exception:  # noqa: BLE001 -- subscription trouble must never fail a snapshot
+                _LOG.exception("event subscriptions not updated; retrying at the next snapshot")
         return state
 
     def subscribe(self, on_change: Callable[[], None]) -> None:

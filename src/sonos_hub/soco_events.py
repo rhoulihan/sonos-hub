@@ -9,7 +9,6 @@ from functools import partial
 
 import soco.events
 from soco import SoCo, config
-from soco.exceptions import SoCoException
 
 from sonos_hub.model import SystemState
 
@@ -17,9 +16,6 @@ _LOG = logging.getLogger(__name__)
 
 # The services whose events change a room: playback, volume and mute, grouping.
 SERVICES = ("avTransport", "renderingControl", "zoneGroupTopology")
-# A failed subscription: the speaker's failures (requests' errors are OSErrors), or ValueError
-# when SoCo's listener could not start (it found no local address to listen on).
-_SUBSCRIBE_ERRORS = (OSError, SoCoException, ValueError)
 
 
 @dataclass
@@ -91,13 +87,20 @@ class EventSubscriptions:
 
     def _subscribe(self, name: str, ip: str, on_change: Callable[[], None]) -> _Speaker:
         speaker = _Speaker(ip)
-        zone = SoCo(ip)
         sink = _ChangeSink(on_change)
         for service in SERVICES:
             try:
-                subscription = getattr(zone, service).subscribe(auto_renew=True, event_queue=sink)
-            except _SUBSCRIBE_ERRORS as e:
-                _LOG.warning("no events from %s yet, retrying at the next refresh: %s", name, e)
+                service_proxy = getattr(SoCo(ip), service)
+                subscription = service_proxy.subscribe(auto_renew=True, event_queue=sink)
+            # Broad: SoCo's listener, renewal thread and header parsing fail in many ways, and
+            # a room without events must not stop the others or the snapshot.
+            except Exception as e:  # noqa: BLE001
+                _LOG.warning(
+                    "no events from %s yet, retrying at the next refresh: %r",
+                    name,
+                    e,
+                    exc_info=True,
+                )
                 break  # its other services would fail the same way
             subscription.auto_renew_fail = partial(self._renewal_failed, name)
             speaker.subscriptions.append(subscription)

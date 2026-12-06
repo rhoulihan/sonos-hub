@@ -86,11 +86,22 @@ def test_command_refreshes_the_state_even_if_the_event_is_lost(deaf_client, ids)
     assert deaf_client.get("/api/state").json()["rooms"][ids["Patio"]]["muted"] is True
 
 
-def test_unreachable_room_is_shown_offline_soon_after_the_503(deaf_client, ids, fake):
+def test_unreachable_room_is_shown_offline_by_the_time_of_the_503(deaf_client, ids, fake):
     patio = ids["Patio"]
     fake.offline.add(patio)
     assert deaf_client.post(f"/api/groups/{patio}/play").status_code == 503
-    assert eventually(lambda: not deaf_client.get("/api/state").json()["rooms"][patio]["online"])
+    assert deaf_client.get("/api/state").json()["rooms"][patio]["online"] is False
+
+
+def test_failed_refresh_does_not_mask_the_503(client, ids, fake, monkeypatch, caplog):
+    async def broken_refresh():
+        raise RuntimeError("snapshot failed")
+
+    monkeypatch.setattr(client.app.state.hub, "refresh", broken_refresh)
+    fake.offline.add(ids["Patio"])
+    r = client.post(f"/api/groups/{ids['Patio']}/play")
+    assert (r.status_code, r.json()) == (503, {"error": "unreachable", "room": "Patio"})
+    assert "snapshot failed" in caplog.text
 
 
 # -- lifespan ----------------------------------------------------------------------------------
