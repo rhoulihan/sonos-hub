@@ -1,6 +1,7 @@
 """The app's StateHub wiring: /ws pushes, commands refresh, GET /api/state, startup and shutdown."""
 
 import sqlite3
+import threading
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -8,7 +9,9 @@ from collections.abc import Callable
 import pytest
 from fastapi.testclient import TestClient
 
+from sonos_hub import api
 from sonos_hub.api import create_app
+from sonos_hub.model import SystemState
 from sonos_hub.state_hub import StateHub
 
 
@@ -55,6 +58,23 @@ def test_every_client_gets_the_change(client, ids):
             groups = ws.receive_json()["state"]["groups"]
             patio = next(g for g in groups if g["coordinator_uuid"] == ids["Patio"])
             assert patio["transport"] == "PLAYING"
+
+
+def test_an_idle_socket_is_pinged(client, monkeypatch):
+    """So the client can tell a quiet house from a dead connection."""
+    monkeypatch.setattr(api, "WS_PING_S", 0.05)
+    with client.websocket_connect("/ws") as ws:
+        assert ws.receive_json()["type"] == "state"
+        assert ws.receive_json() == {"type": "ping"}
+        assert ws.receive_json() == {"type": "ping"}
+
+
+def test_a_change_still_comes_between_pings(client, ids, monkeypatch):
+    monkeypatch.setattr(api, "WS_PING_S", 0.2)
+    with client.websocket_connect("/ws") as ws:
+        ws.receive_json()
+        client.post(f"/api/rooms/{ids['Patio']}/mute", json={"muted": True})
+        assert ws.receive_json()["state"]["rooms"][ids["Patio"]]["muted"] is True
 
 
 def test_client_that_disconnects_is_unsubscribed(client, monkeypatch):
@@ -126,6 +146,55 @@ def test_a_refresh_that_fails_after_a_command_does_not_fail_the_command(
 def test_hub_is_started_with_the_app(client, fake):
     hub = client.app.state.hub
     assert isinstance(hub, StateHub) and hub.state == fake.snapshot()
+
+
+@pytest.fixture
+def slow_first_reading(fake, monkeypatch):
+    """The fake's snapshots wait until the test sets the event: every speaker unplugged."""
+    release = threading.Event()
+    snapshot = fake.snapshot
+
+    def slow(probe_down=False):
+        release.wait(5)
+        return snapshot()
+
+    monkeypatch.setattr(fake, "snapshot", slow)
+    yield release
+    release.set()
+
+
+def test_the_app_serves_at_once_while_the_first_reading_is_slow(
+    settings, fake, store, slow_first_reading
+):
+    started = time.monotonic()
+    with TestClient(create_app(gateway=fake, store=store, settings=settings)) as c:
+        try:
+            assert c.get("/api/health").status_code == 200
+            assert time.monotonic() - started < 1
+            assert c.get("/api/state").json() == {"rooms": {}, "groups": []}
+        finally:
+            slow_first_reading.set()
+
+
+def test_a_socket_opened_before_the_first_reading_gets_it_when_it_comes(
+    settings, fake, store, slow_first_reading
+):
+    """Not an empty house first: the SPA would offer Discover for a house it hasn't read yet."""
+    with (
+        TestClient(create_app(gateway=fake, store=store, settings=settings)) as c,
+        c.websocket_connect("/ws") as ws,
+    ):
+        slow_first_reading.set()
+        assert ws.receive_json() == {"type": "state", "state": fake.snapshot().to_dict()}
+
+
+def test_a_house_with_no_speakers_is_still_sent(settings, fake, store, monkeypatch):
+    monkeypatch.setattr(fake, "snapshot", lambda probe_down=False: SystemState({}, ()))
+    with (
+        TestClient(create_app(gateway=fake, store=store, settings=settings)) as c,
+        c.websocket_connect("/ws") as ws,
+    ):
+        assert ws.receive_json() == {"type": "state", "state": {"rooms": {}, "groups": []}}
 
 
 def test_shutdown_closes_the_gateway_and_the_store(settings, fake, store, monkeypatch):

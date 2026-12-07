@@ -34,3 +34,12 @@ def test_allowed_hosts_are_a_comma_separated_list(monkeypatch):
     assert Settings(_env_file=None).allowed_hosts == ()
     monkeypatch.setenv("SONOS_HUB_ALLOWED_HOSTS", " hub.local, Sonos.LAN ,")
     assert Settings(_env_file=None).allowed_hosts == ("hub.local", "sonos.lan")
+
+
+def test_log_level_defaults_to_info_and_is_checked(monkeypatch):
+    assert Settings(_env_file=None).log_level == "INFO"
+    monkeypatch.setenv("SONOS_HUB_LOG_LEVEL", "debug")
+    assert Settings(_env_file=None).log_level == "DEBUG"
+    monkeypatch.setenv("SONOS_HUB_LOG_LEVEL", "loud")
+    with pytest.raises(ValidationError, match="log level"):
+        Settings(_env_file=None)

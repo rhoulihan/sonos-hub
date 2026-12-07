@@ -2,6 +2,7 @@
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -10,12 +11,16 @@ from functools import partial
 import soco.events
 from soco import SoCo, config
 
+from sonos_hub.log_limit import LimitedWarnings
 from sonos_hub.model import SystemState
 
 _LOG = logging.getLogger(__name__)
 
 # The services whose events change a room: playback, volume and mute, grouping.
 SERVICES = ("avTransport", "renderingControl", "zoneGroupTopology")
+# Seconds each subscription asks for. SoCo renews it before then, so a speaker that rebooted (and
+# forgot it) fails that renewal within minutes, and the next refresh subscribes it again.
+SUBSCRIPTION_S = 600
 
 
 @dataclass
@@ -39,16 +44,19 @@ class EventSubscriptions:
     start() points SoCo's threaded listener at `port`; nothing is subscribed until sync() gets a
     snapshot. Each sync() subscribes the online rooms without live subscriptions: never
     subscribed, cancelled after a failed renewal, moved to a new address, or just back online (a
-    rebooted speaker has forgotten its subscriptions). A failure is logged and retried at the next
-    sync, so the hub's 60 s reconcile also heals subscriptions.
+    rebooted speaker has forgotten its subscriptions). A failure is logged (rarely, if it keeps
+    failing) and retried at the next sync, so the hub's 60 s reconcile also heals subscriptions.
+    The listener's address is logged once it listens.
     """
 
-    def __init__(self, port: int) -> None:
+    def __init__(self, port: int, clock: Callable[[], float] = time.monotonic) -> None:
         self._port = port
         self._lock = threading.Lock()  # held across network calls: subscriptions change in turn
         self._on_change: Callable[[], None] | None = None
         self._speakers: dict[str, _Speaker] = {}  # room uuid -> its subscriptions
         self._online: set[str] = set()  # the rooms online at the last sync
+        self._warnings = LimitedWarnings(_LOG, clock)
+        self._listener_logged = False
 
     def start(self, on_change: Callable[[], None]) -> None:
         config.EVENT_LISTENER_PORT = self._port
@@ -72,6 +80,7 @@ class EventSubscriptions:
                     _unsubscribe(speaker.subscriptions)
                 self._speakers[uuid] = self._subscribe(room.name, room.ip, on_change)
             self._online = set(online)
+            self._log_listener()
 
     def reset(self) -> None:
         """Drop every subscription; the next sync subscribes afresh (after a Discover)."""
@@ -91,15 +100,19 @@ class EventSubscriptions:
         for service in SERVICES:
             try:
                 service_proxy = getattr(SoCo(ip), service)
-                subscription = service_proxy.subscribe(auto_renew=True, event_queue=sink)
+                subscription = service_proxy.subscribe(
+                    requested_timeout=SUBSCRIPTION_S, auto_renew=True, event_queue=sink
+                )
             # Broad: SoCo's listener, renewal thread and header parsing fail in many ways, and
             # a room without events must not stop the others or the snapshot.
             except Exception as e:  # noqa: BLE001
-                _LOG.warning(
+                self._warnings.warning(
+                    name,
+                    "subscribe",
                     "no events from %s yet, retrying at the next refresh: %r",
                     name,
                     e,
-                    exc_info=True,
+                    error=e,
                 )
                 break  # its other services would fail the same way
             subscription.auto_renew_fail = partial(self._renewal_failed, name)
@@ -108,10 +121,32 @@ class EventSubscriptions:
 
     def _renewal_failed(self, name: str, error: Exception) -> None:
         """Called on SoCo's renewal thread; SoCo has cancelled the subscription."""
-        _LOG.warning("events from %s lapsed, renewal failed: %s", name, error)
+        self._warnings.warning(
+            name, "renewal", "events from %s lapsed, renewal failed: %s", name, error, error=error
+        )
         on_change = self._on_change
         if on_change is not None:
             on_change()  # the refresh that follows resubscribes it, if the speaker answers
+
+    def _log_listener(self) -> None:
+        """Log where SoCo's event listener listens, once it does (the first subscription starts
+        it): a warning if not on the configured port, which something else holds."""
+        listener = soco.events.event_listener
+        if self._listener_logged or not listener.is_running:
+            return
+        self._listener_logged = True
+        ip, port = listener.address
+        if port == self._port:
+            _LOG.info("UPnP event listener on %s:%d", ip, port)
+        else:
+            _LOG.warning(
+                "UPnP event listener on %s:%d, not the configured port %d, which is in use:"
+                " a firewall must let the speakers reach %d",
+                ip,
+                port,
+                self._port,
+                port,
+            )
 
     def _drop_all(self) -> None:
         speakers, self._speakers, self._online = self._speakers, {}, set()

@@ -15,7 +15,7 @@ from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPExcept
 from soco.groups import ZoneGroup
 
 from sonos_hub import soco_library
-from sonos_hub.gateway import NotSupported, SpeakerUnreachable, UnknownRoom
+from sonos_hub.gateway import NotSupported, SpeakerError, SpeakerUnreachable, UnknownRoom
 from sonos_hub.log_limit import LimitedWarnings
 from sonos_hub.model import Favorite, Group, QueueItem, Room, SystemState, Track, Transport
 from sonos_hub.soco_events import EventSubscriptions
@@ -27,10 +27,11 @@ REQUEST_TIMEOUT = 3  # seconds per speaker request, so an unplugged speaker fail
 # doesn't cost every refresh a REQUEST_TIMEOUT. Only probing snapshots (the hub's reconcile) ask
 # it again, once DOWN_S seconds have passed since it failed. Commands still try it.
 DOWN_S = 30
-# requests' RequestException (timeouts, refused connections, HTTP errors) is an OSError.
-_SPEAKER_ERRORS = (OSError, SoCoException)
-# A speaker that did not answer: only these make a snapshot leave it alone for a while.
+# A speaker that did not answer: requests' RequestException (timeouts, refused connections, HTTP
+# errors) is an OSError. Only these make a speaker down, or a command's SpeakerUnreachable.
 _NETWORK_ERRORS = (OSError,)
+# A reply a command got that can't be read (SoCo's parsers): SpeakerError.
+_UNREADABLE = (SoCoException, ET.ParseError)
 # A speaker that answers but refuses the action: a UPnP fault, or HTTP 405.
 _REFUSALS = (SoCoUPnPException, NotSupportedException)
 # The arguments SoCo's play(), pause(), next() and previous() send.
@@ -205,7 +206,7 @@ class SocoGateway:
         self._latest: SystemState | None = None
         self._down = _DownSpeakers(clock)
         self._warnings = LimitedWarnings(_LOG, clock)
-        self._events = EventSubscriptions(event_port)
+        self._events = EventSubscriptions(event_port, clock)
 
     def load(self, speakers: list[tuple[str, str]]) -> None:
         with self._lock:
@@ -300,7 +301,7 @@ class SocoGateway:
             if uuid in online and uuid not in master.room_uuids:
                 try:
                     self.join(uuid, master.coordinator_uuid)
-                except (SpeakerUnreachable, NotSupported) as e:  # skip it, as if offline
+                except (SpeakerUnreachable, SpeakerError, NotSupported) as e:  # as if offline
                     _LOG.warning("party: skipped %s", room.name, exc_info=e)
 
     # -- favorites, streams and the queue (soco_library does the SoCo side) -----------------
@@ -369,10 +370,13 @@ class SocoGateway:
         if not target.ip:
             raise SpeakerUnreachable(target.name)
         try:
-            with _speaker_errors(target.name):
+            with _speaker_errors(target.name, self._warnings):
                 result = command(SoCo(target.ip))
         except SpeakerUnreachable:
             self._down.failed(target.ip)
+            raise
+        except (SpeakerError, NotSupported):
+            self._down.answered(target.ip)  # it answered, if not as hoped
             raise
         self._down.answered(target.ip)
         return result
@@ -540,15 +544,26 @@ class _Reading:
 
 
 @contextmanager
-def _speaker_errors(room_name: str) -> Iterator[None]:
-    """A refused action raises NotSupported; any other speaker failure SpeakerUnreachable."""
+def _speaker_errors(room_name: str, warnings: LimitedWarnings) -> Iterator[None]:
+    """A refused action raises NotSupported, a network failure SpeakerUnreachable, and a reply
+    that can't be read SpeakerError (with a rate-limited warning)."""
     try:
         yield
     except _REFUSALS as e:
         raise NotSupported(str(e)) from e
-    except _SPEAKER_ERRORS as e:
+    except _NETWORK_ERRORS as e:
         _LOG.info("%s did not answer: %s", room_name, e)
         raise SpeakerUnreachable(room_name) from e
+    except _UNREADABLE as e:
+        warnings.warning(
+            room_name,
+            "unreadable",
+            "%s sent a reply the hub couldn't read: %r",
+            room_name,
+            e,
+            error=e,
+        )
+        raise SpeakerError(room_name) from e
 
 
 def _offline(uuid: str, ip: str, name: str, model: str, is_visible: bool) -> RawSpeaker:

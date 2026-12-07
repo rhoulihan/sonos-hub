@@ -37,6 +37,7 @@ class StateHub:
         self._reconcile_s = reconcile_s
         self._state = SystemState(rooms={}, groups=())
         self._state_dict = self._state.to_dict()
+        self._ready = False  # whether a reading has been made
         self._queues: set[asyncio.Queue[Message]] = set()
         self._reading = asyncio.Lock()
         self._queued: asyncio.Task[None] | None = None  # the next reading, not yet started
@@ -47,17 +48,25 @@ class StateHub:
 
     @property
     def state(self) -> SystemState:
+        """The latest reading; an empty house until the first one."""
         return self._state
+
+    @property
+    def ready(self) -> bool:
+        """Whether the first reading has been made (it is always broadcast, even if empty)."""
+        return self._ready
 
     # -- lifetime ----------------------------------------------------------
 
     async def start(self) -> None:
-        """Subscribe to the gateway, read the state, and reconcile from then on.
+        """Subscribe to the gateway, then read the state and reconcile from then on.
 
-        A first reading that fails leaves the state empty; the reconcile keeps trying.
+        The first reading runs in the background, so the app serves at once even when every
+        speaker is unplugged and it is slow. One that fails leaves the state empty and the hub not
+        `ready`; the reconcile keeps trying.
         """
         await asyncio.to_thread(self._gateway.subscribe, self.notify)
-        await self._refresh_logged(probe_down=True)
+        self._spawn(self._refresh_logged(probe_down=True))
         self._spawn(self._reconcile())
 
     async def stop(self) -> None:
@@ -104,8 +113,9 @@ class StateHub:
 
     def _publish(self, state: SystemState) -> None:
         state_dict = state.to_dict()
-        if state_dict == self._state_dict:
+        if self._ready and state_dict == self._state_dict:
             return
+        self._ready = True
         self._state, self._state_dict = state, state_dict
         message: Message = {"type": "state", "state": state_dict}
         for queue in self._queues:

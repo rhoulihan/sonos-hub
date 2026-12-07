@@ -2,6 +2,7 @@
 the down-speaker back-off and event subscriptions."""
 
 import asyncio
+import logging
 import time
 import xml.etree.ElementTree as ET
 from functools import partial
@@ -18,6 +19,7 @@ from sonos_hub.config import Settings
 from sonos_hub.gateway import (
     NotSupported,
     SonosGateway,
+    SpeakerError,
     SpeakerUnreachable,
     UnknownItem,
     UnknownRoom,
@@ -75,8 +77,9 @@ NO_TRACK = dict.fromkeys(("title", "artist", "album", "album_art", "position", "
 class FakeSubscription:
     """Stands in for a soco.events.Subscription to one service of one speaker."""
 
-    def __init__(self, service: str, auto_renew: bool, event_queue) -> None:
+    def __init__(self, service: str, requested_timeout, auto_renew: bool, event_queue) -> None:
         self.service, self.auto_renew, self.events = service, auto_renew, event_queue
+        self.requested_timeout = requested_timeout
         self.auto_renew_fail = None  # SoCo calls it from its renewal thread when a renewal fails
         self.is_subscribed = True  # SoCo clears it when it cancels a subscription
         self.unsubscribed = False
@@ -90,14 +93,24 @@ class FakeSubscription:
 
 
 class FakeListener:
-    """Stands in for SoCo's process-wide event listener."""
+    """Stands in for SoCo's process-wide event listener, which the first subscription starts.
+
+    Like SoCo's, it listens on the first port from the requested one that is not `taken`.
+    """
 
     def __init__(self) -> None:
         self.requested_port_number = 1400  # what SoCo's listener reads at import
-        self.stopped = False
+        self.taken: set[int] = set()  # ports something else on the host listens on
+        self.is_running, self.address, self.stopped = False, (), False
+
+    def start(self) -> None:
+        port = self.requested_port_number
+        while port in self.taken:
+            port += 1
+        self.is_running, self.address = True, ("192.168.1.10", port)
 
     def stop(self) -> None:
-        self.stopped = True
+        self.is_running, self.stopped = False, True
 
 
 class FakeZone:
@@ -157,7 +170,9 @@ class FakeZone:
         self._call(f"subscribe {service}", None)
         if "subscribe" in self.refuse:
             raise self.refuse["subscribe"]
-        subscription = FakeSubscription(service, auto_renew, event_queue)
+        if not soco.events.event_listener.is_running:
+            soco.events.event_listener.start()
+        subscription = FakeSubscription(service, requested_timeout, auto_renew, event_queue)
         self.subscriptions.append(subscription)
         return subscription
 
@@ -592,12 +607,23 @@ def test_refused_action_is_not_supported(network, fault):
         gateway.next(PATIO)
 
 
-def test_other_soco_failure_is_unreachable(network):
-    gateway = _gateway(network)
-    network[IP[PATIO]].refuse["Pause"] = SoCoException("unparseable reply")
-    with pytest.raises(SpeakerUnreachable) as e:
+@pytest.mark.parametrize(
+    "error",
+    [SoCoException("unparseable reply"), ET.ParseError("no element found")],
+    ids=["soco", "xml"],
+)
+def test_a_reply_to_a_command_that_cannot_be_read_is_a_speaker_error(network, caplog, error):
+    """The speaker answered: it is not unreachable, and the next reading still asks it."""
+    gateway = _gateway(network, clock=Clock())
+    patio = network[IP[PATIO]]
+    patio.refuse["Pause"] = error
+    with pytest.raises(SpeakerError) as e:
         gateway.pause(PATIO)
     assert e.value.room_name == "Patio"
+    assert "Patio" in caplog.text
+    patio.calls.clear()
+    assert gateway.snapshot().rooms[PATIO].online
+    assert patio.calls != []
 
 
 def test_join_sends_the_member_to_the_coordinator(network):
@@ -654,8 +680,9 @@ def test_party_joins_every_reachable_room_to_the_playing_group(network):
     [
         ConnectTimeout("SetAVTransportURI: timed out"),  # unplugged since the snapshot
         SoCoUPnPException("UPnP Error 800 received", "800", "<x/>"),  # refused
+        SoCoException("unparseable reply"),  # answered with a reply SoCo can't read
     ],
-    ids=["unreachable", "refused"],
+    ids=["unreachable", "refused", "unreadable"],
 )
 def test_party_skips_a_room_that_fails_to_join_and_carries_on(network, caplog, failure):
     gateway = _gateway(network)
@@ -666,8 +693,8 @@ def test_party_skips_a_room_that_fails_to_join_and_carries_on(network, caplog, f
     assert network[IP[LIVING]].sent == []
     assert network[IP[DEN]].sent == [("join", patio)]
     assert network[IP[KITCHEN]].sent == [("join", patio)]
-    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.levelname == "WARNING"] == [
-        ("WARNING", "party: skipped Living Room")
+    assert ("WARNING", "party: skipped Living Room") in [
+        (r.levelname, r.getMessage()) for r in caplog.records
     ]
 
 
@@ -864,10 +891,11 @@ def test_group_music_with_the_coordinator_unplugged_names_it(network, monkeypatc
             SoCoUPnPException("UPnP Error 714 received: Illegal MIME-type", "714", "<x/>"),
             NotSupported,
         ),
-        (SoCoException("unparseable reply"), SpeakerUnreachable),
+        (SoCoException("unparseable reply"), SpeakerError),
+        (ConnectTimeout("RemoveTrackFromQueue: timed out"), SpeakerUnreachable),
         (UnknownItem(5), UnknownItem),
     ],
-    ids=["refused", "failed", "no-such-entry"],
+    ids=["refused", "unreadable", "unreachable", "no-such-entry"],
 )
 def test_group_music_failures_are_gateway_errors(network, monkeypatch, failure, raised):
     gateway = _gateway(network)
@@ -962,6 +990,42 @@ def test_each_online_room_is_subscribed_to_three_services(network):
         assert _services(network[IP[uuid]]) == list(SERVICES)
     assert all(s.auto_renew for s in _all_subscriptions(network))
     assert network[IP[KITCHEN_R]].calls == []  # a stereo partner: its room is subscribed
+
+
+def test_subscriptions_ask_for_ten_minutes_so_a_lost_one_heals_soon(network):
+    """A speaker that reboots forgets its subscriptions: renewing every few minutes finds out."""
+    _subscribed(network)
+    assert {s.requested_timeout for s in _all_subscriptions(network)} == {600}
+
+
+def test_the_event_listener_address_is_logged_once_it_listens(network, caplog):
+    caplog.set_level(logging.INFO, logger="sonos_hub.soco_events")
+    gateway = _subscribed(network)
+    gateway.snapshot()
+    logged = [r.getMessage() for r in caplog.records if "event listener" in r.getMessage()]
+    assert logged == ["UPnP event listener on 192.168.1.10:1401"]
+
+
+def test_an_event_listener_on_another_port_is_a_warning(network, caplog):
+    soco.events.event_listener.taken = {1401}  # something else on the host has it
+    _subscribed(network)
+    [warning] = _warnings(caplog)
+    assert "1402" in warning and "1401" in warning
+
+
+def test_a_subscription_that_keeps_failing_is_logged_rarely(network, caplog):
+    clock = Clock()
+    gateway = _gateway(network, clock=clock)
+    network[IP[PATIO]].refuse["subscribe"] = ConnectTimeout("SUBSCRIBE: timed out")
+    gateway.subscribe(lambda: None)
+    for _ in range(3):
+        gateway.snapshot()  # each one tries again
+    assert len(_warnings(caplog)) == 1
+    caplog.clear()
+    clock.now += 600
+    gateway.snapshot()
+    [again] = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert "Patio" in again.getMessage() and again.exc_info is None
 
 
 def test_every_event_reports_a_change(network):
@@ -1123,12 +1187,21 @@ def test_close_unsubscribes_everything_and_stops_the_listener(network):
     assert len(_all_subscriptions(network)) == 12  # closed: nothing is subscribed again
 
 
+async def _started(hub: StateHub) -> None:
+    """Start the hub and wait for its first reading, which it makes in the background."""
+    await hub.start()
+    deadline = time.monotonic() + 2
+    while not hub.ready:
+        assert time.monotonic() < deadline, "no first reading"
+        await asyncio.sleep(0.01)
+
+
 @pytest.mark.anyio
 async def test_only_the_hub_reconcile_probes_a_down_speaker(network):
     clock = Clock()
     gateway = _gateway(network, offline={DEN}, clock=clock)
     hub = StateHub(gateway, asyncio.get_running_loop(), reconcile_s=0.2)
-    await hub.start()
+    await _started(hub)
     try:
         den = network[IP[DEN]]
         den.online, den.calls = True, []  # plugged back in
@@ -1147,7 +1220,7 @@ async def test_only_the_hub_reconcile_probes_a_down_speaker(network):
 async def test_the_hub_reconcile_renews_a_lost_subscription(network):
     gateway = _gateway(network)
     hub = StateHub(gateway, asyncio.get_running_loop(), reconcile_s=0.05)
-    await hub.start()
+    await _started(hub)
     try:
         patio = network[IP[PATIO]]
         assert _services(patio) == list(SERVICES)  # made by the hub's first refresh

@@ -2,7 +2,7 @@
 
 import pytest
 
-from sonos_hub.gateway import NotSupported, UnknownItem
+from sonos_hub.gateway import NotSupported, SpeakerError, UnknownItem
 
 # -- the brief's tests -------------------------------------------------------------------------
 
@@ -146,6 +146,15 @@ def test_refused_action_409(client, ids, fake, monkeypatch):
     monkeypatch.setattr(fake, "next", next_on_radio)
     r = client.post(f"/api/groups/{ids['Patio']}/next")
     assert (r.status_code, r.json()) == (409, {"error": "not_supported"})
+
+
+def test_unreadable_reply_502_names_room(client, ids, fake, monkeypatch):
+    def unreadable(coord):
+        raise SpeakerError("Patio")
+
+    monkeypatch.setattr(fake, "play", unreadable)
+    r = client.post(f"/api/groups/{ids['Patio']}/play")
+    assert (r.status_code, r.json()) == (502, {"error": "speaker_error", "room": "Patio"})
 
 
 def test_unknown_item_404(client, ids, fake, monkeypatch):

@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from sonos_hub.gateway import UnknownItem
 from sonos_hub.model import Station
 
+SCHEMA_VERSION = 1  # PRAGMA user_version; a change to _SCHEMA bumps it, with a migration
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS speakers (
     uuid TEXT PRIMARY KEY, ip TEXT, name TEXT, model TEXT, last_seen TEXT
@@ -21,14 +23,24 @@ class Store:
     """One shared connection serialised by a lock; the API calls in from a threadpool.
 
     Speakers are keyed by Sonos UUID, so a speaker found at a new IP updates its row.
-    Updating or deleting a missing station raises UnknownItem.
+    Updating or deleting a missing station raises UnknownItem. A database made by a newer hub
+    (a higher schema version) is refused with a RuntimeError, before anything is written.
     """
 
     def __init__(self, path: str) -> None:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(path, check_same_thread=False)
+        version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            self._conn.close()
+            raise RuntimeError(
+                f"{path} has schema version {version}, and this hub only knows {SCHEMA_VERSION}:"
+                " it was written by a newer hub. Run that one, or move the file away."
+            )
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
+        # Version 0 is new, or from before versions: _SCHEMA is version 1's, so it is marked.
+        self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def close(self) -> None:
         with self._lock:

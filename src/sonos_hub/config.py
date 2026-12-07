@@ -19,6 +19,15 @@ class Settings(BaseSettings):
     # Host names the hub answers to besides IP addresses and localhost, e.g. hub.local; from a
     # comma-separated SONOS_HUB_ALLOWED_HOSTS.
     allowed_hosts: Annotated[tuple[str, ...], NoDecode] = ()
+    log_level: str = "INFO"
+
+    @field_validator("log_level")
+    @classmethod
+    def _known_level(cls, value: str) -> str:
+        level = value.strip().upper()
+        if level not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+            raise ValueError(f"must be a log level like INFO or DEBUG, got {value!r}")
+        return level
 
     @field_validator("allowed_hosts", mode="before")
     @classmethod

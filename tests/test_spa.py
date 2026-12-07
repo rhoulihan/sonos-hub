@@ -26,9 +26,9 @@ def spa_client(settings, fake, store, static_dir):
 
 
 @pytest.fixture
-def client(settings, fake, store, dist):
+def client(settings, fake, store, dist, read_once):
     with spa_client(settings, fake, store, dist) as c:
-        yield c
+        yield read_once(c)
 
 
 # -- the brief's tests -------------------------------------------------------------------------

@@ -7,7 +7,7 @@ import pytest
 
 from sonos_hub.gateway import UnknownItem
 from sonos_hub.model import Station
-from sonos_hub.store import Store
+from sonos_hub.store import SCHEMA_VERSION, Store
 
 
 def test_upsert_same_uuid_new_ip_updates_not_duplicates(store):
@@ -112,3 +112,40 @@ def test_uses_wal_journal_mode(store, settings):
 
 def test_store_fixture_is_wired_into_app(client, store):
     assert client.app.state.store is store
+
+
+# -- the schema version --------------------------------------------------------------------------
+
+
+def _user_version(path) -> int:
+    with closing(sqlite3.connect(path)) as conn:
+        return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+def test_a_new_database_has_the_schema_version(tmp_path):
+    path = tmp_path / "hub.db"
+    Store(str(path)).close()
+    assert SCHEMA_VERSION == 1 and _user_version(path) == 1
+
+
+def test_a_database_from_before_the_version_is_kept_and_marked(tmp_path):
+    path = tmp_path / "hub.db"
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            "CREATE TABLE stations (id INTEGER PRIMARY KEY, name TEXT NOT NULL,"
+            " url TEXT NOT NULL, logo_url TEXT)"
+        )
+        conn.execute("INSERT INTO stations (name, url) VALUES ('Example FM', 'http://x/s')")
+    store = Store(str(path))
+    assert [s.name for s in store.stations()] == ["Example FM"]
+    store.close()
+    assert _user_version(path) == 1
+
+
+def test_a_database_from_a_newer_hub_is_refused(tmp_path):
+    path = tmp_path / "hub.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA user_version = 2")
+    with pytest.raises(RuntimeError, match=r"schema version 2.*knows 1"):
+        Store(str(path))
+    assert _user_version(path) == 2  # left as it was

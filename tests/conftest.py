@@ -1,3 +1,4 @@
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -47,11 +48,26 @@ def store(settings):
     s.close()
 
 
+def _read_once(client: TestClient) -> TestClient:
+    """`client` once its hub has read the house: it starts serving before that."""
+    deadline = time.monotonic() + 2
+    while not client.app.state.hub.ready:
+        assert time.monotonic() < deadline, "the hub's first reading did not come"
+        time.sleep(0.005)
+    return client
+
+
+@pytest.fixture
+def read_once():
+    """Wait for a started TestClient's first reading: `with ... as c: read_once(c)`."""
+    return _read_once
+
+
 @pytest.fixture
 def client(settings, fake, store, discover):
     app = create_app(gateway=fake, store=store, settings=settings, discover_speakers=discover)
     with TestClient(app) as c:
-        yield c
+        yield _read_once(c)
 
 
 @pytest.fixture
@@ -60,4 +76,4 @@ def deaf_client(settings, fake, store, discover, monkeypatch):
     monkeypatch.setattr(fake, "subscribe", lambda on_change: None)
     app = create_app(gateway=fake, store=store, settings=settings, discover_speakers=discover)
     with TestClient(app) as c:
-        yield c
+        yield _read_once(c)

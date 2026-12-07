@@ -66,10 +66,15 @@ def _uuid(gateway: FakeGateway, name: str) -> str:
 
 
 @asynccontextmanager
-async def running(gateway: FakeGateway, **timing: float) -> AsyncIterator[StateHub]:
+async def running(
+    gateway: FakeGateway, read_once: bool = True, **timing: float
+) -> AsyncIterator[StateHub]:
+    """A started hub; with `read_once`, once its first reading (in the background) is done."""
     hub = StateHub(gateway, asyncio.get_running_loop(), **timing)
     await hub.start()
     try:
+        if read_once:
+            await until(lambda: hub.ready)
         yield hub
     finally:
         await hub.stop()
@@ -94,6 +99,7 @@ async def test_burst_of_notifies_coalesces_to_one_refresh():
     hub = StateHub(g, asyncio.get_running_loop(), debounce_s=0.05)
     await hub.start()
     try:
+        await until(lambda: hub.ready)
         g.snapshots = 0
         for _ in range(10):
             hub.notify()
@@ -114,10 +120,30 @@ async def test_unchanged_state_not_broadcast():
 # -- refresh and broadcast ---------------------------------------------------------------------
 
 
-async def test_start_reads_the_state():
-    g = FakeGateway()
-    async with running(g) as hub:
+async def test_start_reads_the_state_in_the_background():
+    g = GatedFake()
+    g.hold()  # every speaker unplugged: the first reading takes a while
+    async with running(g, read_once=False) as hub:
+        assert not hub.ready and hub.state == SystemState(rooms={}, groups=())
+        await until(g.held.is_set)
+        g.release.set()
+        await until(lambda: hub.ready)
         assert hub.state == g.snapshot()
+
+
+class EmptyHouse(CountingFake):
+    """No speaker known yet: before the first Discover."""
+
+    def snapshot(self, probe_down: bool = False) -> SystemState:
+        return SystemState(rooms={}, groups=())
+
+
+async def test_the_first_reading_is_broadcast_even_if_the_house_is_empty():
+    async with running(EmptyHouse(), read_once=False) as hub:
+        q = hub.subscribe()  # before the first reading, which is the same as the empty start
+        message = await asyncio.wait_for(q.get(), 1)
+        assert message == {"type": "state", "state": {"rooms": {}, "groups": []}}
+        assert hub.ready
 
 
 async def test_change_is_broadcast_to_every_subscriber():
@@ -251,9 +277,9 @@ async def test_a_shared_reading_probes_if_any_caller_asked_it_to():
 
 async def test_hub_starts_empty_when_the_first_refresh_fails_and_keeps_reconciling(caplog):
     g = BrokenFake()
-    async with running(g, reconcile_s=0.05) as hub:
-        assert hub.state == SystemState(rooms={}, groups=())
-        assert "refresh failed" in caplog.text
+    async with running(g, read_once=False, reconcile_s=0.05) as hub:
+        await until(lambda: "refresh failed" in caplog.text)
+        assert hub.state == SystemState(rooms={}, groups=()) and not hub.ready
         g.broken = False
         await until(lambda: len(hub.state.rooms) == 4)
 
@@ -262,6 +288,7 @@ async def test_stop_cancels_a_pending_refresh_and_ignores_later_notifies():
     g = CountingFake()
     hub = StateHub(g, asyncio.get_running_loop(), debounce_s=0.05)
     await hub.start()
+    await until(lambda: hub.ready)
     hub.notify()
     await asyncio.sleep(0)  # the notify is scheduled
     await hub.stop()

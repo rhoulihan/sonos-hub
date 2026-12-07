@@ -24,6 +24,7 @@ from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.gateway import (
     NotSupported,
     SonosGateway,
+    SpeakerError,
     SpeakerUnreachable,
     UnknownItem,
     UnknownRoom,
@@ -36,6 +37,8 @@ from sonos_hub.store import Store
 _LOG = logging.getLogger(__name__)
 
 DiscoverSpeakers = Callable[[str], list[SpeakerInfo]]  # subnet -> the speakers found on it
+
+WS_PING_S = 20  # /ws sends {"type": "ping"} after this many seconds without a message
 
 
 class _Body(BaseModel):
@@ -95,10 +98,13 @@ class QueueMoveBody(_Body):
 
 
 async def gateway_error(request: Request, exc: Exception) -> JSONResponse:
-    """The gateway's errors as JSON: 503 names the unreachable room, 404 the kind of unknown id."""
+    """The gateway's errors as JSON: 503 names the unreachable room, 502 the room whose reply
+    couldn't be read, 404 the kind of unknown id."""
     match exc:
         case SpeakerUnreachable(room_name=room):
             return JSONResponse({"error": "unreachable", "room": room}, status_code=503)
+        case SpeakerError(room_name=room):
+            return JSONResponse({"error": "speaker_error", "room": room}, status_code=502)
         case UnknownRoom():
             return JSONResponse({"error": "unknown_room"}, status_code=404)
         case UnknownItem():
@@ -134,7 +140,7 @@ def create_app(
     app.state.gateway = gateway
     app.state.store = store
     app.state.settings = settings
-    for error in (SpeakerUnreachable, UnknownRoom, UnknownItem, NotSupported):
+    for error in (SpeakerUnreachable, SpeakerError, UnknownRoom, UnknownItem, NotSupported):
         app.add_exception_handler(error, gateway_error)
 
     def hub() -> StateHub:
@@ -178,10 +184,12 @@ def create_app(
 
     @app.websocket("/ws")
     async def live(websocket: WebSocket) -> None:
-        """The full state on connect, then again on every change. The client sends nothing."""
+        """The full state on connect, then again on every change, and a ping after WS_PING_S
+        without a message. Before the hub's first reading, the state comes with that reading.
+        The client sends nothing."""
         await websocket.accept()
         queue = hub().subscribe()
-        first = {"type": "state", "state": hub().state.to_dict()}
+        first = {"type": "state", "state": hub().state.to_dict()} if hub().ready else None
         push = asyncio.create_task(_push(websocket, first, queue))
         try:
             # receive() returns the disconnect as soon as the client goes, even while idle.
@@ -352,11 +360,16 @@ class SpaFiles(StaticFiles):
 
 
 async def _push(
-    websocket: WebSocket, first: dict[str, Any], queue: asyncio.Queue[dict[str, Any]]
+    websocket: WebSocket, first: dict[str, Any] | None, queue: asyncio.Queue[dict[str, Any]]
 ) -> None:
-    """Send `first`, then every message from `queue`, until the client is gone."""
+    """Send `first` (if any), then every message from `queue`, until the client is gone; a ping
+    whenever nothing has been sent for WS_PING_S."""
     with contextlib.suppress(WebSocketDisconnect):
         message = first
         while True:
-            await websocket.send_json(message)
-            message = await queue.get()
+            if message is not None:
+                await websocket.send_json(message)
+            try:
+                message = await asyncio.wait_for(queue.get(), WS_PING_S)
+            except TimeoutError:
+                message = {"type": "ping"}

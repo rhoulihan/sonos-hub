@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import uvicorn
@@ -31,7 +32,15 @@ def build_app(settings: Settings) -> FastAPI:
 
 def main() -> None:
     settings = Settings()
-    uvicorn.run(build_app(settings), host="0.0.0.0", port=settings.port)
+    logging.basicConfig(
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=settings.log_level
+    )
+    uvicorn.run(
+        build_app(settings),
+        host="0.0.0.0",
+        port=settings.port,
+        log_level=settings.log_level.lower(),
+    )
 
 
 if __name__ == "__main__":

@@ -12,6 +12,14 @@ class SpeakerUnreachable(Exception):
         self.room_name = room_name
 
 
+class SpeakerError(Exception):
+    """The speaker answered, but with a reply the hub couldn't read."""
+
+    def __init__(self, room_name: str) -> None:
+        super().__init__(f"unreadable reply from: {room_name}")
+        self.room_name = room_name
+
+
 class UnknownRoom(Exception):
     """No room with this UUID is known to the gateway."""
 
@@ -39,9 +47,9 @@ class SonosGateway(Protocol):
     `coord` is a group coordinator's UUID, `uuid` any room's UUID. Volumes are clamped to 0-100.
     Favorites, play_uri and the queue calls also take any room of a group: they act on the group,
     through its coordinator, and a coordinator that can't be reached is the room a 503 names.
-    Network failures raise SpeakerUnreachable; an unknown room UUID raises UnknownRoom; an unknown
-    favorite id or out-of-range queue index raises UnknownItem; an action the speaker refuses in
-    its current state raises NotSupported.
+    Network failures raise SpeakerUnreachable; a reply that can't be read raises SpeakerError; an
+    unknown room UUID raises UnknownRoom; an unknown favorite id or out-of-range queue index raises
+    UnknownItem; an action the speaker refuses in its current state raises NotSupported.
     """
 
     def snapshot(self, probe_down: bool = False) -> SystemState:
