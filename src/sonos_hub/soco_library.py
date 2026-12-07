@@ -142,20 +142,29 @@ def play_uri(zone: SoCo, uri: str, title: str, radio: bool) -> None:
 
 
 def radio_source(uri: str, title: str) -> tuple[str, str]:
-    """A radio stream's URI and metadata, as play_uri sends them with `radio`: an http stream as
-    x-rincon-mp3radio:, as SoCo's force_radio does, so Sonos plays it as radio (an https one as it
-    is: that rewrite would drop its TLS), shown as a station named `title`."""
-    if not uri.startswith("https://") and (colon := uri.find(":")) > 0:
+    """A radio stream's URI and metadata, as play_uri sends them with `radio`, shown as a station
+    named `title`. An http stream goes as x-rincon-mp3radio://<host/path>, as SoCo's force_radio
+    sends it; an https one as x-rincon-mp3radio://https://<host/path>, its scheme kept. An S1
+    speaker refuses a bare https:// URI (UPnP 714) and plays that form, AAC or MP3 (checked
+    live on S1 57.23, 2026-12-07); force_radio's form would drop the https."""
+    if uri.startswith("https://"):
+        uri = f"{_MP3RADIO}{uri}"
+    elif (colon := uri.find(":")) > 0:
         uri = f"x-rincon-mp3radio{uri[colon:]}"
     return uri, _TITLED_DIDL.format(title=escape(title)) if title else ""
 
 
 def stream_url(uri: str) -> str | None:
     """The http:// or https:// URL of the radio stream a speaker plays as `uri`, as radio_source
-    sends one; None if `uri` is no such stream."""
-    if uri.startswith("x-rincon-mp3radio://"):
-        return "http" + uri.removeprefix("x-rincon-mp3radio")
+    sends one (or as earlier hubs did: an https URL bare); None if `uri` is no such stream."""
+    if uri.startswith(f"{_MP3RADIO}https://"):
+        return uri.removeprefix(_MP3RADIO)
+    if uri.startswith(_MP3RADIO):
+        return "http://" + uri.removeprefix(_MP3RADIO)
     return uri if uri.startswith(("http://", "https://")) else None
+
+
+_MP3RADIO = "x-rincon-mp3radio://"
 
 
 def _set_source(zone: SoCo, uri: str, meta: str = "") -> None:

@@ -436,7 +436,7 @@ def test_an_alarm_that_plays_until_stopped_is_sent_without_a_duration():
         ),
         (
             AlarmSource("stream", uri="https://example.com/live", title="Example FM"),
-            "https://example.com/live",
+            "x-rincon-mp3radio://https://example.com/live",
             TITLED.format("Example FM"),
             AlarmSource("stream", uri="https://example.com/live", title="Example FM"),
         ),

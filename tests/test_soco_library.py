@@ -311,7 +311,9 @@ def test_http_station_plays_as_with_socos_force_radio():
     assert expected[1] == ("CurrentURI", "x-rincon-mp3radio://example.com/stream")
 
 
-def test_https_station_keeps_its_url_and_shows_as_a_radio_station():
+def test_https_station_plays_as_mp3radio_with_its_https_url_and_shows_as_a_radio_station():
+    # An S1 speaker refuses a bare https:// URI (UPnP 714) but plays
+    # x-rincon-mp3radio://https://… (checked live on S1 57.23, AAC and MP3 streams, 2026-12-07).
     zone = Coordinator()
     soco_library.play_uri(zone, "https://example.com/stream?id=1", "Example FM & Co", radio=True)
     radio_meta = _soco_play_uri("http://example.com/stream", "x", force_radio=True)[2][1]
@@ -320,13 +322,33 @@ def test_https_station_keeps_its_url_and_shows_as_a_radio_station():
             "SetAVTransportURI",
             [
                 ("InstanceID", 0),
-                ("CurrentURI", "https://example.com/stream?id=1"),
+                ("CurrentURI", "x-rincon-mp3radio://https://example.com/stream?id=1"),
                 ("CurrentURIMetaData", radio_meta.replace(">x<", ">Example FM &amp; Co<")),
             ],
         ),
         PLAY,
     ]
     assert "<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>" in radio_meta
+
+
+@pytest.mark.parametrize(
+    ("uri", "url"),
+    [
+        ("x-rincon-mp3radio://example.com/stream", "http://example.com/stream"),
+        ("x-rincon-mp3radio://https://example.com/stream?id=1", "https://example.com/stream?id=1"),
+        ("https://example.com/live", "https://example.com/live"),  # as earlier hubs sent it
+        ("http://example.com/live", "http://example.com/live"),
+        ("x-rincon-queue:RINCON_000E58A1B2C301400#0", None),
+        ("x-sonosapi-stream:s1234?sid=254", None),
+    ],
+)
+def test_stream_url_reads_back_what_radio_source_sends(uri, url):
+    assert soco_library.stream_url(uri) == url
+
+
+@pytest.mark.parametrize("url", ["http://example.com/a", "https://example.com/b?x=1"])
+def test_radio_source_and_stream_url_round_trip(url):
+    assert soco_library.stream_url(soco_library.radio_source(url, "Example FM")[0]) == url
 
 
 @pytest.mark.parametrize("title", ["Song", ""])
