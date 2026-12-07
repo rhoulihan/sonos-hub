@@ -84,9 +84,10 @@ class SpotifyAuth:
     """The owner's Spotify sign-in, kept in the store.
 
     Without a Client ID, begin(), complete() and access_token() raise SpotifyNotConfigured;
-    status() says so instead, and logout() works regardless. begin() starts a sign-in and complete() finishes it, raising SpotifyLoginError with a reason for the user.
-    access_token() raises SpotifyNotConnected when no one is signed in or Spotify has ended the
-    sign-in, and SpotifyBusy when Spotify can't refresh it just now.
+    status() says so instead, and logout() works regardless. begin() starts a sign-in and
+    complete() finishes it, raising SpotifyLoginError with a reason for the user. access_token()
+    raises SpotifyNotConnected when no one is signed in or Spotify has ended the sign-in, and
+    SpotifyBusy when Spotify can't refresh it just now.
     """
 
     def __init__(

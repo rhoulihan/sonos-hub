@@ -1,0 +1,298 @@
+"""The owner's Spotify library and Spotify's catalogue, read through the Web API for the picker.
+
+Only what an app in Development Mode may read: recently played, the owner's playlists, saved
+albums and liked songs, a search of at most 10 of each kind, and a playlist's or album's name and
+art. Never a playlist's tracks: Development Mode refuses them for playlists the owner doesn't own,
+and the speakers don't need them, as they expand a playlist or album from its URI.
+
+Every call refreshes a refused (401) access token once, and waits out one rate limit (429) of up
+to 5 s. A token refused again raises SpotifyNotConnected; a longer or second rate limit, a failure
+(5xx), an unexpected reply or no connection raises SpotifyBusy.
+"""
+
+import logging
+import re
+import time
+from collections.abc import Callable
+from typing import Any, TypedDict
+
+import httpx
+
+from sonos_hub.model import SpotifyItem, SpotifyKind
+from sonos_hub.spotify_auth import SpotifyAuth
+from sonos_hub.spotify_errors import SpotifyBusy, SpotifyNotConnected
+
+_LOG = logging.getLogger(__name__)
+
+API_URL = "https://api.spotify.com/v1"
+PAGE = 50  # items per page of a library list: Spotify's most
+RECENT_MAX = 50  # plays Spotify lists at most
+SEARCH_LIMIT = 10  # results of each kind: Development Mode's most
+ART_MAX_PX = 640
+LOOKUP_TTL_S = 3600  # a playlist's or album's name and art are kept this long
+RETRY_AFTER_MAX_S = 5.0  # the longest rate limit waited out
+PLAYLIST_FIELDS = "name,images,owner(display_name)"  # all recent() needs: not the tracks
+LIKED_SONGS = SpotifyItem("liked", "liked", "Liked Songs", None, None)
+
+# A playlist or album context, by the URI recently played gives it (some playlists still have
+# the older spotify:user:<id>:playlist:<id> form).
+_CONTEXT = re.compile(r"spotify:(?:user:[^:]+:)?(playlist|album):([A-Za-z0-9]+)")
+
+
+class Page(TypedDict):
+    """A page of a library list, and the offset of the next page (None after the last)."""
+
+    items: list[SpotifyItem]
+    next_offset: int | None
+
+
+class SpotifyLibrary:
+    """Read-only calls to the Web API as the signed-in owner.
+
+    Calls block, for up to 10 s a request plus a rate limit's wait: run them off the event loop.
+    """
+
+    def __init__(
+        self,
+        auth: SpotifyAuth,
+        http: httpx.Client,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._auth = auth
+        self._http = http
+        self._clock = clock
+        self._sleep = sleep
+        # Context URI -> (when read, the item, or None if Spotify won't describe it).
+        self._contexts: dict[str, tuple[float, SpotifyItem | None]] = {}
+
+    def recent(self, limit: int = RECENT_MAX) -> list[SpotifyItem]:
+        """The playlists and albums (and Liked Songs) of the last `limit` plays, each once and
+        the latest played first, then the tracks played outside any of them.
+
+        An artist context is left out (the speakers can't play an artist by URI), and so is a
+        playlist Spotify won't describe (private, deleted, or not for Development Mode).
+        """
+        body = self._get("/me/player/recently-played", {"limit": min(limit, RECENT_MAX)})
+        self._forget_old_contexts()
+        contexts: dict[str, SpotifyItem | None] = {}
+        tracks: dict[str, SpotifyItem] = {}
+        for play in _items(body):
+            context = play.get("context")
+            uri = context.get("uri") if isinstance(context, dict) else None
+            if isinstance(uri, str):
+                if uri not in contexts:
+                    contexts[uri] = self._context(context.get("type"), uri)
+            elif (track := _track(play.get("track"))) is not None:
+                tracks.setdefault(track.uri, track)
+        lists = {item.uri: item for item in contexts.values() if item}  # one URI, two forms
+        return list(lists.values()) + list(tracks.values())
+
+    def playlists(self, offset: int = 0) -> Page:
+        """The owner's playlists, their own and those they follow, as Spotify orders them."""
+        return self._page("/me/playlists", offset, _playlist)
+
+    def albums(self, offset: int = 0) -> Page:
+        """The owner's saved albums, the latest saved first."""
+        return self._page("/me/albums", offset, lambda saved: _album(saved.get("album")))
+
+    def liked(self, offset: int = 0) -> Page:
+        """The owner's liked songs, the latest liked first, without local files."""
+        return self._page("/me/tracks", offset, lambda saved: _track(saved.get("track")))
+
+    def liked_uris(self, max: int = 100) -> list[str]:
+        """The URIs of the latest `max` liked songs, local files left out, for playing Liked
+        Songs, which has no URI of its own."""
+        uris: list[str] = []
+        for offset in range(0, max, PAGE):
+            body = self._get("/me/tracks", {"limit": min(PAGE, max - offset), "offset": offset})
+            uris += [t.uri for saved in _items(body) if (t := _track(saved.get("track")))]
+            if not body.get("next"):
+                break
+        return uris[:max]
+
+    def search(self, q: str) -> dict[str, list[SpotifyItem]]:
+        """Spotify's top 10 tracks, albums and playlists for `q`."""
+        body = self._get("/search", {"q": q, "type": "track,album,playlist", "limit": SEARCH_LIMIT})
+        return {
+            "tracks": [t for t in map(_track, _items(body.get("tracks"))) if t],
+            "albums": [a for a in map(_album, _items(body.get("albums"))) if a],
+            "playlists": [p for p in map(_playlist, _items(body.get("playlists"))) if p],
+        }
+
+    # -- internals ---------------------------------------------------------
+
+    def _page(self, path: str, offset: int, item: Callable[[dict], SpotifyItem | None]) -> Page:
+        body = self._get(path, {"limit": PAGE, "offset": offset})
+        return {
+            "items": [i for i in map(item, _items(body)) if i],
+            "next_offset": offset + PAGE if body.get("next") else None,
+        }
+
+    def _context(self, kind: Any, uri: str) -> SpotifyItem | None:
+        """The item for a recently played context: Liked Songs, or a playlist or album with its
+        name and art read from Spotify (and kept for an hour); None for anything else."""
+        if kind == "collection" and uri.endswith(":collection"):
+            return LIKED_SONGS
+        match = _CONTEXT.fullmatch(uri)
+        if match is None or match[1] != kind:
+            return None  # an artist, a podcast, …
+        kind, id_ = match[1], match[2]
+        key = f"spotify:{kind}:{id_}"
+        now = self._clock()
+        cached = self._contexts.get(key)
+        if cached is not None and now - cached[0] < LOOKUP_TTL_S:
+            return cached[1]
+        if kind == "playlist":
+            body = self._find(f"/playlists/{id_}", {"fields": PLAYLIST_FIELDS})
+            item = _playlist(body, uri=key)
+        else:
+            item = _album(self._find(f"/albums/{id_}"), uri=key)
+        self._contexts[key] = (now, item)
+        return item
+
+    def _forget_old_contexts(self) -> None:
+        now = self._clock()
+        self._contexts = {
+            uri: kept for uri, kept in self._contexts.items() if now - kept[0] < LOOKUP_TTL_S
+        }
+
+    def _get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Spotify's JSON object for GET `path`."""
+        return _body(self._call(path, params), path)
+
+    def _find(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """As _get, but None when Spotify won't show the thing (403) or has no such thing (404)."""
+        reply = self._call(path, params)
+        return None if reply.status_code in (403, 404) else _body(reply, path)
+
+    def _call(self, path: str, params: dict[str, Any] | None) -> httpx.Response:
+        """Spotify's reply to GET `path`, after one refresh for a 401 and one wait for a 429."""
+        token = self._auth.access_token()
+        refreshed = waited = False
+        while True:
+            reply = self._send(path, params, token)
+            status = reply.status_code
+            if status == 401 and not refreshed:
+                refreshed = True
+                token = self._auth.access_token(rejected=token)
+            elif status == 429 and not waited and (wait := _retry_after(reply)) is not None:
+                waited = True
+                _LOG.info("Spotify asked the hub to wait %g s", wait)
+                self._sleep(wait)
+            else:
+                break
+        if status == 401:
+            _LOG.warning("Spotify refused a refreshed access token")
+            raise SpotifyNotConnected
+        if status == 429 or status >= 500:
+            _LOG.warning("Spotify answered %d for %s", status, path)
+            raise SpotifyBusy(f"Spotify answered {status}")
+        return reply
+
+    def _send(self, path: str, params: dict[str, Any] | None, token: str) -> httpx.Response:
+        try:
+            return self._http.get(
+                API_URL + path, params=params, headers={"Authorization": f"Bearer {token}"}
+            )
+        except httpx.HTTPError as e:
+            _LOG.warning("Couldn't reach Spotify: %s", type(e).__name__)
+            raise SpotifyBusy("Couldn't reach Spotify") from e
+
+
+def _retry_after(reply: httpx.Response) -> float | None:
+    """The seconds a 429 says to wait, if it says and they are 5 or fewer."""
+    try:
+        wait = float(reply.headers["Retry-After"])
+    except (KeyError, ValueError):
+        return None
+    return max(wait, 0.0) if wait <= RETRY_AFTER_MAX_S else None
+
+
+def _body(reply: httpx.Response, path: str) -> dict[str, Any]:
+    """A 200 reply's JSON object; SpotifyBusy for any other reply."""
+    if reply.status_code != 200:
+        _LOG.warning("Spotify answered %d for %s", reply.status_code, path)
+        raise SpotifyBusy(f"Spotify answered {reply.status_code}")
+    try:
+        body = reply.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        _LOG.warning("Spotify's reply for %s couldn't be read", path)
+        raise SpotifyBusy("Spotify's reply couldn't be read")
+    return body
+
+
+def _items(paging: Any) -> list[dict[str, Any]]:
+    """A paging object's items, without the nulls Spotify sometimes lists."""
+    items = paging.get("items") if isinstance(paging, dict) else None
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+
+
+def _item(
+    obj: Any, kind: SpotifyKind, subtitle: str | None, uri: str | None = None
+) -> SpotifyItem | None:
+    """A SpotifyItem from a Spotify object of `kind`, or None if it has no name or no URI of
+    that kind (a local file, an episode)."""
+    uri = uri or obj.get("uri")
+    name = obj.get("name")
+    if not (isinstance(uri, str) and uri.startswith(f"spotify:{kind}:")):
+        return None
+    if not (isinstance(name, str) and name):
+        return None
+    pictured = obj.get("album") if kind == "track" else obj  # a track has its album's art
+    images = pictured.get("images") if isinstance(pictured, dict) else None
+    return SpotifyItem(uri, kind, name, subtitle, _art(images))
+
+
+def _playlist(obj: Any, uri: str | None = None) -> SpotifyItem | None:
+    if not isinstance(obj, dict):
+        return None
+    owner = obj.get("owner")
+    name = owner.get("display_name") if isinstance(owner, dict) else None
+    return _item(obj, "playlist", name if isinstance(name, str) and name else None, uri)
+
+
+def _album(obj: Any, uri: str | None = None) -> SpotifyItem | None:
+    if not isinstance(obj, dict):
+        return None
+    return _item(obj, "album", _artists(obj.get("artists")), uri)
+
+
+def _track(obj: Any) -> SpotifyItem | None:
+    if not isinstance(obj, dict) or obj.get("is_local"):
+        return None
+    return _item(obj, "track", _artists(obj.get("artists")))
+
+
+def _artists(artists: Any) -> str | None:
+    """The artists' names, joined."""
+    if not isinstance(artists, list):
+        return None
+    names = [a["name"] for a in artists if isinstance(a, dict) and isinstance(a.get("name"), str)]
+    return ", ".join(n for n in names if n) or None
+
+
+def _art(images: Any) -> str | None:
+    """The largest image at most 640 px across; failing that, the first of unknown size (a
+    playlist's uploaded cover has none), then the smallest."""
+    if not isinstance(images, list):
+        return None
+    sized: list[tuple[int, str]] = []
+    unsized: list[str] = []
+    for image in images:
+        url = image.get("url") if isinstance(image, dict) else None
+        if not (isinstance(url, str) and url):
+            continue
+        width, height = image.get("width"), image.get("height")
+        if isinstance(width, int) and isinstance(height, int):
+            sized.append((max(width, height), url))
+        else:
+            unsized.append(url)
+    fitting = [s for s in sized if s[0] <= ART_MAX_PX]
+    if fitting:
+        return max(fitting, key=lambda s: s[0])[1]
+    if unsized:
+        return unsized[0]
+    return min(sized, key=lambda s: s[0])[1] if sized else None

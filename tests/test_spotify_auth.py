@@ -70,6 +70,9 @@ class FakeSpotify:
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if request.method == "POST":
+            form = dict(parse_qsl(request.content.decode()))
+            self.verifiers += [form["code_verifier"]] if "code_verifier" in form else []
         time.sleep(self.delay)
         if self.fail is not None:
             return self.fail(request)
@@ -84,7 +87,6 @@ class FakeSpotify:
         return httpx.Response(404)
 
     def _token(self, form: dict[str, str]) -> httpx.Response:
-        self.verifiers += [form["code_verifier"]] if "code_verifier" in form else []
         if form.get("client_id") != CLIENT_ID:
             return _error(400, "invalid_client")
         if form.get("grant_type") == "authorization_code":
@@ -560,6 +562,13 @@ def test_no_code_verifier_or_token_is_ever_logged(auth, spotify, store, clock, c
     spotify.fail = lambda request: httpx.Response(503)
     clock.now += 3600
     failing(auth.access_token)  # busy
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Temporary failure in name resolution", request=request)
+
+    spotify.fail = unreachable
+    failing(auth.access_token)  # busy, caused by the network error
+    failing(lambda: auth.complete(_callback(_begin(auth, spotify))))  # unreachable, caused too
     spotify.fail = None
     spotify.refresh_token = "revoked"
     failing(auth.access_token)  # refused: signed out
@@ -570,11 +579,13 @@ def test_no_code_verifier_or_token_is_ever_logged(auth, spotify, store, clock, c
 
     assert "HTTP Request" in caplog.text  # httpx's own lines were captured too
     secrets = [CODE, "AQ-code-secret-2", *spotify.verifiers, "access-secret", "refresh-secret"]
-    assert len(spotify.verifiers) == 3
+    assert len(spotify.verifiers) == 4
     for secret in secrets:
         assert secret not in caplog.text
         for error in errors:
-            assert secret not in str(error) and secret not in repr(error)
+            for told in (error, error.__cause__):  # an error's cause is shown with it in a log
+                assert secret not in str(told) and secret not in repr(told)
+    assert sum(error.__cause__ is not None for error in errors) == 2
 
 
 def test_http_client_has_a_ten_second_timeout():

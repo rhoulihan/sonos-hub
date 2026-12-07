@@ -1,0 +1,107 @@
+{
+  "href": "https://api.spotify.com/v1/me/playlists?offset=0&limit=50",
+  "items": [
+    {
+      "collaborative": false,
+      "description": "",
+      "external_urls": {
+        "spotify": "https://open.spotify.com/playlist/examplemix000000000001"
+      },
+      "href": "https://api.spotify.com/v1/playlists/examplemix000000000001",
+      "id": "examplemix000000000001",
+      "images": [
+        {
+          "height": 640,
+          "url": "https://mosaic.example.com/640/example-mix-mosaic.jpg",
+          "width": 640
+        },
+        {
+          "height": 300,
+          "url": "https://mosaic.example.com/300/example-mix-mosaic.jpg",
+          "width": 300
+        },
+        {
+          "height": 60,
+          "url": "https://mosaic.example.com/60/example-mix-mosaic.jpg",
+          "width": 60
+        }
+      ],
+      "name": "Example Mix",
+      "owner": {
+        "display_name": "Demo User",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/user/demo-user"
+        },
+        "href": "https://api.spotify.com/v1/users/demo-user",
+        "id": "demo-user",
+        "type": "user",
+        "uri": "spotify:user:demo-user"
+      },
+      "public": true,
+      "snapshot_id": "AAAAAExampleSnapshot0000000000000000000",
+      "type": "playlist",
+      "uri": "spotify:playlist:examplemix000000000001"
+    },
+    {
+      "collaborative": true,
+      "description": "",
+      "external_urls": {
+        "spotify": "https://open.spotify.com/playlist/roadtripmix00000000003"
+      },
+      "href": "https://api.spotify.com/v1/playlists/roadtripmix00000000003",
+      "id": "roadtripmix00000000003",
+      "images": [
+        {
+          "height": null,
+          "url": "https://images.example.com/road-trip-cover.jpg",
+          "width": null
+        }
+      ],
+      "name": "Road Trip Example",
+      "owner": {
+        "display_name": "Another Listener",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/user/another-listener"
+        },
+        "href": "https://api.spotify.com/v1/users/another-listener",
+        "id": "another-listener",
+        "type": "user",
+        "uri": "spotify:user:another-listener"
+      },
+      "public": false,
+      "snapshot_id": "AAAAAExampleSnapshot0000000000000000000",
+      "type": "playlist",
+      "uri": "spotify:playlist:roadtripmix00000000003"
+    },
+    {
+      "collaborative": false,
+      "description": "",
+      "external_urls": {
+        "spotify": "https://open.spotify.com/playlist/emptymix00000000000004"
+      },
+      "href": "https://api.spotify.com/v1/playlists/emptymix00000000000004",
+      "id": "emptymix00000000000004",
+      "images": null,
+      "name": "Empty Example",
+      "owner": {
+        "display_name": "Demo User",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/user/demo-user"
+        },
+        "href": "https://api.spotify.com/v1/users/demo-user",
+        "id": "demo-user",
+        "type": "user",
+        "uri": "spotify:user:demo-user"
+      },
+      "public": true,
+      "snapshot_id": "AAAAAExampleSnapshot0000000000000000000",
+      "type": "playlist",
+      "uri": "spotify:playlist:emptymix00000000000004"
+    }
+  ],
+  "limit": 50,
+  "next": null,
+  "offset": 0,
+  "previous": null,
+  "total": 3
+}

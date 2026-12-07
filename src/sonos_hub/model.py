@@ -78,3 +78,18 @@ class Station(_ToDict):
     name: str
     url: str
     logo_url: str | None
+
+
+SpotifyKind = Literal["playlist", "album", "track", "liked"]
+
+
+@dataclass(frozen=True)
+class SpotifyItem(_ToDict):
+    """Something in Spotify to play: a playlist, album or track by its Spotify URI, or Liked
+    Songs, which has no URI of its own (uri "liked")."""
+
+    uri: str
+    kind: SpotifyKind
+    title: str
+    subtitle: str | None  # a playlist's owner; an album's or a track's artists
+    art_url: str | None
