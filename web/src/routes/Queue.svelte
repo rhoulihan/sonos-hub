@@ -12,7 +12,9 @@
   // playing of how many ('TRACK 03 OF 23'; how many alone, '23 TRACKS', while the queue isn't the
   // source), and the time to the end of the queue, the rest of the track playing and every track
   // after it ('LEFT 1:32:10'), counting down while it plays. That line is left out when a length
-  // or the position it needs is unknown. Cleared on leaving.
+  // or the position it needs is unknown, and while shuffle or repeat is on (what plays next is
+  // then not the rest of the list). The hub lists a queue's first 1000 entries only: a list that
+  // long may be cut short, so it counts as '1000+' and has no LEFT line. Cleared on leaving.
   import { onDestroy, onMount, tick } from 'svelte'
   import Key from '../kit/Key.svelte'
   import Panel from '../kit/Panel.svelte'
@@ -20,7 +22,7 @@
   import * as api from '../lib/api.js'
   import { display } from '../lib/display.svelte.js'
   import { trackPosition } from '../lib/dots/beat.js'
-  import { errorText, hmmss, mss, plural, tally } from '../lib/format.js'
+  import { errorText, hmmss, mss, pad2, plural, tally } from '../lib/format.js'
   import { groupCard, groupTitle } from '../lib/groups.js'
   import { trackMounted } from '../lib/mounted.js'
   import { toast } from '../lib/toast.svelte.js'
@@ -30,6 +32,9 @@
 
   let { live, coord } = $props()
 
+  /** The most entries the hub lists (soco_library.QUEUE_LIMIT): a list this long may go on. */
+  const QUEUE_LIMIT = 1000
+
   let items = $state(null) // null until read
   let failed = $state('') // why it could not be read
   let busy = $state(false) // a change under way
@@ -38,8 +43,6 @@
   let list = $state() // the <ol>
   const mounted = trackMounted()
   let reads = 0 // so only the latest read's answer is shown
-
-  const twoDigits = (n) => String(n).padStart(2, '0')
 
   async function load() {
     const read = ++reads
@@ -53,6 +56,8 @@
       items = null
       failed = errorText(error)
     }
+    // Nothing left to edit: EDIT goes off, rather than come back on by itself with new tracks.
+    if (!items?.length) editing = false
   }
 
   onMount(load)
@@ -74,12 +79,16 @@
 
   const card = $derived(groupCard(live.state, coord))
   const group = $derived(card?.group ?? null)
+  // The list read may be only the queue's start.
+  const capped = $derived(items?.length >= QUEUE_LIMIT)
   // The entry playing (from 1), while the queue is the source and the list read has it.
   const current = $derived(
     items && group?.queue_position > 0 && group.queue_position <= items.length
       ? group.queue_position
       : null,
   )
+  // How many entries: '23', or '1000+' for a list that may be cut short.
+  const count = $derived(capped ? `${items.length}+` : String(items?.length ?? 0))
 
   // The clock LEFT counts down by: it ticks only while the group plays.
   let nowMs = $state(Date.now())
@@ -97,11 +106,15 @@
   )
   const trackLine = $derived.by(() => {
     if (!items) return ''
-    if (current) return `TRACK ${twoDigits(current)} OF ${twoDigits(items.length)}`
-    return tally(items.length, 'track')
+    // Past the end of a cut-short list, the entry playing is still a place in the queue.
+    const at = current ?? (capped && group?.queue_position > 0 ? group.queue_position : null)
+    if (at) return `TRACK ${pad2(at)} OF ${capped ? count : pad2(items.length)}`
+    return tally(items.length, 'track', capped)
   })
   const leftLine = $derived.by(() => {
-    if (!current || !(group.duration_s > 0)) return ''
+    if (!current || capped || !(group.duration_s > 0)) return ''
+    // Shuffled or repeating, what plays next isn't the rest of the list.
+    if (group.shuffle === true || (group.repeat && group.repeat !== 'off')) return ''
     // Never earlier than the state's arrival: the clock may not have ticked since.
     const at = Math.max(nowMs, live.receivedAtMs ?? 0)
     const position = trackPosition(group, live.sentAt, live.receivedAtMs, at)
@@ -165,9 +178,11 @@
   const clear = () => change(() => api.clearQueue(coord), () => heading.focus())
 
   const editable = $derived(!!items?.length)
-  const question = $derived(
-    `Clear ${items?.length === 1 ? '' : 'all '}${plural(items?.length, 'track')} from the queue?`,
-  )
+  const question = $derived.by(() => {
+    if (capped) return `Clear all ${count} tracks from the queue?`
+    const n = items?.length
+    return `Clear ${n === 1 ? '' : 'all '}${plural(n, 'track')} from the queue?`
+  })
 </script>
 
 <Rack label="Track index">
@@ -232,7 +247,9 @@
                           </svg>
                         {/if}
                       </span>
-                      <span class="num" class:lit>{twoDigits(item.index + 1)}</span>
+                      <span class="num" class:lit class:wide={items.length >= 100}
+                        >{pad2(item.index + 1)}</span
+                      >
                       <span class="text">
                         <span class="title" class:lit>{item.title}</span>
                         {#if item.artist}<span class="artist">{item.artist}</span>{/if}
@@ -403,10 +420,16 @@
   .num {
     flex: none;
     width: 24px;
+    white-space: nowrap;
     color: var(--muted);
     font-size: 15px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
+  }
+
+  /* From 100 entries: room for numbers up to 1000, the most the hub lists. */
+  .num.wide {
+    width: 34px;
   }
 
   .text {

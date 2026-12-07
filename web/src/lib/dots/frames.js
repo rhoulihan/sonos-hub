@@ -4,6 +4,7 @@
  * reads a clock or the DOM. Layout follows buf.cols (128 on phones, up to 256); the display is 32
  * dots tall.
  */
+import { mss, pad2 } from '../format.js'
 import { beatPulse } from './beat.js'
 import {
   circle,
@@ -30,10 +31,6 @@ const MONTHS = Object.freeze(
 )
 
 const clamp01 = (x) => Math.min(Math.max(x, 0), 1)
-const pad2 = (n) => String(n).padStart(2, '0')
-
-/** Seconds as m:ss: 161 is '2:41'; an hour or more stays in minutes, 3725 is '62:05'. */
-const mmss = (s) => `${Math.floor(s / 60)}:${pad2(Math.floor(s % 60))}`
 
 /** Whether date is a Date that holds a time. */
 const isDate = (date) => typeof date?.getTime === 'function' && Number.isFinite(date.getTime())
@@ -161,8 +158,8 @@ export function nowPlayingFrame(buf, np, t) {
   drawFitted(buf, [title, artist, album].filter(Boolean).join(' · '), TEXT_X, cols, 11, t)
 
   const known = durationS > 0
-  if (positionS != null) drawText(buf, mmss(Math.max(0, positionS)), TEXT_X, 21, { v: 0.85 })
-  if (known) drawText(buf, mmss(durationS), cols - textWidth(mmss(durationS)), 21, { v: 0.85 })
+  if (positionS != null) drawText(buf, mss(Math.max(0, positionS)), TEXT_X, 21, { v: 0.85 })
+  if (known) drawText(buf, mss(durationS), cols - textWidth(mss(durationS)), 21, { v: 0.85 })
 
   const span = cols - TEXT_X
   const done = known && positionS != null ? Math.round(span * clamp01(positionS / durationS)) : 0

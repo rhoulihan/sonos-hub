@@ -55,7 +55,8 @@ export function errorText(error) {
 /** A sleep timer's time left, in whole minutes rounded up: sleepLeft(1741) is "30 min". */
 export const sleepLeft = (seconds) => `${Math.ceil(seconds / 60)} min`
 
-const pad2 = (n) => String(n).padStart(2, '0')
+/** A number in at least two digits: pad2(3) is "03", pad2(100) "100". */
+export const pad2 = (n) => String(n).padStart(2, '0')
 
 /** A track's length as m:ss, in whole seconds: mss(192) is "3:12"; an hour stays in minutes. */
 export function mss(seconds) {

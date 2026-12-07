@@ -33,8 +33,8 @@ let target
 let component
 let live
 
-async function render(coord = 'PAT', state = home()) {
-  live = fakeLive(state)
+async function render(coord = 'PAT', state = home(), { sentAt = null } = {}) {
+  live = fakeLive(state, { sentAt })
   component = mount(Queue, { target, props: { live, coord } })
   await settle()
 }
@@ -407,6 +407,37 @@ describe('EDIT', () => {
     expect(api.playFromQueue).toHaveBeenCalledWith('PAT', 2)
   })
 
+  test('a queue emptied in EDIT leaves EDIT: tracks that come back show no keys', async () => {
+    await render('PAT', home({ patio: { track: track({ title: 'Track A', uri: 'x-file:a' }) } }))
+    edit()
+    api.getQueue.mockResolvedValue([])
+    click(labelled('Remove Track A'))
+    await settle()
+    expect(editKey().disabled).toBe(true)
+    expect(editKey().getAttribute('aria-pressed')).toBe('false')
+
+    api.getQueue.mockResolvedValue(QUEUE) // the Sonos app queued more, and it played on
+    live.set(home({ patio: { track: track({ title: 'Track B', uri: 'x-file:b' }) } }))
+    await settle()
+    expect(rows().length).toBe(3)
+    expect(editKey().getAttribute('aria-pressed')).toBe('false')
+    expect(target.querySelectorAll('[data-action="remove"]').length).toBe(0)
+  })
+
+  test('a read that fails leaves EDIT too', async () => {
+    await render('PAT', home({ patio: { track: track({ title: 'Track A', uri: 'x-file:a' }) } }))
+    edit()
+    api.getQueue.mockRejectedValueOnce(new ApiError(503, 'unreachable', 'Patio'))
+    live.set(home({ patio: { track: track({ title: 'Track B', uri: 'x-file:b' }) } }))
+    await settle()
+    expect(target.textContent).toContain("Patio isn't responding")
+    click(button('Try again'))
+    await settle()
+    expect(rows().length).toBe(3)
+    expect(editKey().getAttribute('aria-pressed')).toBe('false')
+    expect(labelled('Remove Track A')).toBeNull()
+  })
+
   test('off while the queue is read', async () => {
     const read = deferred()
     api.getQueue.mockReturnValue(read.promise)
@@ -479,6 +510,90 @@ describe("the display's context", () => {
     vi.advanceTimersByTime(3000)
     flushSync()
     expect(display.context[2]).toBe('LEFT 0:08:41')
+  })
+
+  test.each([
+    ['shuffle on', { shuffle: true }],
+    ['repeat all', { repeat: 'all' }],
+    ['repeat one', { repeat: 'one' }],
+  ])('%s: what plays next is not the list, so no LEFT line', async (_, modes) => {
+    await render('LR', at(2, 6, modes))
+    expect(display.context).toEqual([LIVING, 'TRACK 02 OF 03'])
+  })
+
+  test('shuffle and repeat turned off: LEFT again', async () => {
+    await render('LR', at(2, 6, { shuffle: true, repeat: 'all' }))
+    expect(display.context).toEqual([LIVING, 'TRACK 02 OF 03'])
+    live.set(at(2, 6, { shuffle: false, repeat: 'off' }))
+    flushSync()
+    expect(display.context).toEqual([LIVING, 'TRACK 02 OF 03', 'LEFT 0:08:44'])
+  })
+
+  test('paused, LEFT stands still', async () => {
+    vi.useFakeTimers({ now: 5_000_000, toFake: ['Date', 'setInterval', 'clearInterval'] })
+    await render('LR', at(2, 6))
+    vi.advanceTimersByTime(5000)
+    flushSync()
+    expect(display.context[2]).toBe('LEFT 0:08:44')
+  })
+
+  test("a position past the track's length counts as its end", async () => {
+    await render('LR', at(2, 250)) // Track B is 206 s: nothing of it left, then Track C's 324
+    expect(display.context[2]).toBe('LEFT 0:05:24')
+  })
+
+  test("the hub's clock: a reading 10 s old when sent has run on 10 s", async () => {
+    vi.useFakeTimers({ now: 5_000_000, toFake: ['Date', 'setInterval', 'clearInterval'] })
+    // Read at 1000 (hub epoch s), sent at 1010: 16 s into Track B, 514 s left.
+    await render('LR', at(2, 6, { transport: 'PLAYING' }), { sentAt: 1010 })
+    expect(display.context[2]).toBe('LEFT 0:08:34')
+    live.set(at(2, 6, { transport: 'PLAYING' }), { sentAt: 1000 }) // a fresh reading
+    flushSync()
+    expect(display.context[2]).toBe('LEFT 0:08:44')
+  })
+
+  describe('a queue the hub lists only in part (its first 1000 entries)', () => {
+    const many = (n) => Array.from({ length: n }, (_, i) => item(i, `Track ${i + 1}`, null, 200))
+
+    test('"OF 1000+", and no LEFT line', async () => {
+      api.getQueue.mockResolvedValue(many(1000))
+      await render('LR', at(3, 6, { duration_s: 200 }))
+      expect(display.context).toEqual([LIVING, 'TRACK 03 OF 1000+'])
+    })
+
+    test('an entry past the list still has its number', async () => {
+      api.getQueue.mockResolvedValue(many(1000))
+      await render('LR', at(1500, 6, { duration_s: 200 }))
+      expect(display.context).toEqual([LIVING, 'TRACK 1500 OF 1000+'])
+    })
+
+    test('the queue not the source: "1000+ TRACKS"; CLEAR asks about 1000+', async () => {
+      api.getQueue.mockResolvedValue(many(1000))
+      await render('PAT')
+      expect(display.context).toEqual(['PATIO', '1000+ TRACKS'])
+      click(labelled('Clear queue'))
+      expect(target.textContent).toContain('Clear all 1000+ tracks from the queue?')
+    })
+
+    test('999 entries are the whole queue: LEFT as usual', async () => {
+      api.getQueue.mockResolvedValue(many(999))
+      await render('LR', at(999, 50, { duration_s: 200 }))
+      expect(display.context).toEqual([LIVING, 'TRACK 999 OF 999', 'LEFT 0:02:30'])
+    })
+
+    test('from 100 entries the number column is wide enough for four digits', async () => {
+      api.getQueue.mockResolvedValue(many(100))
+      await render()
+      expect(rows()[99].querySelector('.num').textContent).toBe('100')
+      expect(rows().every((row) => row.querySelector('.num').classList.contains('wide'))).toBe(
+        true,
+      )
+    })
+
+    test('under 100, the narrow column', async () => {
+      await render()
+      expect(target.querySelector('.num.wide')).toBeNull()
+    })
   })
 
   test('the queue not the source: how many tracks it holds', async () => {

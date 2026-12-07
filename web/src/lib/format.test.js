@@ -7,6 +7,7 @@ import {
   invalidFields,
   mss,
   nowPlaying,
+  pad2,
   plural,
   sleepLeft,
   spotifyStatus,
@@ -264,4 +265,13 @@ describe('hmmss', () => {
     [59.9, '0:00:59'],
   ])('%s s is "%s": hours, minutes, then whole seconds', (seconds, text) =>
     expect(hmmss(seconds)).toBe(text))
+})
+
+describe('pad2', () => {
+  test.each([
+    [3, '03'],
+    [0, '00'],
+    [23, '23'],
+    [100, '100'],
+  ])('%i is "%s": at least two digits', (n, text) => expect(pad2(n)).toBe(text))
 })
