@@ -1,54 +1,154 @@
-import { flushSync, mount, unmount } from 'svelte'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import Toast from '../routes/Toast.svelte'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiError } from './api.js'
-import { toast } from './toast.svelte.js'
-
-let target
-let component
+import { holdMs, toast } from './toast.svelte.js'
 
 beforeEach(() => {
   vi.useFakeTimers()
   toast.clear()
-  target = document.createElement('div')
-  document.body.append(target)
-  component = mount(Toast, { target })
 })
 
 afterEach(() => {
-  unmount(component)
-  target.remove()
+  toast.clear()
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
-const region = () => target.querySelector('[role=status][aria-live=polite]')
+const ERROR = new ApiError(503, 'unreachable', 'Patio')
 
-test('shows a message in a live region for 4 s', () => {
-  toast.show('Added Test FM')
-  flushSync()
-  expect(region().textContent.trim()).toBe('Added Test FM')
-  vi.advanceTimersByTime(3999)
-  flushSync()
-  expect(toast.text).toBe('Added Test FM')
-  vi.advanceTimersByTime(1)
-  flushSync()
-  expect(region().textContent.trim()).toBe('')
+describe('holdMs', () => {
+  test('a notice holds at least 4 s', () => {
+    expect(holdMs('Added Test FM')).toBe(4000)
+    expect(holdMs('x'.repeat(60))).toBe(4000)
+  })
+
+  test('a longer one holds 3 s for each 60 characters', () => {
+    expect(holdMs('x'.repeat(61))).toBe(6000)
+    expect(holdMs('x'.repeat(121))).toBe(9000)
+    expect(holdMs('x'.repeat(240))).toBe(12000)
+  })
 })
 
-test('a newer message replaces the last, with its own 4 s', () => {
-  toast.show('one')
-  vi.advanceTimersByTime(3000)
-  toast.show('two')
-  vi.advanceTimersByTime(3000)
-  expect(toast.text).toBe('two')
-  vi.advanceTimersByTime(1000)
+describe('a notice', () => {
+  test('shows at once, as text and kind notice, for its hold time', () => {
+    toast.show('Added Test FM')
+    expect(toast.text).toBe('Added Test FM')
+    expect(toast.kind).toBe('notice')
+    vi.advanceTimersByTime(3999)
+    expect(toast.text).toBe('Added Test FM')
+    vi.advanceTimersByTime(1)
+    expect(toast.text).toBe('')
+    expect(toast.kind).toBe(null)
+  })
+
+  test('a long one holds longer', () => {
+    const long = 'x'.repeat(130)
+    toast.show(long)
+    vi.advanceTimersByTime(8999)
+    expect(toast.text).toBe(long)
+    vi.advanceTimersByTime(1)
+    expect(toast.text).toBe('')
+  })
+})
+
+describe('the queue', () => {
+  test('messages show in order, each for its own time', () => {
+    toast.show('one')
+    toast.show('two')
+    toast.show('three')
+    expect(toast.text).toBe('one')
+    vi.advanceTimersByTime(4000)
+    expect(toast.text).toBe('two')
+    vi.advanceTimersByTime(4000)
+    expect(toast.text).toBe('three')
+    vi.advanceTimersByTime(4000)
+    expect(toast.text).toBe('')
+  })
+
+  test('at most 5 wait: the oldest waiting is dropped', () => {
+    toast.show('shown')
+    for (const n of [1, 2, 3, 4, 5, 6, 7]) toast.show(`waiting ${n}`)
+    const seen = [toast.text]
+    for (let i = 0; i < 6; i++) {
+      vi.advanceTimersByTime(4000)
+      seen.push(toast.text)
+    }
+    expect(seen).toEqual([
+      'shown',
+      'waiting 3',
+      'waiting 4',
+      'waiting 5',
+      'waiting 6',
+      'waiting 7',
+      '',
+    ])
+  })
+
+  test('each message starts a new one: the same text twice shows twice', () => {
+    toast.show('again')
+    const first = toast.message
+    toast.show('again')
+    vi.advanceTimersByTime(4000)
+    expect(toast.text).toBe('again')
+    expect(toast.message).not.toBe(first)
+  })
+})
+
+describe('an error', () => {
+  test('report shows why a request failed, as kind error', () => {
+    toast.report(ERROR)
+    expect(toast.text).toBe("Patio isn't responding")
+    expect(toast.kind).toBe('error')
+  })
+
+  test('holds until dismissed when nothing waits', () => {
+    toast.report(ERROR)
+    vi.advanceTimersByTime(60 * 60 * 1000)
+    expect(toast.text).toBe("Patio isn't responding")
+    toast.dismiss()
+    expect(toast.text).toBe('')
+  })
+
+  test('holds its time, then gives way to one waiting', () => {
+    toast.report(ERROR)
+    toast.show('Added Test FM')
+    vi.advanceTimersByTime(3999)
+    expect(toast.kind).toBe('error')
+    vi.advanceTimersByTime(1)
+    expect(toast.text).toBe('Added Test FM')
+  })
+
+  test('once held its time, a newer message replaces it at once', () => {
+    toast.report(ERROR)
+    vi.advanceTimersByTime(10000)
+    toast.show('Added Test FM')
+    expect(toast.text).toBe('Added Test FM')
+  })
+
+  test('dismiss shows the next one waiting at once', () => {
+    toast.report(ERROR)
+    toast.show('next')
+    toast.dismiss()
+    expect(toast.text).toBe('next')
+  })
+
+  test('show can say a message is an error', () => {
+    toast.show("Patio didn't accept that name", 'error')
+    expect(toast.kind).toBe('error')
+  })
+})
+
+test('dismiss with nothing shown does nothing', () => {
+  toast.dismiss()
   expect(toast.text).toBe('')
 })
 
-test('report says why a request failed', () => {
-  toast.report(new ApiError(503, 'unreachable', 'Patio'))
-  expect(toast.text).toBe("Patio isn't responding")
+test('clear empties the queue, and nothing shows later', () => {
+  toast.show('one')
+  toast.show('two')
+  toast.clear()
+  expect(toast.text).toBe('')
+  vi.advanceTimersByTime(10000)
+  expect(toast.text).toBe('')
 })
 
 test('report logs what is not the hub saying no: a bug', () => {
@@ -59,8 +159,11 @@ test('report logs what is not the hub saying no: a bug', () => {
   expect(toast.text).toBe('Something went wrong')
 })
 
-test('report can be passed around as a callback', () => {
-  const { report } = toast
+test('report and show can be passed around as callbacks', () => {
+  const { report, show } = toast
   report(new ApiError(0, 'network'))
   expect(toast.text).toBe("Can't reach the hub")
+  toast.clear()
+  show('Saved')
+  expect(toast.text).toBe('Saved')
 })

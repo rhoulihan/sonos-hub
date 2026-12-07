@@ -68,7 +68,7 @@ async function scrollToTop(locator) {
 }
 
 async function openSettings(page) {
-  await page.getByRole('navigation').getByRole('link', { name: 'Settings' }).click()
+  await page.getByRole('navigation').getByRole('button', { name: 'Setup', exact: true }).click()
 }
 
 async function rooms(page) {

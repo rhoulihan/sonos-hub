@@ -1,20 +1,44 @@
 <script>
+  // The app shell, a console: the display pinned on top; the page under it; and the selector keys
+  // ROOMS / MUSIC / QUEUE / SETUP, in a bar along the bottom on phones and a column at the right
+  // from 900 px wide. MUSIC and QUEUE open the group the display shows.
   import { onDestroy, tick } from 'svelte'
+  import Key from './kit/Key.svelte'
+  import { shownGroup } from './lib/focus.js'
+  import { focus } from './lib/focus.svelte.js'
   import { createLive } from './lib/live.svelte.js'
   import { parseRoute } from './lib/route.js'
+  import Display from './routes/Display.svelte'
   import Picker from './routes/Picker.svelte'
   import Queue from './routes/Queue.svelte'
   import Rooms from './routes/Rooms.svelte'
   import Settings from './routes/Settings.svelte'
-  import Toast from './routes/Toast.svelte'
 
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
   const live = createLive({ url: `${scheme}://${location.host}/ws` })
-  onDestroy(() => live.close())
+
+  // The clock the display's choice of group runs by: the 20 s rotation and the 3 min hold.
+  let nowMs = $state(Date.now())
+  const ticking = setInterval(() => (nowMs = Date.now()), 1000)
+  onDestroy(() => {
+    clearInterval(ticking)
+    live.close()
+  })
 
   let route = $state(parseRoute(location.hash))
-  // The nav tab a route belongs to: Picker and Queue are reached from Rooms.
-  const tab = $derived(route.name === 'settings' ? 'settings' : 'rooms')
+  // The selector key a route belongs to.
+  const KEYS = { pick: 'music', queue: 'queue', settings: 'setup' }
+  const selected = $derived(KEYS[route.name] ?? 'rooms')
+
+  const shown = $derived(
+    shownGroup({
+      groups: live.state?.groups,
+      routeCoord: route.coord ?? null,
+      touched: focus.touched,
+      nowMs,
+      isTV: focus.isTV,
+    }),
+  )
 
   let main
 
@@ -25,77 +49,117 @@
     await tick()
     main.querySelector('h1')?.focus()
   }
+
+  const go = (hash) => (location.hash = hash)
+  const groupPage = (page) => go(`#/${page}/${encodeURIComponent(shown)}`)
+  const current = (key) => (selected === key ? 'page' : undefined)
 </script>
 
 <svelte:window onhashchange={navigate} />
 
-{#if live.reconnecting}
-  <div class="banner" role="status">Reconnecting…</div>
-{/if}
+<div class="shell">
+  <Display {live} {shown} />
 
-<main bind:this={main}>
-  <!-- Keyed: another group's page is a new page, read afresh (e.g. its queue). -->
-  {#if route.name === 'pick'}
-    {#key route.coord}<Picker {live} coord={route.coord} />{/key}
-  {:else if route.name === 'queue'}
-    {#key route.coord}<Queue {live} coord={route.coord} />{/key}
-  {:else if route.name === 'settings'}
-    <Settings {live} />
-  {:else}
-    <Rooms {live} />
-  {/if}
-</main>
+  <main bind:this={main}>
+    <!-- Keyed: another group's page is a new page, read afresh (e.g. its queue). -->
+    {#if route.name === 'pick'}
+      {#key route.coord}<Picker {live} coord={route.coord} />{/key}
+    {:else if route.name === 'queue'}
+      {#key route.coord}<Queue {live} coord={route.coord} />{/key}
+    {:else if route.name === 'settings'}
+      <Settings {live} />
+    {:else}
+      <Rooms {live} />
+    {/if}
+  </main>
 
-<nav>
-  <a class="tab" href="#/" aria-current={tab === 'rooms' ? 'page' : undefined}>Rooms</a>
-  <a class="tab" href="#/settings" aria-current={tab === 'settings' ? 'page' : undefined}>Settings</a>
-</nav>
-
-<!-- One for the app: a request may fail after its page has gone, and that is still news. -->
-<Toast />
+  <nav class="selector" aria-label="Pages">
+    <Key led="amber" lit={selected === 'rooms'} current={current('rooms')} onclick={() => go('#/')}>
+      Rooms
+    </Key>
+    <Key
+      led="amber"
+      lit={selected === 'music'}
+      current={current('music')}
+      disabled={!shown}
+      onclick={() => groupPage('pick')}
+    >
+      Music
+    </Key>
+    <Key
+      led="amber"
+      lit={selected === 'queue'}
+      current={current('queue')}
+      disabled={!shown}
+      onclick={() => groupPage('queue')}
+    >
+      Queue
+    </Key>
+    <Key
+      led="amber"
+      lit={selected === 'setup'}
+      current={current('setup')}
+      onclick={() => go('#/settings')}
+    >
+      Setup
+    </Key>
+  </nav>
+</div>
 
 <style>
-  .banner {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    padding: 8px 16px;
-    background: var(--warn-bg);
-    color: var(--warn-text);
-    text-align: center;
-    font-size: 0.9rem;
+  .shell {
+    max-width: 1280px;
+    margin: 0 auto;
   }
 
   main {
-    max-width: 1100px;
-    margin: 0 auto;
     padding: 16px 16px calc(var(--nav-height) + 16px + env(safe-area-inset-bottom));
   }
 
-  nav {
+  /* Phones: a bar of four keys fixed along the bottom. */
+  .selector {
     position: fixed;
     right: 0;
     bottom: 0;
     left: 0;
-    z-index: 1;
+    z-index: 3;
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    padding-bottom: env(safe-area-inset-bottom);
-    background: var(--surface);
-    border-top: 1px solid var(--border);
+    grid-template-columns: 1fr 1fr 1fr 1fr;
+    grid-gap: 6px;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    background-image: linear-gradient(180deg, var(--panel-1), var(--panel-0));
+    box-shadow:
+      0 -1px 0 #000,
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
   }
 
-  .tab {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: var(--nav-height);
-    color: var(--muted);
-    text-decoration: none;
-    font-weight: 500;
-  }
+  /* From 900 px: the console. The keys stack in a 140 px column at the right, beside the display
+     and the page, and stay in view as the page scrolls. */
+  @media (min-width: 900px) {
+    .shell {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 140px;
+      grid-template-rows: auto 1fr;
+      align-items: start;
+    }
 
-  .tab[aria-current='page'] {
-    color: var(--accent);
+    main {
+      padding-bottom: 24px;
+    }
+
+    .selector {
+      position: sticky;
+      top: 0;
+      grid-column: 2;
+      grid-row: 1 / span 2;
+      grid-template-columns: 1fr;
+      grid-gap: 8px;
+      margin: 8px 8px 0 0;
+      padding: 10px;
+      border-radius: 6px;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.12),
+        0 10px 24px rgba(0, 0, 0, 0.45);
+    }
   }
 </style>

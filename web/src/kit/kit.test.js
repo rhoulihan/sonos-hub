@@ -61,6 +61,14 @@ describe('Key', () => {
     expect(button().getAttribute('aria-pressed')).toBe('true')
   })
 
+  test("aria-current only when current is given: a selector key on its own page", () => {
+    render(Key, { children: snippet('<span>ROOMS</span>') })
+    expect(button().hasAttribute('aria-current')).toBe(false)
+    unmount(component)
+    render(Key, { current: 'page' })
+    expect(button().getAttribute('aria-current')).toBe('page')
+  })
+
   test('no LED unless led is given', () => {
     render(Key, { lit: true })
     expect(button().querySelector('.led')).toBeNull()

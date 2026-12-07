@@ -84,6 +84,9 @@ _ALARMS = [
 
 # The length of a track the fake plays that has none of its own: anything but a stream.
 PLACEHOLDER_LENGTH_S = 215
+# The artist of a favorite or Spotify item the fake plays, which carries none of its own: a song
+# with a title, an artist and a URI has a tempo to look up and a beat to tap.
+PLACEHOLDER_ARTIST = "Example Artist"
 
 
 def _clamp(volume: int) -> int:
@@ -125,7 +128,8 @@ class FakeGateway:
 
     play_spotify queues one entry per URI, titled from `spotify_titles` (filled by FAKE mode's
     Spotify library), else by the URI itself. URIs in `spotify_refused` are refused as a speaker
-    would: one alone is NotSupported, one of several is skipped.
+    would: one alone is NotSupported, one of several is skipped. A favorite or Spotify play has
+    PLACEHOLDER_ARTIST for its artist, and a URI, so it has a tempo and can be tapped.
 
     Each room's settings are kept in `settings`; Kitchen (a Play:5) and Patio (a Connect:Amp)
     have a line-in. Its autoplay is read and set only while the hub offers it, as the speakers'.
@@ -376,7 +380,13 @@ class FakeGateway:
             fav = next((f for f in self._favorites if f.id == favorite_id), None)
             if fav is None:
                 raise UnknownItem(favorite_id)
-            self._start(leader, Track(title=fav.title, art_url=fav.art_url))
+            track = Track(
+                title=fav.title,
+                artist=PLACEHOLDER_ARTIST,
+                art_url=fav.art_url,
+                uri=f"x-fake-favorite:{fav.id}",
+            )
+            self._start(leader, track)
 
     def play_uri(self, coord: str, uri: str, title: str, radio: bool) -> None:
         with self._mutation("play_uri", coord, uri, title, radio):
@@ -423,16 +433,22 @@ class FakeGateway:
         with self._mutation("play_spotify", coord, list(uris), mode):
             check_spotify(uris, mode)
             leader = self._leader(coord)
+            added = [uri for uri in uris if uri not in self.spotify_refused]
             items = [
-                QueueItem(0, self.spotify_titles.get(uri, uri), None, None, PLACEHOLDER_LENGTH_S)
-                for uri in uris
-                if uri not in self.spotify_refused
+                QueueItem(
+                    0,
+                    self.spotify_titles.get(uri, uri),
+                    PLACEHOLDER_ARTIST,
+                    None,
+                    PLACEHOLDER_LENGTH_S,
+                )
+                for uri in added
             ]
             if not items:
                 raise NotSupported("the fake speaker added none of the Spotify items")
             if mode == "replace":
                 self.queues[leader] = items
-                track = Track(title=items[0].title)
+                track = Track(title=items[0].title, artist=PLACEHOLDER_ARTIST, uri=added[0])
                 self._start(leader, track, queue_index=0, duration_s=items[0].duration_s)
             elif mode == "next":
                 playing = self._group_of(leader).queue_index

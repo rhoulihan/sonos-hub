@@ -1,0 +1,562 @@
+import { flushSync, mount, unmount } from 'svelte'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { fakeLive } from '../../test/fake-live.svelte.js'
+import { home, track } from '../../test/home.js'
+import { reactive } from '../../test/reactive.svelte.js'
+import * as api from '../lib/api.js'
+import { ApiError } from '../lib/api.js'
+import { MODE_KEY, display } from '../lib/display.svelte.js'
+import { loadArt } from '../lib/dots/art.js'
+import * as frames from '../lib/dots/frames.js'
+import { toast } from '../lib/toast.svelte.js'
+import Display from './Display.svelte'
+
+vi.mock('../lib/api.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  tapBeat: vi.fn(async () => null),
+}))
+vi.mock('../lib/dots/art.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  loadArt: vi.fn(),
+}))
+// The real frames, watched: what the display was asked to draw.
+vi.mock('../lib/dots/frames.js', async (importOriginal) => {
+  const real = await importOriginal()
+  const watched = {}
+  for (const [name, fn] of Object.entries(real)) {
+    watched[name] = typeof fn === 'function' && name.endsWith('Frame') ? vi.fn(fn) : fn
+  }
+  return watched
+})
+
+const T0 = new Date('2026-12-07T12:00:00').getTime()
+const SONG = track({
+  title: 'Example Song',
+  artist: 'Demo Artist',
+  album: 'Demo Album',
+  uri: 'x-sonos-spotify:spotify%3atrack%3aexample',
+  art_url: 'http://192.168.1.21:1400/getaa?s=1&u=example',
+})
+const playingHome = (living = {}) =>
+  home({
+    living: {
+      transport: 'PLAYING',
+      track: SONG,
+      position_s: 10,
+      position_at: 1000,
+      duration_s: 215,
+      bpm: 120,
+      beat_phase_s: 0.2,
+      group_volume: 30,
+      ...living,
+    },
+  })
+
+let target
+let component
+let props
+let live
+
+// requestAnimationFrame, run by hand: step() runs what is queued at the next frame's time.
+let queued
+let rafClock
+let nextId
+
+function step(ms = 50) {
+  rafClock += ms
+  const run = queued
+  queued = new Map()
+  for (const callback of run.values()) callback(rafClock)
+  flushSync()
+}
+
+const steps = (n, ms = 50) => {
+  for (let i = 0; i < n; i++) step(ms)
+}
+
+function render({ state = home(), shown = null } = {}) {
+  live = fakeLive(state)
+  props = reactive({ live, shown })
+  component = mount(Display, { target, props })
+  flushSync()
+}
+
+const keyNamed = (name) =>
+  [...target.querySelectorAll('button')].find((b) => b.textContent.trim() === name)
+const statusRegion = () => target.querySelector('[role=status][aria-live=polite]')
+const alertRegion = () => target.querySelector('[role=alert]')
+const root = () => target.querySelector('.display')
+const lastCall = (fn) => fn.mock.calls[fn.mock.calls.length - 1]
+
+/** Let promise callbacks run (a load settling), however deep their chain. */
+async function settle() {
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: T0, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  queued = new Map()
+  rafClock = 0
+  nextId = 0
+  vi.stubGlobal('requestAnimationFrame', (callback) => {
+    queued.set(++nextId, callback)
+    return nextId
+  })
+  vi.stubGlobal('cancelAnimationFrame', vi.fn((id) => queued.delete(id)))
+  // jsdom has no 2D canvas: getContext gives null, as here (without its "not implemented" log).
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  localStorage.clear()
+  display.reset()
+  toast.clear()
+  vi.mocked(loadArt).mockReset().mockReturnValue(new Promise(() => {}))
+  vi.mocked(api.tapBeat).mockClear()
+  for (const fn of Object.values(frames)) if (vi.isMockFunction(fn)) fn.mockClear()
+  target = document.createElement('div')
+  document.body.append(target)
+})
+
+afterEach(() => {
+  if (component) unmount(component)
+  component = null
+  target.remove()
+  toast.clear()
+  display.reset()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+  delete document.hidden
+})
+
+describe('in jsdom (no 2D context)', () => {
+  test('every layer draws, nothing is painted, and nothing throws', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    steps(3) // the group, now playing
+    for (const mode of ['spectrum', 'clock']) {
+      display.cycle()
+      steps(3)
+    }
+    display.setContext(['SOURCE: SPOTIFY', 'TO ▶ KITCHEN'])
+    steps(2)
+    display.showValue({ label: 'DEN · BASS', value: 2, min: -10, max: 10, text: '+2' })
+    steps(2)
+    toast.show('Added to Patio’s queue')
+    steps(2)
+    display.openForm({ title: 'RENAME PATIO', value: 'Patio' })
+    steps(2)
+    props.shown = null
+    display.reset()
+    toast.clear()
+    steps(2) // idle
+    expect(frames.nowPlayingFrame).toHaveBeenCalled()
+    expect(frames.spectrumFrame).toHaveBeenCalled()
+    expect(frames.clockFrame).toHaveBeenCalled()
+    expect(frames.contextFrame).toHaveBeenCalled()
+    expect(frames.valueFrame).toHaveBeenCalled()
+    expect(frames.messageFrame).toHaveBeenCalled()
+    expect(frames.reelsFrame).toHaveBeenCalled()
+  })
+
+  test('the canvas is decoration, hidden from screen readers', () => {
+    render()
+    expect(target.querySelector('canvas').getAttribute('aria-hidden')).toBe('true')
+  })
+})
+
+describe('layers', () => {
+  test('nothing shown: the idle screens take turns, 3 minutes each', () => {
+    render()
+    expect(root().dataset.layer).toBe('idle')
+    const turn = () => {
+      frames.reelsFrame.mockClear()
+      frames.clockFrame.mockClear()
+      frames.rollCallFrame.mockClear()
+      step()
+      if (frames.reelsFrame.mock.calls.length) return 'reels'
+      if (frames.clockFrame.mock.calls.length) return 'clock'
+      if (frames.rollCallFrame.mock.calls.length) return 'rollcall'
+    }
+    const at = Math.floor(T0 / 180000) % 3
+    const order = ['reels', 'clock', 'rollcall']
+    expect(turn()).toBe(order[at])
+    vi.setSystemTime(T0 + 180000)
+    expect(turn()).toBe(order[(at + 1) % 3])
+    vi.setSystemTime(T0 + 360000)
+    expect(turn()).toBe(order[(at + 2) % 3])
+  })
+
+  test('the roll call names each room and its state', () => {
+    const state = playingHome({ transport: 'PAUSED_PLAYBACK' })
+    state.rooms.PAT.online = false
+    render({ state })
+    // The roll call's turn.
+    const at = Math.floor(T0 / 180000) % 3
+    vi.setSystemTime(T0 + ((2 - at + 3) % 3) * 180000)
+    step()
+    const [, rooms] = lastCall(frames.rollCallFrame)
+    expect(rooms).toEqual([
+      { name: 'Den', status: '‖' },
+      { name: 'Kitchen', status: '‖' },
+      { name: 'Living Room', status: '‖' },
+      { name: 'Patio', status: 'OFFLINE' },
+    ])
+  })
+
+  test('a message covers the group, then the group comes back', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    expect(root().dataset.layer).toBe('group')
+    toast.show('Added to the queue')
+    flushSync()
+    expect(root().dataset.layer).toBe('message')
+    vi.advanceTimersByTime(4000)
+    flushSync()
+    expect(root().dataset.layer).toBe('group')
+  })
+})
+
+describe('now playing', () => {
+  test('the shown group: art, rooms, title, artist, album, position and transport', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    vi.setSystemTime(T0 + 2000) // 2 s after the state came
+    step()
+    const [, np] = lastCall(frames.nowPlayingFrame)
+    expect(np).toMatchObject({
+      art: null, // still loading: the glyph
+      glyph: 'note',
+      rooms: ['Living Room', 'Den', 'Kitchen'],
+      title: 'Example Song',
+      artist: 'Demo Artist',
+      album: 'Demo Album',
+      positionS: 12, // 10, 2 s on (the hub sent no now: age 0)
+      durationS: 215,
+      transport: 'PLAYING',
+    })
+  })
+
+  test('art that fails shows the glyph, and is not asked for again (Review Focus 3)', async () => {
+    vi.mocked(loadArt).mockRejectedValue(new Error('502'))
+    const radio = track({ station: 'Example FM', art_url: 'http://192.168.1.24:1400/getaa?s=1' })
+    render({ state: playingHome({ track: radio }), shown: 'LR' })
+    step()
+    await settle()
+    expect(loadArt).toHaveBeenCalledOnce()
+    for (let i = 0; i < 20; i++) {
+      step()
+      await settle()
+    }
+    expect(loadArt).toHaveBeenCalledOnce()
+    expect(loadArt).toHaveBeenCalledWith('http://192.168.1.24:1400/getaa?s=1')
+    const [, np] = lastCall(frames.nowPlayingFrame)
+    expect(np.art).toBe(null)
+    expect(np.glyph).toBe('radio')
+    expect(np.title).toBe('Example FM')
+  })
+
+  test('art that loads is drawn', async () => {
+    const dots = new Uint8Array(1024).fill(1)
+    vi.mocked(loadArt).mockResolvedValue(dots)
+    render({ state: playingHome(), shown: 'LR' })
+    step()
+    await settle()
+    step()
+    expect(lastCall(frames.nowPlayingFrame)[1].art).toBe(dots)
+  })
+})
+
+describe('spectrum', () => {
+  test("follows the group's tempo, phase, position, transport and volume", () => {
+    display.cycle()
+    render({ state: playingHome(), shown: 'LR' })
+    step()
+    const [, s] = lastCall(frames.spectrumFrame)
+    expect(s).toEqual({ bpm: 120, phaseS: 0.2, positionS: 10, playing: true, volume: 30 })
+  })
+
+  test('carries its state frame to frame, and a new track URI drops the bars', () => {
+    display.cycle()
+    render({ state: playingHome(), shown: 'LR' })
+    steps(3)
+    const prev = lastCall(frames.spectrumFrame)[3]
+    expect(prev).not.toBe(null)
+    live.set(playingHome({ track: { ...SONG, uri: 'x-sonos-spotify:other' } }))
+    step()
+    expect(lastCall(frames.spectrumFrame)[3]).toBe(null)
+    step()
+    expect(lastCall(frames.spectrumFrame)[3]).not.toBe(null)
+  })
+})
+
+describe('frame rate', () => {
+  test('at most 20 frames a second on a 60 Hz screen', () => {
+    render()
+    frames.reelsFrame.mockClear()
+    vi.setSystemTime(T0 - (T0 % 540000)) // the reels' turn
+    steps(60, 1000 / 60)
+    expect(frames.reelsFrame.mock.calls.length).toBeGreaterThanOrEqual(19)
+    expect(frames.reelsFrame.mock.calls.length).toBeLessThanOrEqual(20)
+  })
+
+  test('and on a 144 Hz one', () => {
+    render()
+    vi.setSystemTime(T0 - (T0 % 540000))
+    frames.reelsFrame.mockClear()
+    steps(144, 1000 / 144)
+    expect(frames.reelsFrame.mock.calls.length).toBeLessThanOrEqual(20)
+    expect(frames.reelsFrame.mock.calls.length).toBeGreaterThanOrEqual(19)
+  })
+
+  test('stops while the page is hidden, and resumes when it is back (Review Focus 4)', () => {
+    render()
+    expect(queued.size).toBe(1)
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(cancelAnimationFrame).toHaveBeenCalled()
+    expect(queued.size).toBe(0)
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(queued.size).toBe(1)
+  })
+
+  test('unmounting stops it', () => {
+    render()
+    unmount(component)
+    component = null
+    expect(queued.size).toBe(0)
+  })
+
+  test('reduced motion: still frames (time stands at 0)', () => {
+    vi.stubGlobal('matchMedia', (query) => ({
+      matches: query.includes('reduce'),
+      addListener() {},
+      removeListener() {},
+    }))
+    render({ state: playingHome(), shown: 'LR' })
+    steps(3)
+    expect(lastCall(frames.nowPlayingFrame)[2]).toBe(0)
+  })
+})
+
+describe('the live regions', () => {
+  test('say what the shown group plays', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    expect(statusRegion().textContent).toBe(
+      'Now playing: Example Song by Demo Artist in Living Room + Den + Kitchen',
+    )
+    expect(alertRegion().textContent).toBe('')
+  })
+
+  test('a paused group, and a station with no song title', () => {
+    const radio = track({ station: 'Example FM' })
+    render({ state: playingHome({ transport: 'PAUSED_PLAYBACK', track: radio }), shown: 'LR' })
+    expect(statusRegion().textContent).toBe('Paused: Example FM in Living Room + Den + Kitchen')
+  })
+
+  test('nothing shown, nothing said', () => {
+    render({ state: playingHome() })
+    expect(statusRegion().textContent).toBe('')
+  })
+
+  test('a notice is said politely, then now playing again', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    toast.show("Added to Patio's queue")
+    flushSync()
+    expect(statusRegion().textContent).toBe("Added to Patio's queue")
+    vi.advanceTimersByTime(4000)
+    flushSync()
+    expect(statusRegion().textContent).toMatch(/^Now playing: /)
+  })
+
+  test('an error is an alert', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    toast.report(new ApiError(503, 'unreachable', 'Patio'))
+    flushSync()
+    expect(alertRegion().textContent).toBe("Patio isn't responding")
+    expect(statusRegion().textContent).toMatch(/^Now playing: /)
+  })
+
+  test('reconnecting says so', () => {
+    render()
+    live.setReconnecting(true)
+    flushSync()
+    expect(target.textContent).toContain('Reconnecting…')
+  })
+})
+
+describe('DISP and taps on the screen', () => {
+  test('DISP cycles the mode, and the mode is remembered', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    expect(root().dataset.mode).toBe('now')
+    keyNamed('Disp').click()
+    flushSync()
+    expect(root().dataset.mode).toBe('spectrum')
+    expect(localStorage.getItem(MODE_KEY)).toBe('spectrum')
+    keyNamed('Disp').click()
+    keyNamed('Disp').click()
+    flushSync()
+    expect(root().dataset.mode).toBe('now')
+    expect(localStorage.getItem(MODE_KEY)).toBe('now')
+  })
+
+  test('a tap on the screen cycles too', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    target.querySelector('.screen').click()
+    flushSync()
+    expect(display.mode).toBe('spectrum')
+  })
+
+  test('an error waits for a tap on the screen, which dismisses it and does not cycle', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    toast.report(new ApiError(503, 'unreachable', 'Patio'))
+    flushSync()
+    target.querySelector('.screen').click()
+    flushSync()
+    expect(toast.text).toBe('')
+    expect(display.mode).toBe('now')
+  })
+
+  test('DISP dismisses an error too: the TV has no touch screen', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    toast.report(new ApiError(503, 'unreachable', 'Patio'))
+    flushSync()
+    keyNamed('Disp').click()
+    expect(toast.text).toBe('')
+    expect(display.mode).toBe('now')
+  })
+})
+
+describe('TAP', () => {
+  test('four taps 500 ms apart send 120 bpm and the position of the last', async () => {
+    render({ state: playingHome(), shown: 'LR' })
+    for (let i = 0; i < 4; i++) {
+      if (i) vi.advanceTimersByTime(500)
+      keyNamed('Tap').click()
+    }
+    // The state came at T0 with the group at 10 s, playing; the last tap was 1.5 s later.
+    expect(api.tapBeat).toHaveBeenCalledOnce()
+    expect(api.tapBeat).toHaveBeenCalledWith('LR', 120, 11.5)
+    flushSync()
+    expect(display.value).toMatchObject({ label: 'TAP TEMPO', text: '120' })
+  })
+
+  test('three taps send nothing', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    for (let i = 0; i < 3; i++) {
+      vi.advanceTimersByTime(500)
+      keyNamed('Tap').click()
+    }
+    expect(api.tapBeat).not.toHaveBeenCalled()
+  })
+
+  test('taps on another track start a new run', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    for (let i = 0; i < 2; i++) {
+      vi.advanceTimersByTime(500)
+      keyNamed('Tap').click()
+    }
+    live.set(playingHome({ track: { ...SONG, uri: 'x-sonos-spotify:other' } }))
+    flushSync()
+    for (let i = 0; i < 2; i++) {
+      vi.advanceTimersByTime(500)
+      keyNamed('Tap').click()
+    }
+    expect(api.tapBeat).not.toHaveBeenCalled()
+  })
+
+  test('off without a track URI, and with no group', () => {
+    render({ state: playingHome({ track: track({ title: 'Line-In' }) }), shown: 'LR' })
+    expect(keyNamed('Tap').disabled).toBe(true)
+    props.shown = null
+    flushSync()
+    expect(keyNamed('Tap').disabled).toBe(true)
+  })
+
+  test('a refused beat is said', async () => {
+    vi.mocked(api.tapBeat).mockRejectedValue(new ApiError(409, 'no_track'))
+    render({ state: playingHome(), shown: 'LR' })
+    for (let i = 0; i < 4; i++) {
+      vi.advanceTimersByTime(500)
+      keyNamed('Tap').click()
+    }
+    await vi.waitFor(() => expect(toast.text).toBe('Nothing is playing to tap along to'))
+  })
+})
+
+describe('a form in the display', () => {
+  const entry = () => target.querySelector('input.entry')
+
+  function type(text) {
+    entry().value = text
+    entry().dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  const key = (name) =>
+    entry().dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true }))
+
+  test('its real input, labelled with the title, holds the value and has focus', () => {
+    render()
+    display.openForm({ title: 'RENAME PATIO', value: 'Patio', maxLength: 30 })
+    flushSync()
+    expect(root().dataset.layer).toBe('form')
+    expect(entry().getAttribute('aria-label')).toBe('RENAME PATIO')
+    expect(entry().value).toBe('Patio')
+    expect(entry().maxLength).toBe(30)
+    expect(document.activeElement).toBe(entry())
+    expect(keyNamed('Cancel')).toBeTruthy()
+    expect(keyNamed('Save')).toBeTruthy()
+    expect(keyNamed('Disp')).toBeUndefined()
+  })
+
+  test('typing goes to onInput; Enter and SAVE go to onSave', () => {
+    const onInput = vi.fn()
+    const onSave = vi.fn()
+    render()
+    display.openForm({ title: 'RENAME PATIO', value: 'Patio', onInput, onSave })
+    flushSync()
+    type('Garden')
+    expect(onInput).toHaveBeenCalledWith('Garden')
+    key('Enter')
+    expect(onSave).toHaveBeenLastCalledWith('Garden')
+    keyNamed('Save').click()
+    expect(onSave).toHaveBeenCalledTimes(2)
+  })
+
+  test('CANCEL and Escape close it and tell onCancel; focus goes back', () => {
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+    const onCancel = vi.fn()
+    render()
+    display.openForm({ title: 'SEARCH SPOTIFY', kind: 'search', onCancel })
+    flushSync()
+    expect(document.activeElement).toBe(entry())
+    expect(entry().type).toBe('search')
+    keyNamed('Cancel').click()
+    flushSync()
+    expect(onCancel).toHaveBeenCalledOnce()
+    expect(entry()).toBe(null)
+    expect(document.activeElement).toBe(opener)
+
+    display.openForm({ title: 'SEARCH SPOTIFY', kind: 'search', onCancel })
+    flushSync()
+    key('Escape')
+    flushSync()
+    expect(onCancel).toHaveBeenCalledTimes(2)
+    opener.remove()
+  })
+
+  test('SAVE is off when the form has no onSave (a search)', () => {
+    render()
+    display.openForm({ title: 'SEARCH SPOTIFY', kind: 'search', onInput() {} })
+    flushSync()
+    expect(keyNamed('Save').disabled).toBe(true)
+  })
+
+  test('a new form starts from its own value', () => {
+    render()
+    display.openForm({ title: 'A', value: 'one' })
+    flushSync()
+    type('changed')
+    display.openForm({ title: 'B', value: 'two' })
+    flushSync()
+    expect(entry().value).toBe('two')
+  })
+})

@@ -81,6 +81,9 @@ describe('errorText', () => {
       'Discovery is already running',
     ))
 
+  test('a beat tapped on a group playing nothing with a URI', () =>
+    expect(errorText(new ApiError(409, 'no_track'))).toBe('Nothing is playing to tap along to'))
+
   test.each([
     [409, 'spotify_not_configured', "Spotify isn't set up on the hub"],
     [409, 'spotify_not_connected', "Spotify isn't connected: connect it in Settings"],

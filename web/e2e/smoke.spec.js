@@ -201,6 +201,7 @@ test.describe('transport and volume', () => {
 
   test('dragging a slider sends the value it is released at', async ({ page, hub }) => {
     const slider = card(page, 'Patio').getByRole('slider', { name: 'Group volume, Patio' })
+    await slider.scrollIntoViewIfNeeded() // below the pinned display on a phone
     const box = await slider.boundingBox()
     const y = box.y + box.height / 2
     await page.mouse.move(box.x + box.width * 0.2, y)
@@ -236,16 +237,17 @@ test.describe('errors', () => {
     body: JSON.stringify({ error: 'unreachable', room }),
   })
 
-  test("a speaker that doesn't answer: a toast names it", async ({ page }) => {
+  test("a speaker that doesn't answer: the display's alert names it", async ({ page }) => {
     await page.route('**/api/groups/*/play', (route) => route.fulfill(unreachable('Patio')))
     await button(card(page, 'Patio'), 'Play').click()
-    await expect(page.getByRole('status')).toHaveText("Patio isn't responding")
+    await expect(page.getByRole('alert')).toHaveText("Patio isn't responding")
+    await expect(page.locator('.display')).toHaveAttribute('data-layer', 'message')
   })
 
-  test('the hub out of reach: a toast says so', async ({ page }) => {
+  test('the hub out of reach: the display says so', async ({ page }) => {
     await page.route('**/api/party', (route) => route.abort())
     await button(page, 'All rooms').click()
-    await expect(page.getByRole('status')).toHaveText("Can't reach the hub")
+    await expect(page.getByRole('alert')).toHaveText("Can't reach the hub")
   })
 
   test('a join that fails leaves the box unchecked and says why', async ({ page }) => {
@@ -260,8 +262,86 @@ test.describe('errors', () => {
   })
 })
 
+test.describe('the display', () => {
+  const display = (page) => page.locator('.display')
+  const nav = (page) => page.getByRole('navigation')
+
+  test('DISP cycles now playing, spectrum and clock, and this device keeps the choice', async ({
+    page,
+  }) => {
+    await expect(display(page)).toHaveAttribute('data-mode', 'now')
+    await button(page, 'Disp').click()
+    await expect(display(page)).toHaveAttribute('data-mode', 'spectrum')
+    await button(page, 'Disp').click()
+    await expect(display(page)).toHaveAttribute('data-mode', 'clock')
+    await page.reload()
+    await expect(display(page)).toHaveAttribute('data-mode', 'clock')
+    await button(page, 'Disp').click()
+    await expect(display(page)).toHaveAttribute('data-mode', 'now')
+  })
+
+  test('pinned on top as the page scrolls; keys at the bottom, at the side from 900 px', async ({
+    page,
+  }) => {
+    const box = async (locator) => locator.boundingBox()
+    await page.mouse.wheel(0, 2000)
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100)
+    expect((await box(display(page))).y).toBe(0)
+    const viewport = page.viewportSize()
+    const bar = await box(nav(page))
+    expect(bar.y + bar.height).toBeCloseTo(viewport.height, 0)
+
+    await page.setViewportSize({ width: 1280, height: 600 })
+    await page.mouse.wheel(0, 2000)
+    const keys = await box(nav(page))
+    const screen = await box(display(page))
+    expect(keys.width).toBeCloseTo(140 - 8, 0) // its column, less a margin
+    expect(keys.x).toBeGreaterThanOrEqual(screen.x + screen.width)
+    expect(screen.y).toBe(0)
+    expect(keys.y).toBeLessThan(20)
+  })
+
+  test("the MUSIC key opens the picker of the group the display shows", async ({ page, hub }) => {
+    const patio = await hub.room('Patio')
+    await expect(button(nav(page), 'Music')).toBeDisabled() // nothing playing or controlled
+    await button(card(page, 'Patio'), 'Play').click() // Patio, controlled last
+    await button(nav(page), 'Music').click()
+    await expect(page).toHaveURL(new RegExp(`#/pick/${patio.uuid}$`))
+    await expect(page.getByRole('heading', { name: 'Music' })).toBeFocused()
+    await expect(page.getByText('Plays on Patio')).toBeVisible()
+    await expect(button(nav(page), 'Music')).toHaveAttribute('aria-current', 'page')
+  })
+
+  test('what the shown group plays is said in the live region', async ({ page, hub }) => {
+    const patio = await hub.room('Patio')
+    await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
+    await expect(page.getByRole('status')).toHaveText(
+      'Now playing: Morning Jazz by Example Artist in Patio',
+    )
+  })
+
+  test('TAP four times on the beat: the hub takes the tapped tempo', async ({ page, hub }) => {
+    const patio = await hub.room('Patio')
+    await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
+    const tap = button(page, 'Tap')
+    await expect(tap).toBeEnabled()
+    await tap.evaluate(async (key) => {
+      for (let i = 0; i < 4; i++) {
+        if (i) await new Promise((resolve) => setTimeout(resolve, 400))
+        key.click()
+      }
+    })
+    await expect
+      .poll(async () => {
+        const group = await hub.groupOf('Patio')
+        return [group.tempo_source, Math.round(group.bpm)]
+      })
+      .toEqual(['tap', 150])
+  })
+})
+
 test.describe('music picker', () => {
-  const settings = (page) => page.getByRole('navigation').getByRole('link', { name: 'Settings' })
+  const settings = (page) => button(page.getByRole('navigation'), 'Setup')
 
   test('a station added in Settings plays from Picker › Radio, then back to Rooms', async ({
     page,
@@ -276,7 +356,7 @@ test.describe('music picker', () => {
       { id: 1, name: 'Test FM', url: 'http://example.com/s', logo_url: null },
     ])
 
-    await page.getByRole('navigation').getByRole('link', { name: 'Rooms' }).click()
+    await button(page.getByRole('navigation'), 'Rooms').click()
     await card(page, 'Patio').getByRole('link', { name: 'Music' }).click()
     await expect(page.getByRole('heading', { name: 'Music' })).toBeFocused()
     await expect(page.getByText('Plays on Patio')).toBeVisible()
@@ -505,7 +585,7 @@ test("going straight to another group's queue reads that group's queue", async (
 })
 
 test.describe('settings', () => {
-  const settings = (page) => page.getByRole('navigation').getByRole('link', { name: 'Settings' })
+  const settings = (page) => button(page.getByRole('navigation'), 'Setup')
 
   test('Discover speakers lists what the FAKE hub finds: its placeholder home', async ({
     page,
@@ -537,7 +617,7 @@ test.describe('settings', () => {
     expect(await hub.room('Patio')).toBeUndefined()
     expect((await hub.room('Garden')).online).toBe(true)
 
-    await page.getByRole('navigation').getByRole('link', { name: 'Rooms' }).click()
+    await button(page.getByRole('navigation'), 'Rooms').click()
     await expect(title(page, 'Garden')).toHaveText('Garden')
   })
 

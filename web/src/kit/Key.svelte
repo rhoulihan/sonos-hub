@@ -1,6 +1,7 @@
 <script>
   // A hardware key: a real <button>, at least 44×44 px, with an optional LED in its top right
-  // corner, lit by `lit`. `pressed` (when given) is its aria-pressed, for keys that toggle.
+  // corner, lit by `lit`. `pressed` (when given) is its aria-pressed, for keys that toggle;
+  // `current` (when given) its aria-current, for a selector key on its own page ('page').
   // No outer margin: the container spaces keys (a grid with `gap` is Chrome 69 safe). In a grid
   // cell or a flex column it stretches; otherwise it is as wide as its label.
   // The button stays a block: Chrome before 83 can't make a <button> a flex container. A button
@@ -12,6 +13,7 @@
     lit = false,
     led = null,
     pressed = undefined,
+    current = undefined,
     disabled = false,
     onclick,
     title,
@@ -25,6 +27,7 @@
   class:sm={size === 'sm'}
   type="button"
   aria-pressed={pressed}
+  aria-current={current}
   {disabled}
   {onclick}
   {title}

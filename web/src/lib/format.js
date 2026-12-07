@@ -13,6 +13,7 @@ export function nowPlaying(track) {
 const CONFLICTS = new Map([
   ['not_supported', "That isn't supported for this source"],
   ['discover_in_progress', 'Discovery is already running'],
+  ['no_track', 'Nothing is playing to tap along to'],
 ])
 
 // Spotify's errors, by error code, whatever the status (spotify_busy is a 503 with no room).

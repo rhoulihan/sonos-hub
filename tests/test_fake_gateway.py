@@ -5,7 +5,7 @@ import pytest
 
 from sonos_hub import gateway as gateway_module
 from sonos_hub.discovery import SpeakerInfo
-from sonos_hub.fake_gateway import PLACEHOLDER_LENGTH_S, FakeGateway
+from sonos_hub.fake_gateway import PLACEHOLDER_ARTIST, PLACEHOLDER_LENGTH_S, FakeGateway
 from sonos_hub.gateway import (
     CannotPair,
     InvalidAlarm,
@@ -458,6 +458,30 @@ def test_play_spotify_replace_queues_the_uris_and_plays_the_first():
     assert (playing.transport, playing.track.title) == ("PLAYING", "Example Mix")
     assert g.calls == [("play_spotify", den, [MIX, SONG], "replace")]
     assert notified == [1]
+
+
+def test_a_spotify_play_has_an_artist_and_the_uri_playing_for_tempo_and_tap():
+    g = _spotify_fake()
+    patio = _uuid(g, "Patio")
+    g.spotify_refused.add(MIX)
+    g.play_spotify(patio, [MIX, SONG], "replace")
+    playing = _group(g, patio).track
+    assert (playing.title, playing.artist, playing.uri) == (
+        "Example Song",
+        PLACEHOLDER_ARTIST,
+        SONG,
+    )
+    assert [item.artist for item in g.queue(patio)] == [PLACEHOLDER_ARTIST]
+
+
+def test_a_favorite_play_has_an_artist_and_a_uri_for_tempo_and_tap():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    g.play_favorite(patio, "FV:2/1")
+    playing = _group(g, patio).track
+    assert (playing.title, playing.artist) == ("Morning Jazz", PLACEHOLDER_ARTIST)
+    assert playing.uri and "FV:2/1" in playing.uri
+    assert PLACEHOLDER_ARTIST == "Example Artist"
 
 
 def test_play_spotify_next_goes_after_the_entry_playing_and_leaves_playback_alone():
