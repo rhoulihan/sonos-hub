@@ -372,16 +372,24 @@ test.describe('the display', () => {
   const display = (page) => page.locator('.display')
   const nav = (page) => page.getByRole('navigation')
 
-  test('DISP cycles now playing, spectrum and clock, and this device keeps the choice', async ({
+  test('DISP cycles now playing, spectrum and clock on a group; this device keeps the choice', async ({
     page,
+    hub,
   }) => {
+    await expect(display(page)).toHaveAttribute('data-layer', 'idle') // nothing playing
+    await button(page, 'Display mode').click() // no group: no mode to change
     await expect(display(page)).toHaveAttribute('data-mode', 'now')
+
+    const patio = await hub.room('Patio')
+    await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
+    await expect(display(page)).toHaveAttribute('data-layer', 'group')
     await button(page, 'Display mode').click()
     await expect(display(page)).toHaveAttribute('data-mode', 'spectrum')
     await button(page, 'Display mode').click()
     await expect(display(page)).toHaveAttribute('data-mode', 'clock')
     await page.reload()
     await expect(display(page)).toHaveAttribute('data-mode', 'clock')
+    await expect(display(page)).toHaveAttribute('data-layer', 'group')
     await button(page, 'Display mode').click()
     await expect(display(page)).toHaveAttribute('data-mode', 'now')
   })
@@ -431,13 +439,29 @@ test.describe('the display', () => {
     expect(bar.y + bar.height).toBeCloseTo(viewport.height, 0)
 
     await page.setViewportSize({ width: 1280, height: 600 })
+    await page.evaluate(() => window.scrollTo(0, 0))
     await page.mouse.wheel(0, 2000)
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
     const keys = await box(nav(page))
     const screen = await box(display(page))
     expect(keys.width).toBeCloseTo(140 - 8, 0) // its column, less a margin
     expect(keys.x).toBeGreaterThanOrEqual(screen.x + screen.width)
     expect(screen.y).toBe(0)
     expect(keys.y).toBeLessThan(20)
+  })
+
+  test('a landscape phone: the display scrolls away with the page, focus has no padding', async ({
+    page,
+  }) => {
+    const paddingTop = () =>
+      page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingTop)
+    expect(await paddingTop()).not.toBe('0px') // portrait: focus lands clear of the display
+    await page.setViewportSize({ width: 740, height: 360 })
+    await page.mouse.wheel(0, 2000)
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300)
+    const screen = await display(page).boundingBox()
+    expect(screen.y + screen.height).toBeLessThan(0) // gone up with the page
+    expect(await paddingTop()).toBe('0px')
   })
 
   test("the MUSIC key opens the picker of the group the display shows", async ({ page, hub }) => {

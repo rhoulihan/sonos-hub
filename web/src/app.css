@@ -158,9 +158,16 @@
   box-sizing: border-box;
 }
 
-/* Focus and in-page jumps land clear of the display pinned on top (its height: Display.svelte). */
+/* Focus and in-page jumps land clear of the display pinned on top (its height: Display.svelte);
+   on a landscape phone it isn't pinned (Display.svelte), so there is nothing to clear. */
 html {
   scroll-padding-top: var(--display-height, 0px);
+}
+
+@media (max-height: 500px) {
+  html {
+    scroll-padding-top: 0;
+  }
 }
 
 body {

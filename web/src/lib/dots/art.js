@@ -8,44 +8,59 @@ import { ditherBayer, lumaFromRGBA } from './dither.js'
 export const ART_SIZE = 32
 /** How many pictures the cache keeps. */
 const KEEP = 32
+/** How long art that failed shows the glyph before it is tried again. */
+const RETRY_MS = 5 * 60 * 1000
 
 /** Where the hub serves the art at `url` from. */
 export const artUrl = (url) => `/api/art?u=${encodeURIComponent(url)}`
 
 /**
  * A cache of art by URL, kept for the KEEP used last. get(url) is the dots (a Uint8Array of
- * 32 × 32), null for no art or art that failed (the glyph shows; a failure is kept, so it is
- * never asked for again), or undefined while it loads. The first get of a URL starts its load.
+ * 32 × 32), null for no art or art that failed (the glyph shows), or undefined while it loads.
+ * The first get of a URL starts its load. Art that failed is tried again by the first get
+ * RETRY_MS after (the glyph stays while it loads); art that loaded is kept.
  */
 export function createArtCache({ load, max = KEEP }) {
   const kept = new Map()
+  const failedAt = new Map() // url -> when its load failed (Date.now())
   const loading = new Set()
 
   function put(url, dots) {
     loading.delete(url)
+    kept.delete(url) // the newest
     kept.set(url, dots)
-    while (kept.size > max) kept.delete(kept.keys().next().value)
+    if (dots) failedAt.delete(url)
+    else failedAt.set(url, Date.now())
+    while (kept.size > max) {
+      const oldest = kept.keys().next().value
+      kept.delete(oldest)
+      failedAt.delete(oldest)
+    }
+  }
+
+  function start(url) {
+    if (loading.has(url)) return
+    loading.add(url)
+    Promise.resolve()
+      .then(() => load(url))
+      .then(
+        (dots) => put(url, dots ?? null),
+        () => put(url, null),
+      )
   }
 
   return {
     get(url) {
       if (!url) return null
-      if (kept.has(url)) {
-        const dots = kept.get(url)
-        kept.delete(url) // used again: the newest
-        kept.set(url, dots)
-        return dots
+      if (!kept.has(url)) {
+        start(url)
+        return undefined
       }
-      if (!loading.has(url)) {
-        loading.add(url)
-        Promise.resolve()
-          .then(() => load(url))
-          .then(
-            (dots) => put(url, dots ?? null),
-            () => put(url, null),
-          )
-      }
-      return undefined
+      const dots = kept.get(url)
+      kept.delete(url) // used again: the newest
+      kept.set(url, dots)
+      if (dots === null && Date.now() - failedAt.get(url) >= RETRY_MS) start(url)
+      return dots
     },
   }
 }

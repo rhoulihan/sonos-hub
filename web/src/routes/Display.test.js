@@ -241,7 +241,7 @@ describe('now playing', () => {
     })
   })
 
-  test('art that fails shows the glyph, and is not asked for again (Review Focus 3)', async () => {
+  test('art that fails shows the glyph, and is asked for again only after 5 minutes', async () => {
     vi.mocked(loadArt).mockRejectedValue(new Error('502'))
     const radio = track({ station: 'Example FM', art_url: 'http://192.168.1.24:1400/getaa?s=1' })
     render({ state: playingHome({ track: radio }), shown: 'LR' })
@@ -258,6 +258,10 @@ describe('now playing', () => {
     expect(np.art).toBe(null)
     expect(np.glyph).toBe('radio')
     expect(np.title).toBe('Example FM')
+    vi.setSystemTime(Date.now() + 5 * 60 * 1000)
+    step()
+    await settle()
+    expect(loadArt).toHaveBeenCalledTimes(2)
   })
 
   test('art that loads is drawn', async () => {
@@ -576,6 +580,37 @@ describe('DISP and taps on the screen', () => {
     flushSync()
     expect(root().dataset.mode).toBe('now')
     expect(localStorage.getItem(MODE_KEY)).toBe('now')
+  })
+
+  test('DISP off the group (idle, notice, readout, context) does nothing, and stores nothing', () => {
+    render({ state: playingHome() })
+    keyNamed('Disp').click() // idle
+    props.shown = 'LR'
+    toast.show('Saved')
+    flushSync()
+    keyNamed('Disp').click()
+    toast.clear()
+    display.showValue({ label: 'TAP TEMPO', text: '120' })
+    flushSync()
+    keyNamed('Disp').click()
+    display.reset()
+    display.setContext(['SOURCE: SPOTIFY'])
+    flushSync()
+    keyNamed('Disp').click()
+    flushSync()
+    expect(display.mode).toBe('now')
+    expect(localStorage.getItem(MODE_KEY)).toBe(null)
+    expect(toast.text).toBe('')
+  })
+
+  test('DISP off the group still dismisses an error', () => {
+    render({ state: playingHome() }) // idle under it
+    toast.report(new ApiError(503, 'unreachable', 'Patio'))
+    flushSync()
+    keyNamed('Disp').click()
+    flushSync()
+    expect(toast.text).toBe('')
+    expect(display.mode).toBe('now')
   })
 
   test('DISP and TAP have spoken names', () => {

@@ -347,10 +347,13 @@
 
   // ---- Keys --------------------------------------------------------------------------------
 
-  /** A tap on the screen, or DISP: away with an error (it waits for this), else the next mode. */
+  /**
+   * DISP: away with an error (it waits for this); else, on a group, the next mode. Off the group
+   * (idle, a notice, a readout, context lines) there is no mode to change.
+   */
   function next() {
     if (toast.kind === 'error') display.dismissError()
-    else display.cycle()
+    else if (showing === 'group') display.cycle()
   }
 
   /**
@@ -529,6 +532,14 @@
     z-index: 2;
     padding: 8px 8px 10px;
     background: var(--bg);
+  }
+
+  /* A landscape phone has no height to spare: the display scrolls away with the page (app.css
+     drops the scroll padding to match). */
+  @media (max-height: 500px) {
+    .display {
+      position: static;
+    }
   }
 
   .banner {
