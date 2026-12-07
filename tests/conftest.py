@@ -18,8 +18,13 @@ def anyio_backend():
 @pytest.fixture
 def settings(tmp_path):
     # TestClient's requests go to http://testserver: a host name the hub must be told it has.
+    # No Spotify Client ID, even if one is in the environment: no test can reach Spotify.
     return Settings(
-        _env_file=None, fake=True, db_path=str(tmp_path / "hub.db"), allowed_hosts="testserver"
+        _env_file=None,
+        fake=True,
+        db_path=str(tmp_path / "hub.db"),
+        allowed_hosts="testserver",
+        spotify_client_id="",
     )
 
 

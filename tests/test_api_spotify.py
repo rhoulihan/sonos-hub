@@ -1,0 +1,727 @@
+"""Spotify over REST: sign-in, the library and search, playing on a group, the error codes, the
+Host/Origin guard, and the FAKE hub's offline Spotify.
+
+The real SpotifyAuth and SpotifyLibrary run here against Spotify behind an httpx.MockTransport:
+no test calls Spotify.
+"""
+
+import base64
+import hashlib
+import json
+import logging
+import time
+from collections.abc import Callable
+from pathlib import Path
+from urllib.parse import parse_qs, parse_qsl, urlsplit
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from sonos_hub import api as api_module
+from sonos_hub.api import create_app
+from sonos_hub.main import build_app
+from sonos_hub.spotify_auth import AUTHORIZE_URL, ME_URL, TOKEN_URL, SpotifyAuth
+from sonos_hub.spotify_library import SpotifyLibrary
+
+FIXTURES = Path(__file__).parent / "fixtures" / "spotify"  # recorded shapes, placeholder content
+CLIENT_ID = "example-client-id"
+CODE = "AQ-code-secret-placeholder-1"  # what Spotify's consent page sends the browser back with
+MIX = "spotify:playlist:examplemix000000000001"
+SONG_1, SONG_4 = "spotify:track:demotrack0000000000001", "spotify:track:demotrack0000000000004"
+
+
+def _fixture(name: str) -> dict:
+    return json.loads((FIXTURES / f"{name}.json").read_text())
+
+
+def _challenge(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode()).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+def _status(status: int, **headers: str) -> httpx.Response:
+    return httpx.Response(
+        status, json={"error": {"status": status, "message": "Placeholder"}}, headers=headers
+    )
+
+
+class Spotify:
+    """Spotify's token service, /v1/me and the library API behind an httpx.MockTransport.
+
+    CODE is swapped for tokens when the verifier matches the last consent page's `challenge`;
+    every token reply issues access-secret-N and refresh-secret-N. Library GETs are answered from
+    `answers` (the recorded fixtures by path) with the access token last issued, and `ahead`
+    holds replies given first, in turn, to whatever library GET comes. While `unreachable`, a
+    library GET fails as a lost connection does.
+    """
+
+    def __init__(self) -> None:
+        self.challenge: str | None = None
+        self.issued = 0
+        self.verifiers: list[str] = []
+        self.requests: list[httpx.Request] = []  # the library GETs
+        self.ahead: list[httpx.Response] = []
+        self.unreachable = False
+        self.answers: dict[str, dict | httpx.Response] = {
+            "/me/player/recently-played": _fixture("recently_played"),
+            "/playlists/examplemix000000000001": _fixture("playlist"),
+            "/albums/examplealbum0000000001": _fixture("album"),
+            "/me/playlists": _fixture("my_playlists"),
+            "/me/albums": _fixture("saved_albums"),
+            "/me/tracks": _fixture("saved_tracks"),
+            "/search": _fixture("search"),
+        }
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url == TOKEN_URL:
+            return self._token(dict(parse_qsl(request.content.decode())))
+        if request.url != ME_URL:
+            self.requests.append(request)
+            if self.unreachable:
+                raise httpx.ConnectError("Temporary failure in name resolution", request=request)
+            if self.ahead:
+                return self.ahead.pop(0)
+        if request.headers.get("Authorization") != f"Bearer access-secret-{self.issued}":
+            return _status(401)
+        if request.url == ME_URL:
+            return httpx.Response(200, json={"id": "demo-user", "display_name": "Demo User"})
+        answer = self.answers.get(request.url.path.removeprefix("/v1"))
+        if answer is None:
+            return _status(404)
+        return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
+
+    def _token(self, form: dict[str, str]) -> httpx.Response:
+        if "code_verifier" in form:
+            self.verifiers.append(form["code_verifier"])
+        if form.get("grant_type") == "authorization_code":
+            if form.get("code") != CODE or _challenge(form["code_verifier"]) != self.challenge:
+                return httpx.Response(400, json={"error": "invalid_grant"})
+        elif form.get("refresh_token") != f"refresh-secret-{self.issued}":
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        self.issued += 1
+        return httpx.Response(
+            200,
+            json={
+                "access_token": f"access-secret-{self.issued}",
+                "refresh_token": f"refresh-secret-{self.issued}",
+                "token_type": "Bearer",
+                "expires_in": 3600,
+            },
+        )
+
+
+def _query(url: str) -> dict[str, str]:
+    return {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
+
+
+@pytest.fixture
+def spotify():
+    return Spotify()
+
+
+@pytest.fixture
+def api(settings, fake, store, discover, spotify, read_once):
+    """A hub whose Spotify sign-in and library are the real ones, talking to `spotify`."""
+    with httpx.Client(transport=httpx.MockTransport(spotify.handler)) as http:
+        auth = SpotifyAuth(store, CLIENT_ID, http)
+        library = SpotifyLibrary(auth, http, sleep=lambda seconds: None)
+        app = create_app(
+            fake,
+            store,
+            settings,
+            discover_speakers=discover,
+            spotify_auth=auth,
+            spotify_library=library,
+        )
+        with TestClient(app) as c:
+            yield read_once(c)
+
+
+def _callback(api: TestClient, spotify: Spotify, code: str = CODE) -> str:
+    """Begin a sign-in through the API; the address Spotify sends the browser back to."""
+    r = api.post("/api/spotify/login")
+    assert r.status_code == 200
+    query = _query(r.json()["url"])
+    spotify.challenge = query["code_challenge"]
+    return f"http://127.0.0.1:8888/callback?code={code}&state={query['state']}"
+
+
+@pytest.fixture
+def signed_in(api, spotify):
+    r = api.post("/api/spotify/complete", json={"pasted": _callback(api, spotify)})
+    assert r.status_code == 200
+    spotify.requests.clear()
+    return api
+
+
+def _eventually(check: Callable[[], bool], timeout: float = 2) -> None:
+    deadline = time.monotonic() + timeout
+    while not check():
+        assert time.monotonic() < deadline, "it did not happen in time"
+        time.sleep(0.005)
+
+
+# -- signing in ------------------------------------------------------------------------------------
+
+
+def test_status_before_signing_in(api):
+    r = api.get("/api/spotify/status")
+    assert r.status_code == 200
+    assert r.json() == {
+        "configured": True,
+        "connected": False,
+        "display_name": None,
+        "expires_on": None,
+    }
+
+
+def test_login_gives_spotifys_consent_page(api, spotify, store):
+    r = api.post("/api/spotify/login")
+    assert r.status_code == 200 and list(r.json()) == ["url"]
+    url = r.json()["url"]
+    assert url.startswith(AUTHORIZE_URL + "?")
+    assert _query(url)["client_id"] == CLIENT_ID
+    assert store.pending_states() == [_query(url)["state"]]
+    assert spotify.requests == [] and spotify.issued == 0  # nothing sent to Spotify yet
+
+
+def test_complete_signs_in_and_status_shows_who_and_until_when(api, spotify):
+    r = api.post("/api/spotify/complete", json={"pasted": _callback(api, spotify)})
+    assert (r.status_code, r.json()) == (200, {"display_name": "Demo User"})
+    status = api.get("/api/spotify/status").json()
+    assert status["configured"] and status["connected"]
+    assert status["display_name"] == "Demo User"
+    assert status["expires_on"] > time.strftime("%Y-%m-%d")  # about six months from now
+
+
+@pytest.mark.parametrize(
+    "pasted",
+    [
+        "",
+        "not the address",
+        "http://127.0.0.1:8888/callback?code=AQ-code-secret-placeholder-1&state=another-sign-in",
+        "http://127.0.0.1:8888/callback?error=access_denied",
+    ],
+    ids=["empty", "words", "another-sign-in", "declined"],
+)
+def test_a_failed_sign_in_is_422_with_a_reason_for_the_user(api, spotify, store, pasted):
+    _callback(api, spotify)
+    r = api.post("/api/spotify/complete", json={"pasted": pasted})
+    assert r.status_code == 422
+    body = r.json()
+    assert list(body) == ["error", "reason"] and body["error"] == "spotify_login"
+    assert body["reason"].endswith(".") and "AQ-" not in body["reason"]
+    assert store.spotify_auth() is None
+
+
+def test_a_code_spotify_refuses_is_422_and_nothing_stored(api, spotify, store):
+    r = api.post("/api/spotify/complete", json={"pasted": _callback(api, spotify, "AQ-wrong-0001")})
+    assert r.status_code == 422 and r.json()["error"] == "spotify_login"
+    assert store.spotify_auth() is None
+
+
+@pytest.mark.parametrize("body", [{}, {"pasted": 5}, {"pasted": None}, {"paste": "x" * 30}])
+def test_complete_needs_the_pasted_text(api, body):
+    assert api.post("/api/spotify/complete", json=body).status_code == 422
+
+
+def test_logout_signs_out(signed_in, store):
+    r = signed_in.post("/api/spotify/logout")
+    assert (r.status_code, r.content) == (204, b"")
+    assert store.spotify_auth() is None
+    assert signed_in.get("/api/spotify/status").json()["connected"] is False
+    r = signed_in.get("/api/spotify/playlists")
+    assert (r.status_code, r.json()) == (409, {"error": "spotify_not_connected"})
+
+
+def test_logout_when_signed_out_is_204_too(api):
+    assert api.post("/api/spotify/logout").status_code == 204
+
+
+# -- not set up: the hub as create_app builds it without a Client ID -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("POST", "/api/spotify/login", None),
+        ("POST", "/api/spotify/complete", {"pasted": "x" * 30}),
+        ("GET", "/api/spotify/recent", None),
+        ("GET", "/api/spotify/playlists", None),
+        ("GET", "/api/spotify/albums", None),
+        ("GET", "/api/spotify/liked", None),
+        ("GET", "/api/spotify/search?q=example", None),
+        ("POST", "/api/groups/{coord}/spotify", {"uri": "liked"}),
+    ],
+)
+def test_without_a_client_id_spotify_is_not_configured(client, ids, fake, method, path, body):
+    path = path.format(coord=ids["Patio"])
+    r = client.request(method, path, json=body)
+    assert (r.status_code, r.json()) == (409, {"error": "spotify_not_configured"})
+    assert fake.calls == []
+
+
+def test_without_a_client_id_status_says_so(client):
+    r = client.get("/api/spotify/status")
+    assert r.status_code == 200
+    assert r.json() == {
+        "configured": False,
+        "connected": False,
+        "display_name": None,
+        "expires_on": None,
+    }
+
+
+def test_the_http_client_create_app_makes_is_closed_at_shutdown(
+    settings, fake, store, discover, monkeypatch
+):
+    made: list[httpx.Client] = []
+
+    def http_client() -> httpx.Client:
+        made.append(httpx.Client())
+        return made[-1]
+
+    monkeypatch.setattr(api_module, "http_client", http_client)
+    with TestClient(create_app(fake, store, settings, discover_speakers=discover)):
+        assert len(made) == 1 and not made[0].is_closed
+    assert made[0].is_closed
+
+
+# -- the library -----------------------------------------------------------------------------------
+
+
+def _item(uri: str, kind: str, title: str, subtitle: str | None, art: str | None) -> dict:
+    return {"uri": uri, "kind": kind, "title": title, "subtitle": subtitle, "art_url": art}
+
+
+def test_recent_is_a_page_of_items(signed_in):
+    r = signed_in.get("/api/spotify/recent")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["next_offset"] is None
+    assert [(i["uri"], i["kind"]) for i in body["items"][:3]] == [
+        (MIX, "playlist"),
+        ("liked", "liked"),
+        ("spotify:album:examplealbum0000000001", "album"),
+    ]
+    assert body["items"][1] == _item("liked", "liked", "Liked Songs", None, None)
+
+
+@pytest.mark.parametrize(
+    ("path", "spotify_path", "fixture", "first"),
+    [
+        ("playlists", "/me/playlists", "my_playlists", "Example Mix"),
+        ("albums", "/me/albums", "saved_albums", "Example Album"),
+        ("liked", "/me/tracks", "saved_tracks", "Example Song One"),
+    ],
+)
+def test_a_library_list_is_a_page_from_the_offset_asked(
+    signed_in, spotify, path, spotify_path, fixture, first
+):
+    more = "https://api.spotify.com/v1/next-page"  # there is a page after this one
+    spotify.answers[spotify_path] = _fixture(fixture) | {"next": more}
+    r = signed_in.get(f"/api/spotify/{path}?offset=50")
+    assert r.status_code == 200
+    assert r.json()["items"][0]["title"] == first
+    assert r.json()["next_offset"] == 100
+    (request,) = spotify.requests
+    assert (request.url.path, request.url.params["offset"]) == (f"/v1{spotify_path}", "50")
+
+
+@pytest.mark.parametrize("path", ["playlists", "albums", "liked"])
+def test_a_library_list_starts_at_the_top(signed_in, spotify, path):
+    assert signed_in.get(f"/api/spotify/{path}").status_code == 200
+    assert spotify.requests[0].url.params["offset"] == "0"
+
+
+@pytest.mark.parametrize("path", ["playlists", "albums", "liked"])
+@pytest.mark.parametrize("offset", ["-1", "ten", "1.5", "100001"])
+def test_an_offset_out_of_range_is_422_and_spotify_not_asked(signed_in, spotify, path, offset):
+    assert signed_in.get(f"/api/spotify/{path}?offset={offset}").status_code == 422
+    assert spotify.requests == []
+
+
+def test_search_finds_ten_of_each_kind(signed_in, spotify):
+    r = signed_in.get("/api/spotify/search", params={"q": "  example mix "})
+    assert r.status_code == 200
+    body = r.json()
+    assert list(body) == ["tracks", "albums", "playlists"]
+    assert body["playlists"][0]["uri"] == MIX
+    (request,) = spotify.requests
+    assert request.url.params["q"] == "example mix"
+    assert request.url.params["limit"] == "10"
+
+
+@pytest.mark.parametrize("q", [None, "", "   ", "x" * 101])
+def test_a_search_without_1_to_100_characters_is_422(signed_in, spotify, q):
+    params = {} if q is None else {"q": q}
+    assert signed_in.get("/api/spotify/search", params=params).status_code == 422
+    assert spotify.requests == []
+
+
+def test_a_search_of_100_characters_is_sent(signed_in, spotify):
+    assert signed_in.get("/api/spotify/search", params={"q": "x" * 100}).status_code == 200
+
+
+# -- Spotify's errors, as codes --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("replies", "status", "error"),
+    [
+        ([_status(401), _status(401)], 409, "spotify_not_connected"),  # refreshed, refused again
+        ([_status(429)], 503, "spotify_busy"),  # no Retry-After: not waited
+        ([_status(429, **{"Retry-After": "1"})] * 2, 503, "spotify_busy"),
+        ([_status(503)], 503, "spotify_busy"),
+        ([_status(403)], 409, "spotify_forbidden"),
+        ([_status(400)], 502, "spotify_error"),
+        ([httpx.Response(200, text="<html>Example error page</html>")], 502, "spotify_error"),
+    ],
+    ids=["refused", "rate-limited", "rate-limited-twice", "down", "forbidden", "400", "not-json"],
+)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/spotify/recent",
+        "/api/spotify/playlists",
+        "/api/spotify/albums",
+        "/api/spotify/liked",
+        "/api/spotify/search?q=example",
+    ],
+)
+def test_spotifys_errors_are_codes(signed_in, spotify, path, replies, status, error):
+    spotify.ahead = list(replies)
+    r = signed_in.get(path)
+    assert (r.status_code, r.json()) == (status, {"error": error})
+
+
+def test_a_refused_refresh_is_not_connected_and_signs_out(signed_in, spotify, store):
+    spotify.issued += 1  # Spotify has moved on: the stored refresh token is no longer good
+    r = signed_in.get("/api/spotify/playlists")
+    assert (r.status_code, r.json()) == (409, {"error": "spotify_not_connected"})
+    assert signed_in.get("/api/spotify/status").json()["connected"] is False
+
+
+def test_spotify_unreachable_is_busy(signed_in, spotify):
+    spotify.unreachable = True
+    r = signed_in.get("/api/spotify/albums")
+    assert (r.status_code, r.json()) == (503, {"error": "spotify_busy"})
+
+
+# -- playing on a group ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["replace", "next", "end"])
+def test_play_spotify_sends_the_uri_to_the_group(signed_in, ids, fake, mode):
+    patio = ids["Patio"]
+    r = signed_in.post(f"/api/groups/{patio}/spotify", json={"uri": MIX, "mode": mode})
+    assert (r.status_code, r.content) == (204, b"")
+    assert fake.calls == [("play_spotify", patio, [MIX], mode)]
+
+
+def test_play_spotify_replaces_by_default_and_the_state_shows_it(signed_in, ids, fake):
+    fake.spotify_titles[MIX] = "Example Mix"
+    den = ids["Den"]  # a member of the Living Room's group: it is played there
+    assert signed_in.post(f"/api/groups/{den}/spotify", json={"uri": MIX}).status_code == 204
+    assert fake.calls == [("play_spotify", den, [MIX], "replace")]
+    group = next(
+        g
+        for g in signed_in.get("/api/state").json()["groups"]
+        if g["coordinator_uuid"] == ids["Living Room"]
+    )
+    assert (group["transport"], group["track"]["title"]) == ("PLAYING", "Example Mix")
+
+
+def test_play_spotify_needs_no_sign_in_for_a_uri(api, ids, fake):
+    # The speakers stream with their own Spotify account: only Liked Songs asks Spotify.
+    assert api.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": MIX}).status_code == 204
+
+
+@pytest.mark.parametrize(
+    "uri",
+    ["spotify:episode:EXAMPLEEPISODE", "spotify:artist:EXAMPLEARTIST", "https://example.com/x"],
+)
+def test_what_sharelink_cant_add_is_409(signed_in, ids, fake, uri):
+    r = signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": uri})
+    assert (r.status_code, r.json()) == (409, {"error": "not_supported"})
+    assert fake.queue(ids["Patio"]) == []
+
+
+def test_a_uri_the_speaker_refuses_is_409(signed_in, ids, fake):
+    fake.spotify_refused.add(MIX)
+    r = signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": MIX})
+    assert (r.status_code, r.json()) == (409, {"error": "not_supported"})
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"uri": ""},
+        {"uri": 5},
+        {"uri": MIX, "mode": "shuffle"},
+        {"uri": MIX, "mode": None},
+        {"uri": "x" * 201},
+    ],
+)
+def test_play_spotify_body_is_checked(signed_in, ids, fake, body):
+    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=body).status_code == 422
+    assert fake.calls == []
+
+
+def test_play_spotify_on_an_unknown_room_is_404(signed_in):
+    r = signed_in.post("/api/groups/RINCON_NOPE/spotify", json={"uri": MIX})
+    assert (r.status_code, r.json()) == (404, {"error": "unknown_room"})
+
+
+def test_play_spotify_on_an_offline_room_is_503(signed_in, ids, fake):
+    fake.offline.add(ids["Patio"])
+    r = signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": MIX})
+    assert (r.status_code, r.json()) == (503, {"error": "unreachable", "room": "Patio"})
+
+
+# -- Liked Songs: the first plays at once, the rest follow -----------------------------------------
+
+
+def test_liked_songs_play_the_first_now_and_queue_the_rest_after(signed_in, ids, fake, caplog):
+    caplog.set_level(logging.INFO, logger="sonos_hub.api")
+    patio = ids["Patio"]
+    r = signed_in.post(f"/api/groups/{patio}/spotify", json={"uri": "liked", "mode": "replace"})
+    assert (r.status_code, r.content) == (204, b"")
+    assert fake.calls[0] == ("play_spotify", patio, [SONG_1], "replace")
+    _eventually(lambda: len(fake.calls) == 2)
+    assert fake.calls[1] == ("play_spotify", patio, [SONG_4], "end")
+    _eventually(lambda: "queued 2 of 2 liked tracks" in caplog.text)
+
+
+@pytest.mark.parametrize("mode", ["next", "end"])
+def test_liked_songs_as_next_or_at_the_end_are_queued_after_the_204(signed_in, ids, fake, mode):
+    patio = ids["Patio"]
+    r = signed_in.post(f"/api/groups/{patio}/spotify", json={"uri": "liked", "mode": mode})
+    assert r.status_code == 204
+    _eventually(lambda: fake.calls == [("play_spotify", patio, [SONG_1, SONG_4], mode)])
+
+
+def test_liked_songs_ask_spotify_for_the_newest_100_that_can_play(signed_in, ids, spotify):
+    signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": "liked"})
+    (request,) = spotify.requests
+    assert request.url.path == "/v1/me/tracks"
+    assert request.url.params["market"] == "from_token"
+
+
+def test_liked_songs_failing_in_the_background_are_logged_not_raised(signed_in, ids, fake, caplog):
+    caplog.set_level(logging.INFO, logger="sonos_hub.api")
+    fake.spotify_refused.add(SONG_4)
+    patio = ids["Patio"]
+    assert signed_in.post(f"/api/groups/{patio}/spotify", json={"uri": "liked"}).status_code == 204
+    _eventually(lambda: "liked tracks" in caplog.text and "failed" in caplog.text)
+    assert [entry.title for entry in fake.queue(patio)] == [SONG_1]
+    assert "demotrack" not in caplog.text  # no URI in the log
+
+
+def test_liked_songs_when_signed_out_are_409_and_nothing_plays(api, ids, fake):
+    r = api.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": "liked"})
+    assert (r.status_code, r.json()) == (409, {"error": "spotify_not_connected"})
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("mode", ["replace", "next", "end"])
+def test_no_liked_songs_is_409(signed_in, ids, fake, spotify, mode):
+    spotify.answers["/me/tracks"] = _fixture("saved_tracks") | {"items": [], "total": 0}
+    r = signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": "liked", "mode": mode})
+    assert (r.status_code, r.json()) == (409, {"error": "not_supported"})
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("mode", ["next", "end"])
+def test_liked_songs_for_the_background_check_the_room_first(signed_in, ids, fake, mode):
+    body = {"uri": "liked", "mode": mode}
+    r = signed_in.post("/api/groups/RINCON_NOPE/spotify", json=body)
+    assert (r.status_code, r.json()) == (404, {"error": "unknown_room"})
+    fake.offline.add(ids["Living Room"])
+    signed_in.post(f"/api/groups/{ids['Patio']}/pause")  # the state is read again after it
+    r = signed_in.post(f"/api/groups/{ids['Den']}/spotify", json=body)  # Living Room leads Den
+    assert (r.status_code, r.json()) == (503, {"error": "unreachable", "room": "Living Room"})
+    assert [c for c in fake.calls if c[0] == "play_spotify"] == []
+
+
+# -- the guard -------------------------------------------------------------------------------------
+
+FOREIGN = {"Origin": "http://evil.example"}
+
+
+def test_a_foreign_page_cant_sign_in_out_or_play(signed_in, spotify, store, ids, fake):
+    for path, body in [
+        ("/api/spotify/login", None),
+        ("/api/spotify/complete", {"pasted": _callback(signed_in, spotify)}),
+        ("/api/spotify/logout", None),
+        (f"/api/groups/{ids['Patio']}/spotify", {"uri": MIX}),
+        (f"/api/groups/{ids['Patio']}/spotify", {"uri": "liked"}),
+    ]:
+        r = signed_in.post(path, json=body, headers=FOREIGN)
+        assert (r.status_code, r.json()) == (403, {"error": "forbidden_origin"}), path
+    assert len(store.pending_states()) == 1  # only _callback's own, sent from the hub's page
+    assert signed_in.get("/api/spotify/status").json()["connected"] is True
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/spotify/status",
+        "/api/spotify/recent",
+        "/api/spotify/playlists",
+        "/api/spotify/albums",
+        "/api/spotify/liked",
+        "/api/spotify/search?q=example",
+    ],
+)
+def test_a_rebound_host_cant_read_spotify(signed_in, spotify, path):
+    r = signed_in.get(path, headers={"Host": "evil.example"})
+    assert (r.status_code, r.json()) == (400, {"error": "bad_host"})
+    assert spotify.requests == []
+
+
+def test_a_same_origin_post_is_let_through(signed_in, ids):
+    r = signed_in.post(
+        f"/api/groups/{ids['Patio']}/spotify",
+        json={"uri": MIX},
+        headers={"Origin": "http://testserver"},
+    )
+    assert r.status_code == 204
+
+
+# -- secrets ---------------------------------------------------------------------------------------
+
+
+def test_no_code_verifier_or_token_is_in_any_response(api, spotify, ids, caplog):
+    caplog.set_level(logging.DEBUG)
+    bodies: list[str] = []
+
+    def send(method: str, path: str, body: dict | None = None) -> httpx.Response:
+        r = api.request(method, path, json=body)
+        bodies.append(r.text)
+        return r
+
+    send("GET", "/api/spotify/status")
+    send("POST", "/api/spotify/complete", {"pasted": _callback(api, spotify, "AQ-wrong-0001")})
+    send("POST", "/api/spotify/complete", {"pasted": "AQ-code-secret-placeholder-1"})  # bare
+    assert send("POST", "/api/spotify/complete", {"pasted": _callback(api, spotify)}).is_success
+    bodies.append(api.post("/api/spotify/login").text)  # the consent page's address
+    for path in ("status", "recent", "playlists", "albums", "liked", "search?q=example"):
+        assert send("GET", f"/api/spotify/{path}").is_success
+    send("POST", f"/api/groups/{ids['Patio']}/spotify", {"uri": "liked"})
+    spotify.ahead = [_status(401), _status(401)]
+    send("GET", "/api/spotify/playlists")
+    spotify.issued += 1  # the refresh token is refused from here on
+    send("GET", "/api/spotify/albums")
+    send("POST", "/api/spotify/logout")
+
+    assert len(spotify.verifiers) == 2 and spotify.issued >= 2
+    secrets = [CODE, "AQ-wrong-0001", "access-secret", "refresh-secret", *spotify.verifiers]
+    for secret in secrets:
+        assert all(secret not in body for body in bodies), secret
+        assert secret not in caplog.text, secret
+
+
+# -- the FAKE hub: Spotify offline -----------------------------------------------------------------
+
+
+@pytest.fixture
+def fake_hub(settings, monkeypatch, read_once):
+    """The hub as `sonos-hub` builds it with SONOS_HUB_FAKE=1, unable to reach any network."""
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("FAKE mode touched the network")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", no_network)
+    app = build_app(settings)
+    with TestClient(app) as c:
+        yield read_once(c)
+
+
+def test_fake_hub_starts_signed_in_as_demo_user(fake_hub):
+    status = fake_hub.get("/api/spotify/status").json()
+    assert (status["configured"], status["connected"]) == (True, True)
+    assert status["display_name"] == "Demo User"
+    assert status["expires_on"] > time.strftime("%Y-%m-%d")
+
+
+def test_fake_hub_has_a_placeholder_library(fake_hub):
+    playlists = fake_hub.get("/api/spotify/playlists").json()
+    assert "Example Mix" in [p["title"] for p in playlists["items"]]
+    assert {p["kind"] for p in playlists["items"]} == {"playlist"}
+    albums = fake_hub.get("/api/spotify/albums").json()
+    assert "Demo Album" in [a["title"] for a in albums["items"]]
+    recent = fake_hub.get("/api/spotify/recent").json()
+    kinds = [i["kind"] for i in recent["items"]]
+    assert "liked" in kinds and "playlist" in kinds and "album" in kinds and "track" in kinds
+    assert recent["next_offset"] is None
+
+
+def test_fake_hub_has_two_pages_of_liked_songs(fake_hub):
+    first = fake_hub.get("/api/spotify/liked").json()
+    assert len(first["items"]) == 50 and first["next_offset"] == 50
+    second = fake_hub.get("/api/spotify/liked?offset=50").json()
+    assert 10 <= len(second["items"]) < 50 and second["next_offset"] is None
+    uris = [t["uri"] for t in first["items"] + second["items"]]
+    assert len(set(uris)) == len(uris) and all(u.startswith("spotify:track:") for u in uris)
+
+
+def test_fake_hub_searches_its_placeholder_library(fake_hub):
+    found = fake_hub.get("/api/spotify/search", params={"q": "example"}).json()
+    assert list(found) == ["tracks", "albums", "playlists"]
+    assert "Example Mix" in [p["title"] for p in found["playlists"]]
+    assert all(len(items) <= 10 for items in found.values())
+    demo = fake_hub.get("/api/spotify/search", params={"q": "DEMO SONG"}).json()
+    assert len(demo["tracks"]) == 10
+    nothing = fake_hub.get("/api/spotify/search", params={"q": "no such thing"}).json()
+    assert nothing == {"tracks": [], "albums": [], "playlists": []}
+
+
+def test_fake_hub_can_sign_out_and_in_again(fake_hub):
+    assert fake_hub.post("/api/spotify/logout").status_code == 204
+    assert fake_hub.get("/api/spotify/status").json()["connected"] is False
+    r = fake_hub.get("/api/spotify/recent")
+    assert (r.status_code, r.json()) == (409, {"error": "spotify_not_connected"})
+    url = fake_hub.post("/api/spotify/login").json()["url"]
+    assert url.startswith("http")
+    r = fake_hub.post("/api/spotify/complete", json={"pasted": "too short"})
+    assert r.status_code == 422 and r.json()["error"] == "spotify_login"
+    assert r.json()["reason"].endswith(".")
+    r = fake_hub.post("/api/spotify/complete", json={"pasted": url})
+    assert (r.status_code, r.json()) == (200, {"display_name": "Demo User"})
+    assert fake_hub.get("/api/spotify/recent").status_code == 200
+
+
+def test_fake_hub_plays_its_playlists_by_title(fake_hub, ids):
+    mix = next(
+        p
+        for p in fake_hub.get("/api/spotify/playlists").json()["items"]
+        if p["title"] == "Example Mix"
+    )
+    patio = ids["Patio"]
+    assert (
+        fake_hub.post(f"/api/groups/{patio}/spotify", json={"uri": mix["uri"]}).status_code == 204
+    )
+    group = next(
+        g for g in fake_hub.get("/api/state").json()["groups"] if g["coordinator_uuid"] == patio
+    )
+    assert (group["transport"], group["track"]["title"]) == ("PLAYING", "Example Mix")
+    assert [e["title"] for e in fake_hub.get(f"/api/groups/{patio}/queue").json()] == [
+        "Example Mix"
+    ]
+
+
+def test_fake_hub_plays_liked_songs_and_queues_them_all(fake_hub, ids):
+    liked = fake_hub.get("/api/spotify/liked").json()["items"]
+    liked += fake_hub.get("/api/spotify/liked?offset=50").json()["items"]
+    patio = ids["Patio"]
+    assert fake_hub.post(f"/api/groups/{patio}/spotify", json={"uri": "liked"}).status_code == 204
+
+    def titles() -> list[str]:
+        return [e["title"] for e in fake_hub.get(f"/api/groups/{patio}/queue").json()]
+
+    _eventually(lambda: len(titles()) == len(liked))
+    assert titles() == [t["title"] for t in liked]

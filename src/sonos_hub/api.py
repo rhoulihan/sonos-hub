@@ -9,7 +9,7 @@ from dataclasses import asdict
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Path, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Path, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
@@ -21,8 +21,10 @@ from starlette.types import Scope
 from sonos_hub import __version__, discovery
 from sonos_hub.config import Settings
 from sonos_hub.discovery import SpeakerInfo
+from sonos_hub.fake_spotify import FakeSpotifyAuth, FakeSpotifyLibrary
 from sonos_hub.gateway import (
     NotSupported,
+    PlayMode,
     SonosGateway,
     SpeakerError,
     SpeakerUnreachable,
@@ -31,6 +33,16 @@ from sonos_hub.gateway import (
 )
 from sonos_hub.guard import HostOriginGuard
 from sonos_hub.model import Station
+from sonos_hub.spotify_auth import SpotifyAuth, http_client
+from sonos_hub.spotify_errors import (
+    SpotifyBusy,
+    SpotifyError,
+    SpotifyForbidden,
+    SpotifyLoginError,
+    SpotifyNotConfigured,
+    SpotifyNotConnected,
+)
+from sonos_hub.spotify_library import Page, SpotifyLibrary
 from sonos_hub.state_hub import StateHub
 from sonos_hub.store import Store
 
@@ -97,6 +109,19 @@ class QueueMoveBody(_Body):
     new_index: QueueIndex  # where the entry ends up, as in a Python list
 
 
+class SpotifyPasteBody(_Body):
+    pasted: str  # the address Spotify sent the browser to, or the code in it
+
+
+class SpotifyPlayBody(_Body):
+    uri: str = Field(min_length=1, max_length=200)  # a Spotify URI, or "liked" for Liked Songs
+    mode: PlayMode = "replace"
+
+
+SpotifyOffset = Annotated[int, Query(ge=0, le=100_000)]  # Spotify pages no further
+SpotifyQuery = Annotated[str, Query(min_length=1, max_length=100, pattern=r"\S")]
+
+
 async def gateway_error(request: Request, exc: Exception) -> JSONResponse:
     """The gateway's errors as JSON: 503 names the unreachable room, 502 the room whose reply
     couldn't be read, 404 the kind of unknown id."""
@@ -114,14 +139,53 @@ async def gateway_error(request: Request, exc: Exception) -> JSONResponse:
     raise exc
 
 
+async def spotify_error(request: Request, exc: Exception) -> JSONResponse:
+    """Spotify's errors as codes, and a failed sign-in with its reason for the user. No other
+    message is sent: none holds a secret, but the code says all the client needs."""
+    match exc:
+        case SpotifyLoginError(reason=reason):
+            return JSONResponse({"error": "spotify_login", "reason": reason}, status_code=422)
+        case SpotifyNotConfigured():
+            return JSONResponse({"error": "spotify_not_configured"}, status_code=409)
+        case SpotifyNotConnected():
+            return JSONResponse({"error": "spotify_not_connected"}, status_code=409)
+        case SpotifyForbidden():
+            return JSONResponse({"error": "spotify_forbidden"}, status_code=409)
+        case SpotifyBusy():
+            return JSONResponse({"error": "spotify_busy"}, status_code=503)
+        case SpotifyError():
+            return JSONResponse({"error": "spotify_error"}, status_code=502)
+    raise exc
+
+
+def _page(page: Page) -> dict[str, Any]:
+    return {"items": [item.to_dict() for item in page["items"]], "next_offset": page["next_offset"]}
+
+
 def create_app(
     gateway: SonosGateway,
     store: Store,
     settings: Settings,
     discover_speakers: DiscoverSpeakers | None = None,
+    spotify_auth: SpotifyAuth | FakeSpotifyAuth | None = None,
+    spotify_library: SpotifyLibrary | FakeSpotifyLibrary | None = None,
 ) -> FastAPI:
     """The hub's API and SPA. `discover_speakers` runs POST /api/discover's search; by default
-    sonos_hub.discovery.discover (multicast, then a subnet scan)."""
+    sonos_hub.discovery.discover (multicast, then a subnet scan).
+
+    `spotify_auth` and `spotify_library` are given together or not at all. By default they are
+    the real ones, for settings.spotify_client_id, on an HTTP client of their own that is closed
+    at shutdown.
+    """
+    if (spotify_auth is None) != (spotify_library is None):
+        raise ValueError("give both spotify_auth and spotify_library, or neither")
+    spotify_http = None
+    if spotify_auth is None or spotify_library is None:
+        spotify_http = http_client()
+        spotify_auth = SpotifyAuth(store, settings.spotify_client_id, spotify_http)
+        spotify_library = SpotifyLibrary(spotify_auth, spotify_http)
+    auth, library = spotify_auth, spotify_library
+    background: set[asyncio.Task[None]] = set()  # Liked Songs being queued after their 204
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -131,8 +195,12 @@ def create_app(
             await hub.start()
             yield
         finally:
+            for task in background:
+                task.cancel()  # not awaited: an add in progress on a speaker can't be stopped
             await hub.stop()
             await run_in_threadpool(gateway.close)
+            if spotify_http is not None:
+                await run_in_threadpool(spotify_http.close)
             store.close()
 
     app = FastAPI(title="Sonos Hub", version=__version__, lifespan=lifespan)
@@ -142,6 +210,7 @@ def create_app(
     app.state.settings = settings
     for error in (SpeakerUnreachable, SpeakerError, UnknownRoom, UnknownItem, NotSupported):
         app.add_exception_handler(error, gateway_error)
+    app.add_exception_handler(SpotifyError, spotify_error)  # and every kind of it
 
     def hub() -> StateHub:
         return app.state.hub
@@ -327,6 +396,96 @@ def create_app(
     @app.delete("/api/groups/{coord}/queue", status_code=204)
     async def clear_queue(coord: str) -> None:
         await command(gateway.clear_queue, coord)
+
+    # -- Spotify -------------------------------------------------------------
+    # The sign-in and the library call Spotify, for up to ~15 s, and the store: plain `def`
+    # routes, so they run in the threadpool, never on the event loop.
+
+    @app.get("/api/spotify/status")
+    def spotify_status() -> dict[str, Any]:
+        return auth.status()
+
+    @app.post("/api/spotify/login")
+    def spotify_login() -> dict[str, str]:
+        return {"url": auth.begin()}
+
+    @app.post("/api/spotify/complete")
+    def spotify_complete(body: SpotifyPasteBody) -> dict[str, str]:
+        return {"display_name": auth.complete(body.pasted)}
+
+    @app.post("/api/spotify/logout", status_code=204)
+    def spotify_logout() -> None:
+        auth.logout()
+
+    @app.get("/api/spotify/recent")
+    def spotify_recent() -> dict[str, Any]:
+        return _page({"items": library.recent(), "next_offset": None})
+
+    @app.get("/api/spotify/playlists")
+    def spotify_playlists(offset: SpotifyOffset = 0) -> dict[str, Any]:
+        return _page(library.playlists(offset))
+
+    @app.get("/api/spotify/albums")
+    def spotify_albums(offset: SpotifyOffset = 0) -> dict[str, Any]:
+        return _page(library.albums(offset))
+
+    @app.get("/api/spotify/liked")
+    def spotify_liked(offset: SpotifyOffset = 0) -> dict[str, Any]:
+        return _page(library.liked(offset))
+
+    @app.get("/api/spotify/search")
+    def spotify_search(q: SpotifyQuery) -> dict[str, list[dict[str, Any]]]:
+        found = library.search(q.strip())
+        return {kind: [item.to_dict() for item in items] for kind, items in found.items()}
+
+    @app.post("/api/groups/{coord}/spotify", status_code=204)
+    async def play_spotify(coord: str, body: SpotifyPlayBody) -> None:
+        """Play a Spotify URI on the group, or Liked Songs (uri "liked"), which has no URI: its
+        newest 100 songs that can play. Of those, `replace` plays the first before the 204 and
+        queues the rest after it; `next` and `end` queue them all after it."""
+        if body.uri != "liked":
+            await command(gateway.play_spotify, coord, [body.uri], body.mode)
+            return
+        uris = await run_in_threadpool(library.liked_uris)
+        if not uris:
+            raise NotSupported("no liked songs to play")
+        if body.mode == "replace":
+            await command(gateway.play_spotify, coord, uris[:1], "replace")
+            queue_liked(coord, uris[1:], "end", len(uris), queued=1)
+        else:
+            check_reachable(coord)  # what fails after the 204 can only be logged
+            queue_liked(coord, uris, body.mode, len(uris), queued=0)
+
+    def check_reachable(uuid: str) -> None:
+        """UnknownRoom or SpeakerUnreachable, as the latest state has it, for room `uuid` and the
+        coordinator of its group; nothing before the first reading."""
+        if not hub().ready:
+            return
+        state = hub().state
+        if uuid not in state.rooms:
+            raise UnknownRoom(uuid)
+        leader = next((g.coordinator_uuid for g in state.groups if uuid in g.room_uuids), uuid)
+        if not state.rooms[leader].online:
+            raise SpeakerUnreachable(state.rooms[leader].name)
+
+    def queue_liked(coord: str, uris: list[str], mode: PlayMode, total: int, queued: int) -> None:
+        """Queue `uris` (Liked Songs, `queued` of `total` already in) on the group in the
+        background, ~100 adds taking a while; the outcome is logged, never raised."""
+
+        async def run() -> None:
+            added = 0
+            try:
+                if uris:
+                    added = await call(gateway.play_spotify, coord, uris, mode)
+            except Exception as e:  # noqa: BLE001
+                # A gateway's errors name rooms and counts, never a URI.
+                _LOG.warning("queueing liked tracks failed after %d of %d: %r", queued, total, e)
+                return
+            _LOG.info("queued %d of %d liked tracks", queued + added, total)
+
+        task = asyncio.create_task(run())
+        background.add(task)
+        task.add_done_callback(background.discard)
 
     # -- the SPA -----------------------------------------------------------
 

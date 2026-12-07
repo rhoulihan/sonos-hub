@@ -28,7 +28,8 @@ from sonos_hub.spotify_errors import (
 from sonos_hub.store import SpotifyAuthRow
 
 CLIENT_ID = "example-client-id"
-CODE = "AQ-code-secret-1-placeholder"  # the code Spotify's consent page hands back, in the callback address
+# The code Spotify's consent page hands back, in the callback address (real ones are far longer).
+CODE = "AQ-code-secret-1-placeholder"
 START = datetime(2026, 12, 7, 12, tzinfo=UTC).timestamp()
 
 

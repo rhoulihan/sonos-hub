@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from sonos_hub.api import create_app
 from sonos_hub.config import Settings
 from sonos_hub.fake_gateway import FakeGateway
+from sonos_hub.fake_spotify import FakeSpotifyAuth, FakeSpotifyLibrary
 from sonos_hub.gateway import SonosGateway
 from sonos_hub.soco_gateway import SocoGateway
 from sonos_hub.store import Store
@@ -21,13 +22,25 @@ def build_gateway(settings: Settings, store: Store) -> SonosGateway:
 
 
 def build_app(settings: Settings) -> FastAPI:
-    """The hub. In FAKE mode it is the placeholder home in memory, Discover included: FAKE mode
-    never touches the network."""
+    """The hub. In FAKE mode it is the placeholder home in memory, Discover and Spotify included:
+    FAKE mode never touches the network. Otherwise create_app makes the real Spotify sign-in and
+    library, for settings.spotify_client_id."""
     Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
     store = Store(settings.db_path)
     gateway = build_gateway(settings, store)
-    discover_speakers = gateway.discover if isinstance(gateway, FakeGateway) else None
-    return create_app(gateway, store, settings, discover_speakers=discover_speakers)
+    if not isinstance(gateway, FakeGateway):
+        return create_app(gateway, store, settings)
+    auth = FakeSpotifyAuth()
+    library = FakeSpotifyLibrary(auth)
+    gateway.spotify_titles.update(library.titles())  # FAKE plays show the placeholder titles
+    return create_app(
+        gateway,
+        store,
+        settings,
+        discover_speakers=gateway.discover,
+        spotify_auth=auth,
+        spotify_library=library,
+    )
 
 
 def main() -> None:
