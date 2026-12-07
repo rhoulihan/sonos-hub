@@ -34,7 +34,7 @@ from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from sonos_hub import __version__, art_proxy, discovery
+from sonos_hub import __version__, art_proxy, discovery, tempo
 from sonos_hub.art_proxy import ArtNotAllowed, ArtProxy, ArtUnavailable
 from sonos_hub.config import Settings
 from sonos_hub.discovery import SpeakerInfo
@@ -77,6 +77,14 @@ from sonos_hub.spotify_library import (
 )
 from sonos_hub.state_hub import StateHub
 from sonos_hub.store import Store
+from sonos_hub.tempo import (
+    TEMPO_LOOKUP,
+    DeezerTempo,
+    NoTrack,
+    TempoLookup,
+    TempoService,
+    tempo_lookup_on,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -242,6 +250,19 @@ class QueueMoveBody(_Body):
     new_index: QueueIndex  # where the entry ends up, as in a Python list
 
 
+class BeatBody(_Body):
+    """A tempo tapped on the TAP key, and where a beat fell in the track, in its seconds."""
+
+    bpm: float = Field(ge=40, le=250, allow_inf_nan=False)
+    beat_at_s: float = Field(ge=0, allow_inf_nan=False)
+
+
+class HubSettingsPatch(_Patch):
+    tempo_lookup: bool | None = None  # look up song tempos on Deezer (sends title and artist)
+
+    _no_null = field_validator("tempo_lookup")(_not_null)
+
+
 class SpotifyPasteBody(_Body):
     pasted: str  # the address Spotify sent the browser to, or the code in it
 
@@ -405,6 +426,11 @@ async def spotify_error(request: Request, exc: Exception) -> JSONResponse:
     raise exc
 
 
+async def no_track(request: Request, exc: Exception) -> JSONResponse:
+    """A tapped beat for a group whose track has no URI: there is no track for it to hold for."""
+    return JSONResponse({"error": "no_track"}, status_code=409)
+
+
 async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     """FastAPI's 422, without each error's `input` and `ctx`: they echo what was sent, and a
     pasted address holds a sign-in code."""
@@ -447,6 +473,7 @@ def create_app(
     spotify_auth: SpotifySignIn | None = None,
     spotify_library: SpotifyReader | None = None,
     art_http: httpx.Client | None = None,
+    tempo_lookup: TempoLookup | None = None,
 ) -> FastAPI:
     """The hub's API and SPA. `discover_speakers` runs POST /api/discover's search; by default
     sonos_hub.discovery.discover (multicast, then a subnet scan).
@@ -457,6 +484,9 @@ def create_app(
 
     `art_http` is the client GET /api/art fetches with; by default art_proxy.http_client(), closed
     at shutdown.
+
+    `tempo_lookup` looks songs' tempos up for the TempoService; by default Deezer's, on
+    tempo.http_client(), closed at shutdown.
     """
     if (spotify_auth is None) != (spotify_library is None):
         raise ValueError("give both spotify_auth and spotify_library, or neither")
@@ -468,6 +498,13 @@ def create_app(
     auth, library = spotify_auth, spotify_library
     own_art_http = art_http is None
     art_client = art_proxy.http_client() if art_http is None else art_http
+    tempo_http = None
+    if tempo_lookup is None:
+        tempo_http = tempo.http_client()
+        tempo_lookup = DeezerTempo(tempo_http).lookup
+    tempos = TempoService(
+        store, tempo_lookup, lambda: tempo_lookup_on(store), lambda: hub().notify()
+    )
     # Liked Songs are queued after their 204, one add at a time, until done, a newer request
     # changes the group's source, queue or rooms, the group changes some other way, or the hub
     # shuts down. Such requests and each add hold the group's lock, so no liked song lands after
@@ -478,7 +515,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        hub = StateHub(gateway, asyncio.get_running_loop())
+        hub = StateHub(gateway, asyncio.get_running_loop(), annotate=tempos.annotate)
         app.state.hub = hub
         try:
             await hub.start()
@@ -488,7 +525,10 @@ def create_app(
             # Each run stops before its next add: this waits for the adds in flight only.
             await asyncio.gather(*background, return_exceptions=True)
             await hub.stop()
+            await run_in_threadpool(tempos.close)
             await run_in_threadpool(gateway.close)
+            if tempo_http is not None:
+                await run_in_threadpool(tempo_http.close)
             if spotify_http is not None:
                 await run_in_threadpool(spotify_http.close)
             if own_art_http:
@@ -503,6 +543,7 @@ def create_app(
     app.state.store = store
     app.state.settings = settings
     app.state.group_requests = requests
+    app.state.tempo = tempos
     app.add_exception_handler(RequestValidationError, validation_error)
     for error in (
         SpeakerUnreachable,
@@ -515,6 +556,7 @@ def create_app(
     ):
         app.add_exception_handler(error, gateway_error)
     app.add_exception_handler(SpotifyError, spotify_error)  # and every kind of it
+    app.add_exception_handler(NoTrack, no_track)
 
     def hub() -> StateHub:
         return app.state.hub
@@ -697,6 +739,28 @@ def create_app(
     async def set_sleep_timer(coord: str, body: SleepBody) -> None:
         """Start the sleep timer, `minutes` from now in place of any running; null cancels it."""
         await command(gateway.set_sleep_timer, coord, body.minutes)
+
+    # -- song tempo: the TAP key, and the hub's settings ---------------------------------------
+
+    @app.post("/api/groups/{coord}/beat", status_code=204)
+    async def tap_beat(coord: str, body: BeatBody) -> None:
+        """The TAP key's tempo and beat for the group of room `coord`: every screen follows it
+        until the track changes or is sought. 409 no_track if the group's track has no URI."""
+        key = await group_key(coord)
+        await run_in_threadpool(tempos.tap, key, body.bpm, body.beat_at_s)
+        await refresh("a tapped beat")
+
+    @app.get("/api/settings")
+    def hub_settings() -> dict[str, Any]:
+        """The hub's own settings: `tempo_lookup`, whether song tempos are looked up on Deezer."""
+        return {"tempo_lookup": tempo_lookup_on(store)}
+
+    @app.patch("/api/settings", status_code=204)
+    async def update_hub_settings(body: HubSettingsPatch) -> None:
+        if body.tempo_lookup is not None:
+            value = "true" if body.tempo_lookup else "false"
+            await run_in_threadpool(store.set_setting, TEMPO_LOOKUP, value)
+        await refresh("a settings change")  # the tempos come or go with the setting
 
     # -- room commands -----------------------------------------------------
 

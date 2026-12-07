@@ -8,7 +8,14 @@ import pytest
 
 from sonos_hub.gateway import UnknownItem
 from sonos_hub.model import RecentPlay, SpotifyItem, Station
-from sonos_hub.store import HISTORY_MAX, PENDING_TTL_S, SCHEMA_VERSION, SpotifyAuthRow, Store
+from sonos_hub.store import (
+    HISTORY_MAX,
+    PENDING_TTL_S,
+    SCHEMA_VERSION,
+    SpotifyAuthRow,
+    Store,
+    TempoRow,
+)
 
 
 def test_upsert_same_uuid_new_ip_updates_not_duplicates(store):
@@ -138,7 +145,7 @@ def _user_version(path) -> int:
 def test_a_new_database_has_the_schema_version(tmp_path):
     path = tmp_path / "hub.db"
     Store(str(path)).close()
-    assert SCHEMA_VERSION == 4 and _user_version(path) == 4
+    assert SCHEMA_VERSION == 5 and _user_version(path) == 5
 
 
 def test_a_database_from_before_the_version_is_kept_and_marked(tmp_path):
@@ -183,7 +190,8 @@ def test_a_version_2_database_gains_the_pair_names_and_keeps_its_rows(tmp_path):
         store.upsert_speaker("RINCON_A", "192.168.1.21", "Living Room", "Play:3")
     with closing(sqlite3.connect(path)) as conn, conn:  # as the version-2 hub left it
         conn.executescript(
-            "DROP TABLE pair_names; DROP TABLE spotify_history; PRAGMA user_version = 2;"
+            "DROP TABLE pair_names; DROP TABLE spotify_history; DROP TABLE tempo_cache;"
+            " DROP TABLE hub_settings; PRAGMA user_version = 2;"
         )
     with closing(Store(str(path))) as store:
         assert store.speaker_rows() == [("RINCON_A", "192.168.1.21", "Living Room", "Play:3")]
@@ -200,7 +208,10 @@ def test_a_version_3_database_gains_the_spotify_history_and_keeps_its_rows(tmp_p
         store.remember_pair_name("RINCON_B", "Den")
         store.save_spotify_auth(_auth())
     with closing(sqlite3.connect(path)) as conn, conn:  # as the version-3 hub left it
-        conn.executescript("DROP TABLE spotify_history; PRAGMA user_version = 3;")
+        conn.executescript(
+            "DROP TABLE spotify_history; DROP TABLE tempo_cache; DROP TABLE hub_settings;"
+            " PRAGMA user_version = 3;"
+        )
     with closing(Store(str(path))) as store:
         assert store.speaker_rows() == [("RINCON_A", "192.168.1.21", "Living Room", "Play:3")]
         assert store.pair_names() == {"RINCON_B": "Den"}
@@ -208,6 +219,36 @@ def test_a_version_3_database_gains_the_spotify_history_and_keeps_its_rows(tmp_p
         assert store.spotify_history() == []
         store.remember_spotify_play(_played(1), 100.0)
         assert store.spotify_history() == [RecentPlay(100.0, _played(1))]
+    assert _user_version(path) == SCHEMA_VERSION
+
+
+def test_a_version_4_database_gains_the_tempo_tables_and_keeps_every_row(tmp_path):
+    path = tmp_path / "hub.db"
+    with closing(Store(str(path))) as store:
+        store.upsert_speaker("RINCON_A", "192.168.1.21", "Living Room", "Play:3")
+        store.add_station("Example FM", "http://radio.example.com/s", None)
+        store.save_spotify_auth(_auth())
+        store.add_pending("state-1", "verifier-1", now=1000.0)
+        store.remember_pair_name("RINCON_B", "Den")
+        store.remember_spotify_play(_played(1), 100.0)
+    with closing(sqlite3.connect(path)) as conn, conn:  # as the version-4 hub left it
+        conn.executescript(
+            "DROP TABLE tempo_cache; DROP TABLE hub_settings; PRAGMA user_version = 4;"
+        )
+    with closing(Store(str(path))) as store:
+        assert store.speaker_rows() == [("RINCON_A", "192.168.1.21", "Living Room", "Play:3")]
+        assert [s.name for s in store.stations()] == ["Example FM"]
+        assert store.spotify_auth() == _auth()
+        assert store.pending_states(now=1000.0) == ["state-1"]
+        assert store.pair_names() == {"RINCON_B": "Den"}
+        assert store.spotify_history() == [RecentPlay(100.0, _played(1))]
+        assert store.tempo("dave brubeck\ttake five") is None
+        assert store.setting("tempo_lookup") is None
+        store.remember_tempo("dave brubeck\ttake five", 172.3, "deezer", 2000.0)
+        store.set_setting("tempo_lookup", "false")
+    with closing(Store(str(path))) as store:
+        assert store.tempo("dave brubeck\ttake five") == TempoRow(172.3, "deezer", 2000.0)
+        assert store.setting("tempo_lookup") == "false"
     assert _user_version(path) == SCHEMA_VERSION
 
 
@@ -407,3 +448,47 @@ def test_spotify_history_survives_reopen(tmp_path):
         store.remember_spotify_play(_played(1), 100.0)
     with closing(Store(path)) as store:
         assert store.spotify_history() == [RecentPlay(100.0, _played(1))]
+
+
+# -- the tempo cache and the hub's settings ------------------------------------------------------
+
+
+def test_a_tempo_is_none_until_remembered(store):
+    assert store.tempo("demo artist\tdemo song 1") is None
+
+
+def test_a_tempo_is_remembered_by_key_a_miss_as_none(store):
+    store.remember_tempo("demo artist\tdemo song 1", 120.0, "deezer", 1000.0)
+    store.remember_tempo("demo artist\tdemo song 2", None, "deezer", 1001.0)
+    assert store.tempo("demo artist\tdemo song 1") == TempoRow(120.0, "deezer", 1000.0)
+    assert store.tempo("demo artist\tdemo song 2") == TempoRow(None, "deezer", 1001.0)
+
+
+def test_a_tempo_remembered_again_replaces_the_one_before(store):
+    store.remember_tempo("demo artist\tdemo song 1", None, "deezer", 1000.0)
+    store.remember_tempo("demo artist\tdemo song 1", 96.5, "tap", 2000.0)
+    assert store.tempo("demo artist\tdemo song 1") == TempoRow(96.5, "tap", 2000.0)
+
+
+def test_tempos_survive_reopen(tmp_path):
+    path = str(tmp_path / "hub.db")
+    with closing(Store(path)) as store:
+        store.remember_tempo("demo artist\tdemo song 1", 120.0, "deezer", 1000.0)
+    with closing(Store(path)) as store:
+        assert store.tempo("demo artist\tdemo song 1") == TempoRow(120.0, "deezer", 1000.0)
+
+
+def test_a_setting_is_none_until_set_then_the_last_value(store):
+    assert store.setting("tempo_lookup") is None
+    store.set_setting("tempo_lookup", "false")
+    store.set_setting("tempo_lookup", "true")
+    assert store.setting("tempo_lookup") == "true"
+    assert store.setting("another") is None
+
+
+def test_settings_survive_reopen(tmp_path):
+    path = str(tmp_path / "hub.db")
+    with closing(Store(path)) as store:
+        store.set_setting("tempo_lookup", "false")
+    with closing(Store(path)) as store:
+        assert store.setting("tempo_lookup") == "false"

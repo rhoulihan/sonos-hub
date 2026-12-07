@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from collections.abc import Coroutine
+import time
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 from sonos_hub.gateway import SonosGateway
@@ -17,6 +18,9 @@ DRIFT_S = 2
 _POSITION = ("position_s", "position_at")
 
 type Message = dict[str, Any]
+# Fills in what the gateway doesn't read (the TempoService's tempos): (the reading, the reading
+# before it, the time) -> the reading as it is kept and pushed.
+type Annotate = Callable[[SystemState, SystemState, float], SystemState]
 
 
 class StateHub:
@@ -29,6 +33,9 @@ class StateHub:
     a reconcile every `reconcile_s` catches whatever no event reported, and is the only reading
     (with the first) that asks speakers that are down whether they are back. Refreshes run one at
     a time, so an older reading never replaces a newer one.
+
+    Each reading goes through `annotate`, if given, in the reading's thread, before it is kept
+    and pushed; one it fails on is kept as read.
     """
 
     def __init__(
@@ -37,11 +44,13 @@ class StateHub:
         loop: asyncio.AbstractEventLoop,
         debounce_s: float = 0.2,
         reconcile_s: float = 60,
+        annotate: Annotate | None = None,
     ) -> None:
         self._gateway = gateway
         self._loop = loop
         self._debounce_s = debounce_s
         self._reconcile_s = reconcile_s
+        self._annotate = annotate
         self._state = SystemState(rooms={}, groups=())
         self._sent = self._state.to_dict()  # the reading last broadcast, as the clients have it
         self._ready = False  # whether a reading has been made
@@ -115,8 +124,19 @@ class StateHub:
         async with self._reading:
             self._queued = None  # this reading has started; later callers need the next one
             probe_down, self._probe_queued = self._probe_queued, False
-            state = await asyncio.to_thread(self._gateway.snapshot, probe_down=probe_down)
+            state = await asyncio.to_thread(self._read, probe_down)
             self._publish(state)
+
+    def _read(self, probe_down: bool) -> SystemState:
+        """A reading of the gateway, annotated (in the reading's thread)."""
+        state = self._gateway.snapshot(probe_down=probe_down)
+        if self._annotate is None:
+            return state
+        try:
+            return self._annotate(state, self._state, time.time())
+        except Exception as e:  # noqa: BLE001 -- the reading stands; the message may hold a title
+            _LOG.warning("annotating a reading failed: %s", type(e).__name__)
+            return state
 
     def _publish(self, state: SystemState) -> None:
         """Keep the reading, and broadcast it unless the clients' last one still holds."""

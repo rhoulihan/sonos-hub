@@ -1,6 +1,6 @@
 """SQLite persistence: the known-speakers cache, the radio station list, the Spotify sign-in, the
-names stereo pairs' right speakers had before they were paired, and what the hub played on
-Spotify."""
+names stereo pairs' right speakers had before they were paired, what the hub played on Spotify,
+the songs' tempos and the hub's own settings."""
 
 import sqlite3
 import threading
@@ -40,6 +40,11 @@ _MIGRATIONS = (
         art_url TEXT, played_at REAL NOT NULL
     );
     """,
+    """
+    CREATE TABLE tempo_cache (key TEXT PRIMARY KEY, bpm REAL, source TEXT NOT NULL, checked_at
+    REAL NOT NULL);
+    CREATE TABLE hub_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    """,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)  # PRAGMA user_version: the number of migrations applied
 
@@ -57,6 +62,16 @@ class SpotifyAuthRow:
     access_expires_at: float
     authorised_at: float  # when the owner signed in: refreshing doesn't move it
     display_name: str
+
+
+@dataclass(frozen=True)
+class TempoRow:
+    """A song's tempo as the cache has it: `bpm` None is a miss (nobody had one), `source` where
+    it came from ("deezer" or "tap"), `checked_at` when (Unix seconds)."""
+
+    bpm: float | None
+    source: str
+    checked_at: float
 
 
 class Store:
@@ -256,6 +271,31 @@ class Store:
 
     def forget_spotify_history(self) -> None:
         self._write("DELETE FROM spotify_history", ())
+
+    # -- song tempos ----------------------------------------------------------
+
+    def tempo(self, key: str) -> TempoRow | None:
+        """The tempo kept for the song `key` (tempo.tempo_key), or None if none is."""
+        rows = self._read("SELECT bpm, source, checked_at FROM tempo_cache WHERE key = ?", (key,))
+        return TempoRow(*rows[0]) if rows else None
+
+    def remember_tempo(self, key: str, bpm: float | None, source: str, at: float) -> None:
+        """Keep the song `key`'s tempo (None: a miss) from `source`, checked at `at`, in place of
+        any kept for it before."""
+        self._write(
+            "INSERT OR REPLACE INTO tempo_cache (key, bpm, source, checked_at) VALUES (?, ?, ?, ?)",
+            (key, bpm, source, at),
+        )
+
+    # -- the hub's settings ----------------------------------------------------
+
+    def setting(self, key: str) -> str | None:
+        """The value set for `key`, or None if it was never set."""
+        rows = self._read("SELECT value FROM hub_settings WHERE key = ?", (key,))
+        return rows[0][0] if rows else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        self._write("INSERT OR REPLACE INTO hub_settings (key, value) VALUES (?, ?)", (key, value))
 
     # -- internals ---------------------------------------------------------
 

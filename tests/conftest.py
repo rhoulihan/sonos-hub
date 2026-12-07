@@ -1,9 +1,11 @@
 import time
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from sonos_hub import tempo
 from sonos_hub.api import create_app
 from sonos_hub.config import Settings
 from sonos_hub.fake_gateway import FakeGateway
@@ -13,6 +15,19 @@ from sonos_hub.store import Store
 @pytest.fixture
 def anyio_backend():
     return "asyncio"  # the StateHub is built on asyncio's loop and queues
+
+
+@pytest.fixture(autouse=True)
+def no_deezer(monkeypatch):
+    """No test can reach Deezer by accident: an app's own tempo client has no network (a test may
+    give the app a lookup of its own, or patch tempo.http_client again)."""
+
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("tests have no network", request=request)
+
+    monkeypatch.setattr(
+        tempo, "http_client", lambda: httpx.Client(transport=httpx.MockTransport(offline))
+    )
 
 
 @pytest.fixture

@@ -13,6 +13,7 @@ from sonos_hub.fake_spotify import FakeSpotifyAuth, FakeSpotifyLibrary
 from sonos_hub.gateway import SonosGateway
 from sonos_hub.soco_gateway import SocoGateway
 from sonos_hub.store import Store
+from sonos_hub.tempo import FakeTempo
 
 _LOG = logging.getLogger(__name__)
 
@@ -26,10 +27,10 @@ def build_gateway(settings: Settings, store: Store) -> SonosGateway:
 
 
 def build_app(settings: Settings) -> FastAPI:
-    """The hub. In FAKE mode it is the placeholder home in memory, Discover and Spotify included,
-    and its art pass-through has no network: FAKE mode never touches the network. Otherwise
-    create_app makes the real Spotify sign-in and library, for settings.spotify_client_id, and
-    the art pass-through's client."""
+    """The hub. In FAKE mode it is the placeholder home in memory, Discover, Spotify and song
+    tempos included, and its art pass-through has no network: FAKE mode never touches the
+    network. Otherwise create_app makes the real Spotify sign-in and library, for
+    settings.spotify_client_id, the art pass-through's client and the Deezer tempo lookup."""
     Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
     store = Store(settings.db_path)
     gateway = build_gateway(settings, store)
@@ -46,6 +47,7 @@ def build_app(settings: Settings) -> FastAPI:
         spotify_auth=auth,
         spotify_library=library,
         art_http=art_proxy.offline_client(),
+        tempo_lookup=FakeTempo().lookup,
     )
 
 

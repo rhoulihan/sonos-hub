@@ -28,7 +28,7 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-m 'not live'"
-markers = ["live: talks to real Sonos speakers on the LAN (must be silent)"]
+markers = ["live: talks to real Sonos speakers on the LAN, or to Deezer (must be silent)"]
 filterwarnings = [
     "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
 ]

@@ -6,6 +6,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -68,10 +69,10 @@ def _uuid(gateway: FakeGateway, name: str) -> str:
 
 @asynccontextmanager
 async def running(
-    gateway: FakeGateway, read_once: bool = True, **timing: float
+    gateway: FakeGateway, read_once: bool = True, **options: Any
 ) -> AsyncIterator[StateHub]:
     """A started hub; with `read_once`, once its first reading (in the background) is done."""
-    hub = StateHub(gateway, asyncio.get_running_loop(), **timing)
+    hub = StateHub(gateway, asyncio.get_running_loop(), **options)
     await hub.start()
     try:
         if read_once:
@@ -378,3 +379,53 @@ def test_notify_after_the_loop_closed_is_ignored():
     hub = StateHub(FakeGateway(), loop)
     loop.close()
     hub.notify()  # SoCo's listener thread may deliver one last event during shutdown
+
+
+# -- the annotate hook (the TempoService's) --------------------------------------------------------
+
+
+class Annotations:
+    """An annotate hook: each call kept (the reading, the one before, the time, the thread), each
+    reading returned with every group's bpm set to the call's number; `broken` makes it raise."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[SystemState, SystemState, float, threading.Thread]] = []
+        self.broken = False
+
+    def __call__(self, state: SystemState, prev: SystemState, now: float) -> SystemState:
+        self.calls.append((state, prev, now, threading.current_thread()))
+        if self.broken:
+            raise KeyError("Demo Song 1")  # its message would hold a title
+        bpm = float(len(self.calls))
+        return replace(state, groups=tuple(replace(g, bpm=bpm) for g in state.groups))
+
+
+async def test_each_reading_is_annotated_in_the_reading_thread_before_it_is_kept_and_pushed():
+    g = FakeGateway()
+    annotate = Annotations()
+    hub = StateHub(g, asyncio.get_running_loop(), debounce_s=60, annotate=annotate)
+    q = hub.subscribe()
+    before = time.time()
+    await hub.start()
+    try:
+        await until(lambda: hub.ready)
+        await hub.refresh()  # the same reading, annotated again: a change
+        [(first, empty, at, thread), (_, prev, _, _)] = annotate.calls
+        assert first == g.snapshot() and empty == SystemState(rooms={}, groups=())
+        assert before <= at <= time.time()
+        assert thread is not threading.current_thread()  # not the event loop's
+        assert prev == replace(first, groups=tuple(replace(x, bpm=1.0) for x in first.groups))
+        assert {x.bpm for x in hub.state.groups} == {2.0}
+        pushed = [m["state"]["groups"][0]["bpm"] for m in drain(q)]
+        assert pushed == [1.0, 2.0]
+    finally:
+        await hub.stop()
+
+
+async def test_a_reading_whose_annotation_fails_is_kept_as_read(caplog):
+    g = FakeGateway()
+    annotate = Annotations()
+    annotate.broken = True
+    async with running(g, annotate=annotate) as hub:
+        assert hub.state == g.snapshot()
+    assert "KeyError" in caplog.text and "Demo Song" not in caplog.text
