@@ -4,8 +4,9 @@
 network replaces the day-to-day use of the Sonos S1 app: every phone, PC and TV browser gets a live
 view of every room, with play/pause, volume, grouping, Favorites, radio, your Spotify library, the
 queue, room settings and alarms, all on a black studio rack with an amber dot-matrix display. No
-cloud, no accounts: Spotify is optional and needs only a Client ID of your own, and the display's
-song-tempo lookup on Deezer needs no key and can be turned off.
+account and no cloud of its own: the hub goes online only to Spotify (optional, with a Client ID of
+your own), to Deezer for song tempos (no key; it can be turned off), and for the display's cover
+art and station logos. Nothing else leaves your home.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
@@ -161,14 +162,16 @@ phone's keyboard, paste and screen readers work as usual.
 **TAP locks the beat.** The bars run at the song's tempo, but on their own they can't land on the
 beat: Deezer gives no beat position, and the speakers report where a song is only to the second. Tap
 **TAP** on the beat 4 or more times: the bars lock to your taps on every screen, the TV too, until the
-song changes or you jump to another point in it. The hub keeps your tempo for the song, so taps also
-cover songs Deezer doesn't know.
+song pauses or changes, or you jump to another point in it. Your taps set the song's tempo too when
+Deezer has none for it or clearly disagrees (by more than 8 %, and not just by half or double); the
+hub keeps that tempo for the song. TAP works with TEMPO LOOKUP off.
 
 **Tempo and privacy.** To find a song's tempo, the hub sends the title and artist of the song playing
 to [Deezer](https://www.deezer.com/)'s public API, which needs no account or key. The answer, or that
 Deezer had none, is kept in `data/hub.db`, so a song is asked about once (one Deezer didn't know, again
-after 30 days). **Settings › Display › TEMPO LOOKUP** turns it off: the hub stops asking, and the bars
-fall back to a generic animation.
+after 30 days). **Settings › Display › TEMPO LOOKUP** turns it off: the hub stops asking and shows no
+tempo of Deezer's. Songs whose tempo you tapped keep it; the others' bars fall back to a generic
+animation.
 
 **Easy on the device.** The display repaints at most 20 times a second (10 on a TV), only when its
 dots change, and not at all while the page is hidden. With your system's reduce-motion setting on,
@@ -192,9 +195,10 @@ The hub is one Python process:
   play, the hub hands the group's coordinator a Spotify link through Sonos's ShareLink; the speaker
   adds it to its queue and streams it with the Spotify account linked in the Sonos app. No audio
   passes through the hub.
-- **Song tempos** (unless you turn them off): when a group's song changes, the hub looks up its tempo
-  on Deezer in the background and sends it with the group, so every screen's spectrum bars pulse at
-  it. A beat tapped on **TAP** goes to the hub too, which passes it to every screen.
+- **Song tempos**: when a group's song changes, the hub looks up its tempo on Deezer in the
+  background (unless you turn that off) and sends it with the group, so every screen's spectrum bars
+  pulse at it. A beat tapped on **TAP** goes to the hub too, timed by the hub's clock, and every
+  screen's bars lock to it.
 - **Art for the display.** A browser won't let a page read the pixels of an image from another
   address, so the display's cover art comes through the hub's art pass-through, `/api/art`. It
   fetches only from your speakers, Spotify's image servers and your stations' logos.
