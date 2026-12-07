@@ -3,6 +3,7 @@ import contextlib
 import logging
 import os
 import threading
+from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -185,7 +186,14 @@ def create_app(
         spotify_auth = SpotifyAuth(store, settings.spotify_client_id, spotify_http)
         spotify_library = SpotifyLibrary(spotify_auth, spotify_http)
     auth, library = spotify_auth, spotify_library
-    background: set[asyncio.Task[None]] = set()  # Liked Songs being queued after their 204
+    # Liked Songs are queued after their 204, one add at a time, until done, a newer request
+    # changes the group's source or queue, or the hub shuts down. Per group (by coordinator):
+    # the number of such requests so far, and a lock each of them and each add holds, so no
+    # liked song lands after a newer request.
+    background: set[asyncio.Task[None]] = set()
+    generations: defaultdict[str, int] = defaultdict(int)
+    group_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+    stopping = threading.Event()  # set at shutdown
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -195,8 +203,9 @@ def create_app(
             await hub.start()
             yield
         finally:
-            for task in background:
-                task.cancel()  # not awaited: an add in progress on a speaker can't be stopped
+            stopping.set()
+            # Each run stops before its next add: this waits for the adds in flight only.
+            await asyncio.gather(*background, return_exceptions=True)
             await hub.stop()
             await run_in_threadpool(gateway.close)
             if spotify_http is not None:
@@ -242,6 +251,27 @@ def create_app(
         """
         await call(action, *args)
         await refresh("a command")
+
+    def leader(uuid: str) -> str:
+        """The coordinator of room `uuid`'s group as the latest state has it; else `uuid`."""
+        return next((g.coordinator_uuid for g in hub().state.groups if uuid in g.room_uuids), uuid)
+
+    def newer_request(coord: str) -> tuple[str, int]:
+        """Count a request that changes the group's source or queue, which stops Liked Songs
+        being queued for it; the group's key and its new count."""
+        key = leader(coord)
+        generations[key] += 1
+        return key, generations[key]
+
+    async def source_command(
+        action: Callable[..., None], coord: str, *args: object
+    ) -> tuple[str, int]:
+        """`command` for one that changes the group's source or queue: sent once the add in
+        flight for Liked Songs being queued is done, after which they stop. As newer_request."""
+        key, generation = newer_request(coord)
+        async with group_locks[key]:
+            await command(action, coord, *args)
+        return key, generation
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -343,7 +373,7 @@ def create_app(
 
     @app.post("/api/groups/{coord}/favorite", status_code=204)
     async def play_favorite(coord: str, body: FavoriteBody) -> None:
-        await command(gateway.play_favorite, coord, body.id)
+        await source_command(gateway.play_favorite, coord, body.id)
 
     # The store's calls are quick SQLite statements: plain `def` routes run in the threadpool.
 
@@ -373,7 +403,7 @@ def create_app(
     @app.post("/api/groups/{coord}/station", status_code=204)
     async def play_station(coord: str, body: StationRef) -> None:
         st = await run_in_threadpool(station, body.id)
-        await command(gateway.play_uri, coord, st.url, st.name, True)
+        await source_command(gateway.play_uri, coord, st.url, st.name, True)
 
     # -- the queue of the room's group -------------------------------------
 
@@ -383,7 +413,7 @@ def create_app(
 
     @app.post("/api/groups/{coord}/queue/play", status_code=204)
     async def play_from_queue(coord: str, body: QueueIndexBody) -> None:
-        await command(gateway.play_from_queue, coord, body.index)
+        await source_command(gateway.play_from_queue, coord, body.index)
 
     @app.post("/api/groups/{coord}/queue/move", status_code=204)
     async def move_in_queue(coord: str, body: QueueMoveBody) -> None:
@@ -395,7 +425,7 @@ def create_app(
 
     @app.delete("/api/groups/{coord}/queue", status_code=204)
     async def clear_queue(coord: str) -> None:
-        await command(gateway.clear_queue, coord)
+        await source_command(gateway.clear_queue, coord)
 
     # -- Spotify -------------------------------------------------------------
     # The sign-in and the library call Spotify, for up to ~15 s, and the store: plain `def`
@@ -444,44 +474,69 @@ def create_app(
         newest 100 songs that can play. Of those, `replace` plays the first before the 204 and
         queues the rest after it; `next` and `end` queue them all after it."""
         if body.uri != "liked":
-            await command(gateway.play_spotify, coord, [body.uri], body.mode)
+            await source_command(gateway.play_spotify, coord, [body.uri], body.mode)
             return
         uris = await run_in_threadpool(library.liked_uris)
         if not uris:
             raise NotSupported("no liked songs to play")
         if body.mode == "replace":
-            await command(gateway.play_spotify, coord, uris[:1], "replace")
-            queue_liked(coord, uris[1:], "end", len(uris), queued=1)
+            group = await source_command(gateway.play_spotify, coord, uris[:1], "replace")
+            queue_liked(coord, group, uris[1:], "end", len(uris), queued=1)
         else:
             check_reachable(coord)  # what fails after the 204 can only be logged
-            queue_liked(coord, uris, body.mode, len(uris), queued=0)
+            queue_liked(coord, newer_request(coord), uris, body.mode, len(uris), queued=0)
 
     def check_reachable(uuid: str) -> None:
         """UnknownRoom or SpeakerUnreachable, as the latest state has it, for room `uuid` and the
         coordinator of its group; nothing before the first reading."""
         if not hub().ready:
             return
-        state = hub().state
-        if uuid not in state.rooms:
+        rooms = hub().state.rooms
+        if uuid not in rooms:
             raise UnknownRoom(uuid)
-        leader = next((g.coordinator_uuid for g in state.groups if uuid in g.room_uuids), uuid)
-        if not state.rooms[leader].online:
-            raise SpeakerUnreachable(state.rooms[leader].name)
+        coordinator = leader(uuid)
+        if not rooms[coordinator].online:
+            raise SpeakerUnreachable(rooms[coordinator].name)
 
-    def queue_liked(coord: str, uris: list[str], mode: PlayMode, total: int, queued: int) -> None:
+    def queue_liked(
+        coord: str,
+        group: tuple[str, int],
+        uris: list[str],
+        mode: PlayMode,
+        total: int,
+        queued: int,
+    ) -> None:
         """Queue `uris` (Liked Songs, `queued` of `total` already in) on the group in the
-        background, ~100 adds taking a while; the outcome is logged, never raised."""
+        background, one add at a time, while the hub isn't shutting down and the group's count
+        of requests is still the one in `group` (its key and count, from newer_request). The
+        outcome is logged, never raised.
+
+        `next` adds the last first, each right after the current track, so they keep their order
+        (unless the current track changes meanwhile; stopped early, the last ones are in). A song
+        the speaker refuses is skipped."""
+        key, generation = group
 
         async def run() -> None:
-            added = 0
-            try:
-                if uris:
-                    added = await call(gateway.play_spotify, coord, uris, mode)
-            except Exception as e:  # noqa: BLE001
-                # A gateway's errors name rooms and counts, never a URI.
-                _LOG.warning("queueing liked tracks failed after %d of %d: %r", queued, total, e)
-                return
-            _LOG.info("queued %d of %d liked tracks", queued + added, total)
+            added = queued
+            for uri in reversed(uris) if mode == "next" else uris:
+                async with group_locks[key]:
+                    if stopping.is_set() or generations[key] != generation:
+                        why = "shutting down" if stopping.is_set() else "newer request"
+                        _LOG.info(
+                            "stopped queuing liked tracks: %s (%d of %d queued)", why, added, total
+                        )
+                        return
+                    try:
+                        added += await call(gateway.play_spotify, coord, [uri], mode)
+                    except NotSupported:
+                        continue
+                    except Exception as e:  # noqa: BLE001
+                        # A gateway's errors name rooms and counts, never a URI.
+                        _LOG.warning(
+                            "queueing liked tracks failed after %d of %d: %r", added, total, e
+                        )
+                        return
+            _LOG.info("queued %d of %d liked tracks", added, total)
 
         task = asyncio.create_task(run())
         background.add(task)

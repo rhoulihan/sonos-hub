@@ -9,8 +9,10 @@ import base64
 import hashlib
 import json
 import logging
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
@@ -21,6 +23,7 @@ from fastapi.testclient import TestClient
 from sonos_hub import api as api_module
 from sonos_hub.api import create_app
 from sonos_hub.main import build_app
+from sonos_hub.model import QueueItem
 from sonos_hub.spotify_auth import AUTHORIZE_URL, ME_URL, TOKEN_URL, SpotifyAuth
 from sonos_hub.spotify_library import SpotifyLibrary
 
@@ -495,12 +498,21 @@ def test_liked_songs_play_the_first_now_and_queue_the_rest_after(signed_in, ids,
     _eventually(lambda: "queued 2 of 2 liked tracks" in caplog.text)
 
 
-@pytest.mark.parametrize("mode", ["next", "end"])
-def test_liked_songs_as_next_or_at_the_end_are_queued_after_the_204(signed_in, ids, fake, mode):
+@pytest.mark.parametrize(
+    ("mode", "order"),
+    [("next", [SONG_1, SONG_4, "A", "B"]), ("end", ["A", "B", SONG_1, SONG_4])],
+)
+def test_liked_songs_as_next_or_at_the_end_are_queued_one_by_one_after_the_204(
+    signed_in, ids, fake, caplog, mode, order
+):
+    caplog.set_level(logging.INFO, logger="sonos_hub.api")
     patio = ids["Patio"]
+    fake.queues[patio] = [QueueItem(i, t, None, None) for i, t in enumerate("AB")]
     r = signed_in.post(f"/api/groups/{patio}/spotify", json={"uri": "liked", "mode": mode})
     assert r.status_code == 204
-    _eventually(lambda: fake.calls == [("play_spotify", patio, [SONG_1, SONG_4], mode)])
+    _eventually(lambda: "queued 2 of 2 liked tracks" in caplog.text)
+    assert [e.title for e in fake.queue(patio)] == order  # titled by URI: no titles given
+    assert all(len(uris) == 1 for _, _, uris, _ in fake.calls)  # each add on its own
 
 
 def test_liked_songs_ask_spotify_for_the_newest_100_that_can_play(signed_in, ids, spotify):
@@ -510,12 +522,26 @@ def test_liked_songs_ask_spotify_for_the_newest_100_that_can_play(signed_in, ids
     assert request.url.params["market"] == "from_token"
 
 
-def test_liked_songs_failing_in_the_background_are_logged_not_raised(signed_in, ids, fake, caplog):
+def test_a_liked_song_the_speaker_refuses_is_skipped(signed_in, ids, fake, caplog):
     caplog.set_level(logging.INFO, logger="sonos_hub.api")
     fake.spotify_refused.add(SONG_4)
     patio = ids["Patio"]
     assert signed_in.post(f"/api/groups/{patio}/spotify", json={"uri": "liked"}).status_code == 204
-    _eventually(lambda: "liked tracks" in caplog.text and "failed" in caplog.text)
+    _eventually(lambda: "queued 1 of 2 liked tracks" in caplog.text)
+    assert [entry.title for entry in fake.queue(patio)] == [SONG_1]
+
+
+def test_liked_songs_failing_in_the_background_are_logged_not_raised(
+    signed_in, ids, fake, caplog, monkeypatch
+):
+    caplog.set_level(logging.INFO, logger="sonos_hub.api")
+    held = Held(fake, monkeypatch)
+    patio = ids["Patio"]
+    assert signed_in.post(f"/api/groups/{patio}/spotify", json={"uri": "liked"}).status_code == 204
+    fake.offline.add(patio)  # unplugged after the first song started
+    held.let_one()
+    _eventually(lambda: "queueing liked tracks failed after 1 of 2" in caplog.text)
+    fake.offline.discard(patio)
     assert [entry.title for entry in fake.queue(patio)] == [SONG_1]
     assert "demotrack" not in caplog.text  # no URI in the log
 
@@ -544,6 +570,152 @@ def test_liked_songs_for_the_background_check_the_room_first(signed_in, ids, fak
     r = signed_in.post(f"/api/groups/{ids['Den']}/spotify", json=body)  # Living Room leads Den
     assert (r.status_code, r.json()) == (503, {"error": "unreachable", "room": "Living Room"})
     assert [c for c in fake.calls if c[0] == "play_spotify"] == []
+
+
+# -- a newer request, or shutdown, stops Liked Songs being queued ----------------------------------
+
+LIKED_PREFIX = "spotify:track:demotrack"  # every liked song's URI here, real stack and FAKE
+
+
+def _liked_add(call: tuple) -> bool:
+    """Whether a gateway call is one of Liked Songs' background adds."""
+    return (
+        call[0] == "play_spotify" and call[3] != "replace" and call[2][0].startswith(LIKED_PREFIX)
+    )
+
+
+class Held:
+    """The gateway's play_spotify, with each of Liked Songs' background adds held until
+    `let_one()`: a speaker slow to add. `started` and `finished` count the held adds."""
+
+    def __init__(self, gateway, monkeypatch) -> None:
+        self._tokens = threading.Semaphore(0)
+        self.started = self.finished = 0
+        real = gateway.play_spotify
+
+        def play_spotify(coord: str, uris: list[str], mode: str) -> int:
+            if mode == "replace" or not uris[0].startswith(LIKED_PREFIX):
+                return real(coord, uris, mode)
+            self.started += 1
+            assert self._tokens.acquire(timeout=5), "a held add was never let through"
+            try:
+                return real(coord, uris, mode)
+            finally:
+                self.finished += 1
+
+        monkeypatch.setattr(gateway, "play_spotify", play_spotify)
+
+    def let_one(self) -> None:
+        self._tokens.release()
+
+    def let_all(self) -> None:
+        for _ in range(200):
+            self._tokens.release()
+
+    def while_held[T](self, act: Callable[[], T]) -> T:
+        """`act()` from another thread, the held adds let through one at a time till it is done:
+        whenever it comes, the background run is mid-add or between adds."""
+        with ThreadPoolExecutor(1) as pool:
+            done = pool.submit(act)
+            while not done.done():
+                if self.started > self.finished:
+                    self.let_one()
+                time.sleep(0.01)
+            return done.result()
+
+
+def _newer(c: TestClient, coord: str, what: str) -> tuple[str, ...]:
+    """Send a request that changes the group's source or queue; the gateway call it makes."""
+    url = f"/api/groups/{coord}"
+    match what:
+        case "spotify-replace" | "spotify-next" | "spotify-end":
+            mode = what.removeprefix("spotify-")
+            r = c.post(f"{url}/spotify", json={"uri": MIX, "mode": mode})
+            call = ("play_spotify", coord, [MIX], mode)
+        case "favorite":
+            r = c.post(f"{url}/favorite", json={"id": "FV:2/2"})
+            call = ("play_favorite", coord, "FV:2/2")
+        case "station":
+            st = c.post("/api/stations", json={"name": "Example FM", "url": "http://example.com/s"})
+            r = c.post(f"{url}/station", json={"id": st.json()["id"]})
+            call = ("play_uri", coord, "http://example.com/s", "Example FM", True)
+        case "queue-play":
+            r = c.post(f"{url}/queue/play", json={"index": 0})
+            call = ("play_from_queue", coord, 0)
+        case "queue-clear":
+            r = c.delete(f"{url}/queue")
+            call = ("clear_queue", coord)
+    assert r.status_code == 204, r.text
+    return call
+
+
+@pytest.mark.parametrize(
+    "newer",
+    [
+        "spotify-replace",
+        "spotify-next",
+        "spotify-end",
+        "favorite",
+        "station",
+        "queue-play",
+        "queue-clear",
+    ],
+)
+@pytest.mark.parametrize("mode", ["replace", "next", "end"])
+def test_a_newer_request_for_the_group_stops_liked_songs_being_queued(
+    fake_hub, ids, monkeypatch, caplog, mode, newer
+):
+    caplog.set_level(logging.INFO, logger="sonos_hub.api")
+    gateway = fake_hub.app.state.gateway
+    held = Held(gateway, monkeypatch)
+    living, den = ids["Living Room"], ids["Den"]
+    r = fake_hub.post(f"/api/groups/{living}/spotify", json={"uri": "liked", "mode": mode})
+    assert r.status_code == 204
+    _eventually(lambda: held.started == 1)  # the run is mid-add
+    # Sent to Den, which Living Room leads: the same group, so the same run is stopped.
+    call = held.while_held(lambda: _newer(fake_hub, den, newer))
+    held.let_all()
+    _eventually(lambda: "stopped queuing liked tracks: newer request" in caplog.text)
+    after = gateway.calls[gateway.calls.index(call) + 1 :]
+    assert not any(_liked_add(c) for c in after)
+    assert len([c for c in gateway.calls if _liked_add(c)]) < 74
+    if newer == "spotify-replace":
+        titles = [e["title"] for e in fake_hub.get(f"/api/groups/{living}/queue").json()]
+        assert titles == ["Example Mix"]  # no liked song after the playlist
+
+
+def test_a_request_for_another_group_leaves_liked_songs_being_queued(
+    fake_hub, ids, monkeypatch, caplog
+):
+    caplog.set_level(logging.INFO, logger="sonos_hub.api")
+    gateway = fake_hub.app.state.gateway
+    held = Held(gateway, monkeypatch)
+    patio = ids["Patio"]
+    assert fake_hub.post(f"/api/groups/{patio}/spotify", json={"uri": "liked"}).status_code == 204
+    _eventually(lambda: held.started == 1)
+    held.while_held(lambda: _newer(fake_hub, ids["Living Room"], "spotify-replace"))
+    held.let_all()
+    _eventually(lambda: "queued 75 of 75 liked tracks" in caplog.text)
+    assert "stopped" not in caplog.text
+
+
+def test_shutdown_waits_for_the_add_in_flight_only(settings, monkeypatch, caplog, read_once):
+    caplog.set_level(logging.INFO, logger="sonos_hub.api")
+    app = build_app(settings)
+    gateway = app.state.gateway
+    held = Held(gateway, monkeypatch)
+    close = gateway.close
+    monkeypatch.setattr(gateway, "close", lambda: (gateway.calls.append(("close",)), close()))
+    client = TestClient(app)
+    read_once(client.__enter__())
+    patio = next(u for u, r in gateway.snapshot().rooms.items() if r.name == "Patio")
+    assert client.post(f"/api/groups/{patio}/spotify", json={"uri": "liked"}).status_code == 204
+    _eventually(lambda: held.started == 1)
+    held.while_held(lambda: client.__exit__(None, None, None))
+    assert "stopped queuing liked tracks: shutting down" in caplog.text
+    assert held.started == held.finished  # the add in flight was waited for...
+    assert held.finished < 74  # ...but not the rest
+    assert gateway.calls[-1] == ("close",)  # and the speakers were let go after it
 
 
 # -- the guard -------------------------------------------------------------------------------------
