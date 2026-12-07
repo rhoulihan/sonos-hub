@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="604" viewBox="0 0 960 604" font-family="'Segoe UI',system-ui,-apple-system,sans-serif" role="img" aria-label="Finding speakers, and staying up">
+  <title>Finding speakers, and staying up</title>
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 Z" fill="context-stroke"/>
+    </marker>
+  </defs>
+  <rect width="100%" height="100%" fill="#ffffff"/>
+<text x="24" y="34" font-size="13" fill="#C74634" font-weight="700" text-anchor="start">FINDING SPEAKERS, AND STAYING UP</text>
+<text x="24" y="52" font-size="10.5" fill="#5b6570" text-anchor="start">Discovery runs only when you ask; everything else heals itself.</text>
+<line x1="480" y1="72" x2="480" y2="580" stroke="#dfe3e7" stroke-width="1.4" stroke-dasharray="3 5"/>
+<text x="24" y="84" font-size="11" fill="#334155" font-weight="700" text-anchor="start">DISCOVER, ON DEMAND</text>
+<rect x="24" y="100" width="272" height="48" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="24.8" y="103.0" width="4" height="42" fill="#2563eb"/>
+<text x="162.0" y="120" font-size="11" fill="#1a1a1a" font-weight="700" text-anchor="middle">You tap Discover speakers</text>
+<text x="162.0" y="136" font-size="9.5" fill="#5b6570" text-anchor="middle">Settings → POST /api/discover</text>
+<line x1="160" y1="148" x2="160" y2="174.32" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
+<rect x="24" y="176" width="272" height="48" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="24.8" y="179.0" width="4" height="42" fill="#2563eb"/>
+<text x="162.0" y="196" font-size="11" fill="#1a1a1a" font-weight="700" text-anchor="middle">SSDP multicast</text>
+<text x="162.0" y="212" font-size="9.5" fill="#5b6570" text-anchor="middle">SoCo asks the LAN and waits 2 s</text>
+<line x1="160" y1="224" x2="160" y2="246.32" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
+<polygon points="160,248 244,284 160,320 76,284" fill="#ffffff" stroke="#334155" stroke-width="1.6" stroke-linejoin="round"/>
+<text x="160" y="288" font-size="10" fill="#1a1a1a" font-weight="700" text-anchor="middle">anyone answer?</text>
+<line x1="160" y1="320" x2="160" y2="358.32" stroke="#16a34a" stroke-width="1.6" marker-end="url(#ar)"/>
+<text x="168" y="344" font-size="9.5" fill="#16a34a" text-anchor="start">yes</text>
+<line x1="244" y1="284" x2="318.32" y2="284" stroke="#C74634" stroke-width="1.6" marker-end="url(#ar)"/>
+<text x="282" y="276" font-size="9.5" fill="#C74634" text-anchor="middle">no</text>
+<rect x="320" y="252" width="136" height="64" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="320.8" y="255.0" width="4" height="58" fill="#C74634"/>
+<text x="390" y="272" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Scan the subnet</text>
+<text x="390" y="286" font-size="9" fill="#5b6570" text-anchor="middle">TCP :1400, every host</text>
+<text x="390" y="300" font-size="9" fill="#5b6570" text-anchor="middle">64 at a time</text>
+<line x1="388" y1="316" x2="388" y2="358.32" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
+<rect x="24" y="360" width="432" height="48" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="24.8" y="363.0" width="4" height="42" fill="#334155"/>
+<text x="242.0" y="380" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Read each speaker's device_description.xml</text>
+<text x="242.0" y="396" font-size="9.5" fill="#5b6570" text-anchor="middle">on port 1400: UUID · room name · model</text>
+<line x1="240" y1="408" x2="240" y2="430.32" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
+<rect x="24" y="432" width="432" height="48" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="24.8" y="435.0" width="4" height="42" fill="#334155"/>
+<text x="242.0" y="452" font-size="11" fill="#1a1a1a" font-weight="700" text-anchor="middle">Save to SQLite, keyed by UUID</text>
+<text x="242.0" y="468" font-size="9.5" fill="#5b6570" text-anchor="middle">a speaker found at a new IP updates its row</text>
+<line x1="240" y1="480" x2="240" y2="502.32" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
+<rect x="24" y="504" width="432" height="48" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="24.8" y="507.0" width="4" height="42" fill="#16a34a"/>
+<text x="242.0" y="524" font-size="11" fill="#1a1a1a" font-weight="700" text-anchor="middle">Load the gateway, then refresh</text>
+<text x="242.0" y="540" font-size="9.5" fill="#5b6570" text-anchor="middle">events resubscribed · every screen shows the rooms</text>
+<text x="504" y="84" font-size="11" fill="#334155" font-weight="700" text-anchor="start">AFTER A RESTART</text>
+<rect x="504" y="100" width="128" height="48" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="504.8" y="103.0" width="4" height="42" fill="#334155"/>
+<text x="570.0" y="120" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Hub starts</text>
+<text x="570.0" y="135" font-size="9" fill="#5b6570" text-anchor="middle">restart, redeploy</text>
+<line x1="632" y1="124" x2="654.32" y2="124" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
+<rect x="656" y="100" width="128" height="48" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="656.8" y="103.0" width="4" height="42" fill="#334155"/>
+<text x="722.0" y="120" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Cached speakers</text>
+<text x="722.0" y="135" font-size="9" fill="#5b6570" text-anchor="middle">SQLite, no scan</text>
+<line x1="784" y1="124" x2="806.32" y2="124" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
+<rect x="808" y="100" width="128" height="48" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="808.8" y="103.0" width="4" height="42" fill="#16a34a"/>
+<text x="874.0" y="120" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Read the house</text>
+<text x="874.0" y="135" font-size="9" fill="#5b6570" text-anchor="middle">then subscribe</text>
+<text x="504" y="180" font-size="11" fill="#334155" font-weight="700" text-anchor="start">A SPEAKER DROPS OFF</text>
+<rect x="504" y="196" width="200" height="52" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="504.8" y="199.0" width="4" height="46" fill="#C74634"/>
+<text x="606" y="217" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Doesn't answer in 3 s</text>
+<text x="606" y="233" font-size="9.5" fill="#5b6570" text-anchor="middle">shown offline, marked down</text>
+<rect x="736" y="196" width="200" height="52" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="736.8" y="199.0" width="4" height="46" fill="#334155"/>
+<text x="838" y="217" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Readings skip it</text>
+<text x="838" y="233" font-size="9.5" fill="#5b6570" text-anchor="middle">no 3 s wait on each refresh</text>
+<rect x="736" y="288" width="200" height="52" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="736.8" y="291.0" width="4" height="46" fill="#2563eb"/>
+<text x="838" y="309" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Reconcile, every 60 s</text>
+<text x="838" y="325" font-size="9.5" fill="#5b6570" text-anchor="middle">asks again after a 30 s back-off</text>
+<rect x="504" y="288" width="200" height="52" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="504.8" y="291.0" width="4" height="46" fill="#16a34a"/>
+<text x="606" y="309" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">It answers</text>
+<text x="606" y="325" font-size="9.5" fill="#5b6570" text-anchor="middle">back online, resubscribed</text>
+<line x1="704" y1="222" x2="734.32" y2="222" stroke="#C74634" stroke-width="1.6" marker-end="url(#ar)"/>
+<line x1="800" y1="248" x2="800" y2="286.32" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
+<line x1="900" y1="288" x2="900" y2="249.68" stroke="#C74634" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+<text x="892" y="272" font-size="9" fill="#C74634" text-anchor="end">still down</text>
+<line x1="736" y1="314" x2="705.68" y2="314" stroke="#16a34a" stroke-width="1.6" marker-end="url(#ar)"/>
+<text x="504" y="364" font-size="9.5" fill="#5b6570" text-anchor="start">UPnP subscriptions last 10 min and renew themselves; one that lapses</text>
+<text x="504" y="378" font-size="9.5" fill="#5b6570" text-anchor="start">(say, a rebooted speaker) is remade at the next refresh: self-healing.</text>
+<text x="504" y="410" font-size="11" fill="#334155" font-weight="700" text-anchor="start">A BROWSER'S CONNECTION</text>
+<rect x="504" y="424" width="200" height="52" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="504.8" y="427.0" width="4" height="46" fill="#16a34a"/>
+<text x="606" y="445" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Nothing for 45 s?</text>
+<text x="606" y="461" font-size="9.5" fill="#5b6570" text-anchor="middle">reconnect at once</text>
+<rect x="736" y="424" width="200" height="52" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="736.8" y="427.0" width="4" height="46" fill="#C74634"/>
+<text x="838" y="445" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Socket closed</text>
+<text x="838" y="461" font-size="9.5" fill="#5b6570" text-anchor="middle">or a connect failed</text>
+<line x1="796" y1="476" x2="796" y2="498.32" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
+<rect x="504" y="500" width="432" height="44" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="504.8" y="503.0" width="4" height="38" fill="#2563eb"/>
+<text x="522" y="526" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="start">Reconnect after</text>
+<rect x="636" y="509" width="40" height="26" rx="5" ry="5" fill="#f8f8f8" stroke="#334155" stroke-width="1.2"/>
+<text x="656.0" y="526" font-size="10" fill="#334155" font-weight="600" text-anchor="middle">1 s</text>
+<rect x="692" y="509" width="40" height="26" rx="5" ry="5" fill="#f8f8f8" stroke="#334155" stroke-width="1.2"/>
+<text x="712.0" y="526" font-size="10" fill="#334155" font-weight="600" text-anchor="middle">2 s</text>
+<line x1="676" y1="522" x2="690.74" y2="522" stroke="#334155" stroke-width="1.2" marker-end="url(#ar)"/>
+<rect x="748" y="509" width="40" height="26" rx="5" ry="5" fill="#f8f8f8" stroke="#334155" stroke-width="1.2"/>
+<text x="768.0" y="526" font-size="10" fill="#334155" font-weight="600" text-anchor="middle">5 s</text>
+<line x1="732" y1="522" x2="746.74" y2="522" stroke="#334155" stroke-width="1.2" marker-end="url(#ar)"/>
+<rect x="804" y="509" width="44" height="26" rx="5" ry="5" fill="#f8f8f8" stroke="#334155" stroke-width="1.2"/>
+<text x="826.0" y="526" font-size="10" fill="#334155" font-weight="600" text-anchor="middle">10 s</text>
+<line x1="788" y1="522" x2="802.74" y2="522" stroke="#334155" stroke-width="1.2" marker-end="url(#ar)"/>
+<rect x="864" y="509" width="58" height="26" rx="5" ry="5" fill="#f8f8f8" stroke="#334155" stroke-width="1.2"/>
+<text x="893.0" y="526" font-size="10" fill="#334155" font-weight="600" text-anchor="middle">10 s …</text>
+<line x1="848" y1="522" x2="862.74" y2="522" stroke="#334155" stroke-width="1.2" marker-end="url(#ar)"/>
+<text x="504" y="568" font-size="9.5" fill="#5b6570" text-anchor="start">The hub pings after 20 s of quiet, so 45 s of silence means a dead link.</text>
+<text x="504" y="582" font-size="9.5" fill="#5b6570" text-anchor="start">A page shown again (a phone waking up) also reconnects at once.</text>
+</svg>

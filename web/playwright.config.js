@@ -4,6 +4,7 @@ import { defineConfig, devices } from '@playwright/test'
 // so tests share no state and may run in parallel (one port per worker, from 8765).
 export default defineConfig({
   testDir: 'e2e',
+  testIgnore: 'screenshots.spec.js', // npm run screenshots (playwright.screenshots.config.js)
   globalSetup: './e2e/global-setup.js',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
