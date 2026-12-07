@@ -3,6 +3,7 @@
  * the group it follows (lib/focus.js): a screen's context lines, a knob's readout, a one-field
  * form, and its mode while a group is shown. Any screen may set them.
  */
+import { toast } from './toast.svelte.js'
 
 /** The display's modes while it shows a group, in DISP order. */
 export const MODES = Object.freeze(['now', 'spectrum', 'clock'])
@@ -69,13 +70,24 @@ export const display = {
   },
   /**
    * Open a one-field form in the display: {title, value, maxLength, kind: 'text' | 'search',
-   * onInput(value), onSave(value), onCancel()}. It replaces any form open. Save hands the value
-   * to onSave, which closes the form (with the returned close()) once the value is taken: a
-   * failed save leaves it open. Cancel closes it, then calls onCancel.
+   * onInput(value), onSave(value), onCancel()}. It replaces any form open. Save (Enter, or the
+   * SAVE key; ENTER on a search) hands the value to onSave, which closes the form (with the
+   * returned close()) once the value is taken: a failed save leaves it open, and its error
+   * message (toast.report) shows in the form's title line. Cancel closes it, then calls onCancel.
+   * The form keeps `over`, the message showing as it opened: an older one, not the form's.
    * @returns {() => void} close(): closes this form, if it is still the one open.
    */
   openForm({ title, value: initial = '', maxLength, kind = 'text', onInput, onSave, onCancel }) {
-    const opened = { title, value: initial ?? '', maxLength, kind, onInput, onSave, onCancel }
+    const opened = {
+      title,
+      value: initial ?? '',
+      maxLength,
+      kind,
+      onInput,
+      onSave,
+      onCancel,
+      over: toast.message,
+    }
     form = opened
     return () => {
       if (form === opened) form = null

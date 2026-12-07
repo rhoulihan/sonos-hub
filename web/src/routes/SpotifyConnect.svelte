@@ -4,16 +4,21 @@
   //
   // Signing in without HTTPS: Spotify sends the browser back to http://127.0.0.1:8888/callback,
   // where nothing answers, so the browser shows an error page whose address holds the sign-in
-  // code. The user pastes that address here and the hub, which began the sign-in, finishes it.
+  // code. The user pastes that address into the display, a PASTE ADDRESS form that opens with the
+  // steps (lib/display.svelte.js), and SAVE hands it to the hub, which began the sign-in and
+  // finishes it. A refusal is said as an error message, which the display shows in the form's
+  // title line while the form stays open with the paste; it goes when the steps close.
   //
   // Spotify opens from a link the user follows, not from window.open() once login() answers:
   // a window opened after an await is blocked by Safari and by Chrome 69 (the TV), and one opened
   // blank beforehand is left behind when login() fails. The steps are also read before leaving.
   //
   // The paste is a secret (it holds the code): it goes to the hub and nowhere else, never into a
-  // toast, the log or a message, and the box is emptied once the sign-in is done or dropped.
-  import { onMount, tick } from 'svelte'
+  // toast, the log or a message, and the box is emptied (the form closed) once the sign-in is
+  // done or dropped, or the page goes.
+  import { onDestroy, onMount, tick } from 'svelte'
   import * as api from '../lib/api.js'
+  import { display } from '../lib/display.svelte.js'
   import { errorText, spotifyStatus } from '../lib/format.js'
   import { trackMounted } from '../lib/mounted.js'
   import { toast } from '../lib/toast.svelte.js'
@@ -28,16 +33,15 @@
   const line = $derived(status && spotifyStatus(status))
 
   let consent = $state(null) // Spotify's consent page for the sign-in begun here, while pasting
-  let pasted = $state('')
-  let problem = $state('') // why the paste didn't sign in
+  let problem = '' // why the paste didn't sign in: the error message said for it
   let starting = $state(false)
   let finishing = $state(false)
   // Which sign-in the steps are for, bumped whenever they close or start again: a reply to an
-  // earlier one (dropped by Cancel or a newer Connect) leaves the steps alone.
+  // earlier one (dropped by CANCEL or a newer Connect) leaves the steps alone.
   let attempt = 0
+  let closeForm = null // closes the PASTE ADDRESS form opened for the steps
   let connectButton = $state()
   let openLink = $state()
-  let pasteBox = $state()
 
   async function load() {
     try {
@@ -57,8 +61,10 @@
     starting = true
     try {
       const { url } = await api.spotifyLogin()
+      if (!mounted()) return // the page has gone: no steps, and no form, for it
       stop() // any earlier sign-in's paste and problem go
       consent = url
+      closeForm = display.openForm({ title: 'PASTE ADDRESS', onSave: finish, onCancel: cancel })
       await tick()
       if (mounted()) openLink?.focus()
     } catch (error) {
@@ -68,22 +74,30 @@
     }
   }
 
-  /** Close the steps; the paste is forgotten, and any Finish still waiting is dropped. */
+  /**
+   * Close the steps: the form (and the paste in it) goes, so does the message of its problem if
+   * it still shows, and any SAVE still waiting is dropped.
+   */
   function stop() {
     attempt += 1
     consent = null
-    pasted = ''
+    closeForm?.()
+    closeForm = null
+    if (problem && toast.kind === 'error' && toast.text === problem) toast.dismiss()
     problem = ''
     finishing = false
   }
+
+  // The page gone: the form goes too, but a SAVE on its way is still said (finish).
+  onDestroy(() => closeForm?.())
 
   function cancel() {
     stop()
     connectButton?.focus()
   }
 
-  async function finish(event) {
-    event.preventDefault()
+  /** SAVE (or Enter) in the form: the paste goes to the hub. */
+  async function finish(pasted) {
     if (finishing) return
     finishing = true
     const mine = attempt
@@ -102,8 +116,9 @@
         toast.show(errorText(error)) // no field to show it on; never the paste
         return
       }
-      problem = errorText(error) // the hub's reason for a refused paste
-      pasteBox?.focus()
+      // The hub's reason for a refused paste: in the form's title line; the field keeps focus.
+      problem = errorText(error)
+      toast.report(error)
     } finally {
       if (mine === attempt) finishing = false
     }
@@ -156,7 +171,7 @@
     {/if}
 
     {#if consent}
-      <form class="steps-form" novalidate onsubmit={finish}>
+      <div class="steps-box">
         <ol class="steps">
           <li class="step">
             Choose Open Spotify, then approve access in the Spotify tab.
@@ -176,32 +191,14 @@
             Your browser then shows an error page at 127.0.0.1 — that's expected.
           </li>
           <li class="step">
-            Copy the whole address from that page's address bar and paste it here.
+            Copy the whole address from that page's address bar, paste it into the display and
+            choose Save.
           </li>
         </ol>
-        <label class="label" for="spotify-pasted">Address from the error page</label>
-        <textarea
-          class="input"
-          id="spotify-pasted"
-          rows="3"
-          autocomplete="off"
-          autocapitalize="off"
-          autocorrect="off"
-          spellcheck="false"
-          aria-invalid={!!problem}
-          aria-describedby={problem ? 'spotify-pasted-problem' : undefined}
-          bind:value={pasted}
-          bind:this={pasteBox}
-        ></textarea>
-        {#if problem}<p class="problem" id="spotify-pasted-problem">{problem}</p>{/if}
-        <div class="form-buttons">
-          <button class="primary finish" type="submit" aria-disabled={finishing}>
-            {#if finishing}<span class="spinner" aria-hidden="true"></span>{/if}
-            Finish connecting
-          </button>
-          <button class="secondary cancel" type="button" onclick={cancel}>Cancel</button>
-        </div>
-      </form>
+        {#if finishing}
+          <p class="hint"><span class="spinner" aria-hidden="true"></span>Connecting…</p>
+        {/if}
+      </div>
     {/if}
   {/if}
 </div>
@@ -276,20 +273,6 @@
     margin-right: 8px;
   }
 
-  /* On a narrow phone Cancel wraps below Finish connecting: the top margins keep them apart. */
-  .form-buttons {
-    margin-top: 8px;
-  }
-
-  .primary.finish,
-  .secondary.cancel {
-    margin-top: 8px;
-  }
-
-  .primary.finish {
-    margin-right: 8px;
-  }
-
   .primary.open {
     display: inline-block;
     line-height: 44px;
@@ -320,7 +303,7 @@
     }
   }
 
-  .steps-form {
+  .steps-box {
     margin-top: 16px;
     padding-top: 16px;
     border-top: 1px solid var(--border);
@@ -338,36 +321,5 @@
   .step-action {
     display: block;
     margin-top: 8px;
-  }
-
-  .label {
-    display: block;
-    margin-bottom: 4px;
-    font-weight: 500;
-  }
-
-  .input {
-    display: block;
-    width: 100%;
-    min-height: 88px;
-    padding: 8px 12px;
-    border: 1px solid var(--muted);
-    border-radius: 10px;
-    background: var(--bg);
-    color: var(--text);
-    font: inherit;
-    font-size: 16px; /* smaller zooms the page in on iOS */
-    word-break: break-all; /* an address is one long word */
-    resize: vertical;
-  }
-
-  .input[aria-invalid='true'] {
-    border: 2px solid var(--danger);
-  }
-
-  .problem {
-    margin: 4px 0 0;
-    color: var(--danger);
-    font-size: 0.9rem;
   }
 </style>

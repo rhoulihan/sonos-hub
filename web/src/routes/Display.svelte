@@ -5,6 +5,11 @@
   // (lib/focus.js) as now playing, spectrum bars or a clock (display.mode, DISP), or else the idle
   // screens: reels, clock and roll call, 3 minutes each.
   //
+  // A message that shows while a form is open takes the form's title line instead of the screen,
+  // and the form stays open. An error (a refused save) holds there until a keystroke in the field
+  // or a tap on the dots dismisses it; its field keeps its text and focus and is marked invalid.
+  // A notice (a search result queued) holds its usual time.
+  //
   // The canvas is decoration (aria-hidden). What it shows is always also in a visually hidden
   // mirror (not live). The role="status" region says only news: a notice, or a change of track or
   // transport on a group shown because of the page or a recent touch (`pinned`), never one shown
@@ -19,17 +24,11 @@
   import { display, layer as layerOf } from '../lib/display.svelte.js'
   import { createArtCache, loadArt } from '../lib/dots/art.js'
   import { tapTempo, tapTimeMs, trackPosition } from '../lib/dots/beat.js'
-  import {
-    clear,
-    createBuffer,
-    drawFitted,
-    drawText,
-    setDot,
-    textWidth,
-  } from '../lib/dots/buffer.js'
+  import { clear, createBuffer } from '../lib/dots/buffer.js'
   import {
     clockFrame,
     contextFrame,
+    formFrame,
     messageFrame,
     nowPlayingFrame,
     reelsFrame,
@@ -66,6 +65,14 @@
     }),
   )
   const canTap = $derived(Boolean(track?.uri))
+  // A message that showed while the form is open (not one already showing as it opened): it
+  // takes the form's title line.
+  const formMessage = $derived(
+    display.form && toast.message && toast.message !== display.form.over ? toast.message : null,
+  )
+  const formError = $derived(formMessage?.kind === 'error' ? formMessage.text : '')
+  // A search's SAVE searches at once: it reads ENTER.
+  const saveLabel = $derived(display.form?.kind === 'search' ? 'Enter' : 'Save')
   const rollCall = $derived(
     roomsByName(live.state).map((room) => ({ name: room.name, status: statusOf(room) })),
   )
@@ -77,7 +84,7 @@
 
   /** The layer showing, in words. */
   function mirrorText(layer) {
-    if (layer === 'form') return display.form.title ?? ''
+    if (layer === 'form') return formMessage?.text ?? display.form.title ?? ''
     if (layer === 'message') return toast.text
     if (layer === 'value') {
       const { label, text } = display.value
@@ -150,7 +157,7 @@
   function draw(ms) {
     const now = Date.now()
     const t = reduced ? 0 : ms / 1000 // animation time: still frames under reduced motion
-    if (showing === 'form') formFrame(t)
+    if (showing === 'form') formScreen(now, t)
     else if (showing === 'message') messageScreen(now)
     else if (showing === 'value') valueFrame(buf, display.value)
     else if (showing === 'context') contextFrame(buf, display.context, t)
@@ -166,14 +173,12 @@
     if (!reduced && message.kind === 'error' && age < 0.6 && Math.floor(age * 10) % 2) clear(buf)
   }
 
-  /** The form's title, a rule, and its keys' labels; the real <input> sits over the middle. */
-  function formFrame(t) {
-    const { cols } = buf
-    clear(buf)
-    drawFitted(buf, display.form.title ?? '', 2, cols, 1, t)
-    for (let x = 0; x < cols; x += 2) setDot(buf, x, 9, 0.35)
-    drawText(buf, '< CANCEL', 2, 25, { v: 0.5 })
-    if (display.form.onSave) drawText(buf, 'SAVE >', cols - 2 - textWidth('SAVE >'), 25, { v: 0.5 })
+  /** The form's title (or a message), a rule, and its keys' labels; the <input> sits between. */
+  function formScreen(now, t) {
+    const { title, onSave } = display.form
+    const message = formMessage && { text: formMessage.text, kind: formMessage.kind }
+    const age = message ? Math.max(0, (now - formMessage.at) / 1000) : 0
+    formFrame(buf, { title, save: onSave ? saveLabel : null, message, age, flash: !reduced }, t)
   }
 
   function groupFrame(t, now) {
@@ -334,10 +339,15 @@
     else display.cycle()
   }
 
-  /** A tap on the screen: to the form's field; away with an error; else on a group, DISP. */
+  /**
+   * A tap on the screen: to the form's field (away with the error in its title line); away with
+   * an error; else on a group, DISP.
+   */
   function tapScreen() {
-    if (display.form) input?.focus()
-    else if (toast.kind === 'error') toast.dismiss()
+    if (display.form) {
+      if (formError) toast.dismiss()
+      input?.focus()
+    } else if (toast.kind === 'error') toast.dismiss()
     else if (showing === 'group') display.cycle()
   }
 
@@ -386,6 +396,23 @@
     }
   })
 
+  // An error in the form's title line: focus goes back to its field if it was on the display's
+  // own keys (SAVE) or nowhere, but is not taken from the page.
+  $effect(() => {
+    if (!formError) return
+    untrack(() => {
+      const active = document.activeElement
+      const lost = !active || active === document.body || root.contains(active)
+      if (input && lost && active !== input) input.focus()
+    })
+  })
+
+  /** A keystroke in the form's field: it clears the error in the title line, and goes on. */
+  function typed(event) {
+    if (formError) toast.dismiss()
+    display.inputForm(event.currentTarget.value)
+  }
+
   function formKey(event) {
     if (event.isComposing || event.keyCode === 229) return // the IME's: it is composing
     if (event.key === 'Enter') {
@@ -417,13 +444,14 @@
               use:grab
               type={display.form.kind === 'search' ? 'search' : 'text'}
               aria-label={display.form.title}
+              aria-invalid={formError ? 'true' : undefined}
               value={display.form.value}
               maxlength={display.form.maxLength}
               enterkeyhint={display.form.kind === 'search' ? 'search' : 'done'}
               autocomplete="off"
               spellcheck="false"
               style="font-size: {Math.max(16, Math.round(pitch * 9))}px"
-              oninput={(event) => display.inputForm(event.currentTarget.value)}
+              oninput={typed}
               onkeydown={formKey}
             />
           {/key}
@@ -434,7 +462,7 @@
       {#if display.form}
         <Key onclick={() => display.cancelForm()}>Cancel</Key>
         <Key disabled={!display.form.onSave} onclick={() => display.saveForm(input.value)}>
-          Save
+          {saveLabel}
         </Key>
       {:else}
         <Key label="Display mode" title="Display: {MODE_NAMES[display.mode]}" onclick={next}>

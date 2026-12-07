@@ -1,8 +1,10 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { mountDisplay } from '../../test/display.js'
 import { deferred } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
+import { display } from '../lib/display.svelte.js'
 import { humanDate } from '../lib/format.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
 import SpotifyConnect from './SpotifyConnect.svelte'
@@ -39,6 +41,7 @@ const STALE =
 
 let target
 let component
+let screen // the display: the paste box is its form
 
 async function render() {
   component = mount(SpotifyConnect, { target })
@@ -55,9 +58,10 @@ const text = () => target.textContent.replace(/\s+/g, ' ')
 const button = (label) =>
   [...target.querySelectorAll('button')].find((b) => b.textContent.trim() === label)
 const link = () => target.querySelector('a')
-const box = () => target.querySelector('textarea')
-const problem = () => target.querySelector(`#${box().getAttribute('aria-describedby')}`)
-const toast = () => appToast.text // App.svelte shows it
+const box = () => screen.entry() // the display's form field
+const save = () => screen.key('Save') // the display's SAVE
+const cancel = () => screen.key('Cancel') // the display's CANCEL
+const toast = () => appToast.text // the display shows it
 
 function click(element) {
   element.click()
@@ -70,14 +74,15 @@ function type(input, value) {
   flushSync()
 }
 
-/** Connect, then paste `value` and choose Finish connecting. */
+/** Connect, then paste `value` into the display's form and choose SAVE. */
 async function pasteAndFinish(value) {
   if (!box()) {
     click(button(text().includes('Reconnect') ? 'Reconnect' : 'Connect'))
     await settle()
   }
+  box().focus() // as a tap to paste does
   type(box(), value)
-  click(button('Finish connecting'))
+  click(save())
   await settle()
 }
 
@@ -85,12 +90,15 @@ async function pasteAndFinish(value) {
 function leave() {
   unmount(component)
   component = null
+  flushSync()
 }
 
 beforeEach(() => {
   target = document.createElement('div')
   document.body.append(target)
   appToast.clear()
+  display.reset()
+  screen = mountDisplay()
   api.getSpotifyStatus.mockReset().mockResolvedValue(connected())
   api.spotifyLogin.mockReset().mockResolvedValue({ url: CONSENT })
   api.spotifyComplete.mockReset().mockResolvedValue({ display_name: 'Demo User' })
@@ -100,6 +108,9 @@ beforeEach(() => {
 afterEach(() => {
   if (component) unmount(component)
   target.remove()
+  screen.destroy()
+  display.reset()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -150,7 +161,7 @@ describe('status', () => {
 })
 
 describe('connect', () => {
-  test('Connect: the steps, a link that opens Spotify in a new tab, and a paste box', async () => {
+  test('Connect: the steps, a link that opens Spotify in a new tab, and the paste box in the display', async () => {
     const login = deferred()
     api.spotifyLogin.mockReturnValue(login.promise)
     api.getSpotifyStatus.mockResolvedValue(SIGNED_OUT)
@@ -175,12 +186,13 @@ describe('connect', () => {
     expect(steps).toEqual([
       'Choose Open Spotify, then approve access in the Spotify tab. Open Spotify',
       "Your browser then shows an error page at 127.0.0.1 — that's expected.",
-      "Copy the whole address from that page's address bar and paste it here.",
+      "Copy the whole address from that page's address bar, paste it into the display and " +
+        'choose Save.',
     ])
-    const label = target.querySelector(`label[for="${box().id}"]`)
-    expect(label.textContent.trim()).toBe('Address from the error page')
+    expect(display.form).toMatchObject({ title: 'PASTE ADDRESS', kind: 'text' })
+    expect(box().getAttribute('aria-label')).toBe('PASTE ADDRESS')
     expect(box().value).toBe('')
-    expect(box().getAttribute('aria-invalid')).toBe('false')
+    expect(box().getAttribute('aria-invalid')).toBe(null)
   })
 
   test('Finish: sends the paste, says who is connected, closes the steps, empties the box', async () => {
@@ -208,35 +220,58 @@ describe('connect', () => {
     click(button('Reconnect'))
     await settle()
     type(box(), PASTED)
-    click(button('Finish connecting'))
-    expect(button('Finish connecting').getAttribute('aria-disabled')).toBe('true')
-    click(button('Finish connecting'))
+    click(save())
+    expect(text()).toContain('Connecting…')
+    click(save())
+    screen.enter()
     completing.resolve({ display_name: 'Demo User' })
     await settle()
     expect(api.spotifyComplete).toHaveBeenCalledOnce()
   })
 
-  test('a refused paste: the reason on the field, which keeps the paste and takes focus', async () => {
+  test('a stale paste: its message in the form, which stays open with the paste and focus', async () => {
     api.spotifyComplete.mockRejectedValueOnce(new ApiError(422, 'spotify_login', null, null, STALE))
     await render()
     await pasteAndFinish(PASTED)
     expect(box().getAttribute('aria-invalid')).toBe('true')
-    expect(problem().textContent).toBe(STALE)
+    expect(toast()).toBe(STALE) // in the form's title line (Display.svelte)
+    expect(appToast.kind).toBe('error')
     expect(document.activeElement).toBe(box())
     expect(box().value).toBe(PASTED) // kept, to fix
-    expect(toast()).toBe('')
+    expect(text()).not.toContain('Connecting…')
 
     await pasteAndFinish(PASTED)
     expect(api.spotifyComplete).toHaveBeenCalledTimes(2)
     expect(box()).toBeNull()
   })
 
-  test('any other failure is shown on the field too', async () => {
+  test('any other failure is shown in the form too', async () => {
     api.spotifyComplete.mockRejectedValueOnce(new ApiError(0, 'network'))
     await render()
     await pasteAndFinish(PASTED)
-    expect(problem().textContent).toBe("Can't reach the hub")
+    expect(toast()).toBe("Can't reach the hub")
     expect(box().getAttribute('aria-invalid')).toBe('true')
+  })
+
+  test('CANCEL after a refusal: its message goes with the steps', async () => {
+    api.spotifyComplete.mockRejectedValueOnce(new ApiError(422, 'spotify_login', null, null, STALE))
+    await render()
+    await pasteAndFinish(PASTED)
+    expect(toast()).toBe(STALE)
+    click(cancel())
+    expect(toast()).toBe('')
+    expect(document.activeElement).toBe(button('Reconnect'))
+  })
+
+  test('Enter in the box saves it, as SAVE does', async () => {
+    await render()
+    click(button('Reconnect'))
+    await settle()
+    type(box(), PASTED)
+    screen.enter()
+    await settle()
+    expect(api.spotifyComplete).toHaveBeenCalledExactlyOnceWith(PASTED)
+    expect(box()).toBeNull()
   })
 
   test('the pasted address is never in a toast, the log or a message', async () => {
@@ -250,12 +285,11 @@ describe('connect', () => {
       .mockRejectedValueOnce(new ApiError(0, 'network'))
       .mockRejectedValueOnce(new TypeError('a bug'))
     await render()
-    const pages = [] // the card's markup after each try: no attribute or text may hold it
+    const pages = [] // the card's and the display's markup after each try: none may hold it
     for (let i = 0; i < 4; i += 1) {
       await pasteAndFinish(PASTED)
       toasts.push(toast())
-      if (box()) toasts.push(problem().textContent)
-      pages.push(target.innerHTML)
+      pages.push(target.innerHTML, screen.html())
     }
     expect(box()).toBeNull() // the fourth went through
     const said = [...toasts, ...show.mock.calls.flat(), ...logged.flatMap((s) => s.mock.calls)]
@@ -272,7 +306,7 @@ describe('connect', () => {
     click(button('Reconnect'))
     await settle()
     type(box(), PASTED)
-    click(button('Finish connecting'))
+    click(save())
     leave()
     completing.reject(new ApiError(422, 'spotify_login', null, null, STALE))
     await settle()
@@ -287,8 +321,8 @@ describe('connect', () => {
     click(button('Reconnect'))
     await settle()
     type(box(), PASTED)
-    click(button('Finish connecting'))
-    click(button('Cancel'))
+    click(save())
+    click(cancel())
     api.spotifyLogin.mockResolvedValue({ url: `${CONSENT}-two` })
     click(button('Reconnect'))
     await settle()
@@ -296,13 +330,12 @@ describe('connect', () => {
 
     first.reject(new ApiError(422, 'spotify_login', null, null, STALE))
     await settle()
-    expect(box().getAttribute('aria-invalid')).toBe('false')
-    expect(text()).not.toContain(STALE)
+    expect(box().getAttribute('aria-invalid')).toBe(null)
     expect(toast()).toBe('')
     expect(document.activeElement).toBe(link()) // not taken by the box
 
     // The newer sign-in isn't held up by the older one's request.
-    expect(button('Finish connecting').getAttribute('aria-disabled')).toBe('false')
+    expect(text()).not.toContain('Connecting…')
     await pasteAndFinish(PASTED)
     expect(api.spotifyComplete).toHaveBeenCalledTimes(2)
     expect(box()).toBeNull()
@@ -315,17 +348,17 @@ describe('connect', () => {
     click(button('Reconnect'))
     await settle()
     type(box(), PASTED)
-    click(button('Finish connecting'))
-    click(button('Cancel'))
+    click(save())
+    click(cancel())
     click(button('Reconnect'))
     await settle()
-    expect(button('Finish connecting').getAttribute('aria-disabled')).toBe('false')
+    expect(text()).not.toContain('Connecting…')
     await pasteAndFinish(PASTED)
     expect(api.spotifyComplete).toHaveBeenCalledTimes(2)
     expect(box()).toBeNull()
     first.reject(new ApiError(422, 'spotify_login', null, null, STALE))
     await settle()
-    expect(text()).not.toContain(STALE)
+    expect(toast()).not.toBe(STALE)
   })
 
   test("a dropped sign-in's reply leaves the newer Finish busy", async () => {
@@ -336,16 +369,16 @@ describe('connect', () => {
     click(button('Reconnect'))
     await settle()
     type(box(), PASTED)
-    click(button('Finish connecting'))
-    click(button('Cancel'))
+    click(save())
+    click(cancel())
     click(button('Reconnect'))
     await settle()
     type(box(), PASTED)
-    click(button('Finish connecting'))
+    click(save())
     first.reject(new ApiError(0, 'network'))
     await settle()
-    expect(button('Finish connecting').getAttribute('aria-disabled')).toBe('true')
-    click(button('Finish connecting'))
+    expect(text()).toContain('Connecting…')
+    click(save())
     expect(api.spotifyComplete).toHaveBeenCalledTimes(2)
     second.resolve({ display_name: 'Demo User' })
     await settle()
@@ -360,8 +393,8 @@ describe('connect', () => {
     click(button('Connect'))
     await settle()
     type(box(), PASTED)
-    click(button('Finish connecting'))
-    click(button('Cancel'))
+    click(save())
+    click(cancel())
     click(button('Connect'))
     await settle()
     type(box(), 'half a paste')
@@ -375,12 +408,12 @@ describe('connect', () => {
     expect(document.activeElement).toBe(link()) // not moved to Reconnect
   })
 
-  test('Cancel closes the steps and empties the box; focus goes back to the button', async () => {
+  test('CANCEL closes the steps and empties the box; focus goes back to the button', async () => {
     await render()
     click(button('Reconnect'))
     await settle()
     type(box(), PASTED)
-    click(button('Cancel'))
+    click(cancel())
     expect(box()).toBeNull()
     expect(document.activeElement).toBe(button('Reconnect'))
     click(button('Reconnect'))
@@ -388,19 +421,20 @@ describe('connect', () => {
     expect(box().value).toBe('')
   })
 
-  test('Cancel while Finish runs, then a refusal: the steps stay closed', async () => {
+  test('CANCEL while SAVE runs, then a refusal: the steps stay closed', async () => {
     const completing = deferred()
     api.spotifyComplete.mockReturnValue(completing.promise)
     await render()
     click(button('Reconnect'))
     await settle()
     type(box(), PASTED)
-    click(button('Finish connecting'))
-    click(button('Cancel'))
+    click(save())
+    click(cancel())
     completing.reject(new ApiError(422, 'spotify_login', null, null, STALE))
     await settle()
     expect(box()).toBeNull()
-    expect(text()).not.toContain(STALE)
+    expect(toast()).toBe('')
+    expect(link()).toBeNull()
     expect(document.activeElement).toBe(button('Reconnect'))
   })
 
@@ -414,8 +448,8 @@ describe('connect', () => {
     expect(api.spotifyLogin).toHaveBeenCalledTimes(2)
     expect(link().getAttribute('href')).toBe(`${CONSENT}-two`)
     expect(box().value).toBe('')
-    expect(box().getAttribute('aria-invalid')).toBe('false')
-    expect(text()).not.toContain(STALE)
+    expect(box().getAttribute('aria-invalid')).toBe(null)
+    expect(toast()).not.toBe(STALE) // the older sign-in's problem went with it
   })
 
   test('a Connect that fails: a toast says why, and no steps', async () => {
@@ -428,15 +462,16 @@ describe('connect', () => {
     expect(button('Reconnect').getAttribute('aria-disabled')).toBe('false')
   })
 
-  test('a Finish that ends after the page is gone: still toasted, nothing focused', async () => {
+  test('a SAVE that ends after the page is gone: still toasted, nothing focused', async () => {
     const completing = deferred()
     api.spotifyComplete.mockReturnValue(completing.promise)
     await render()
     click(button('Reconnect'))
     await settle()
     type(box(), PASTED)
-    click(button('Finish connecting'))
+    click(save())
     leave()
+    expect(box()).toBeNull() // the form went with the page
     const focus = vi.spyOn(HTMLElement.prototype, 'focus')
     completing.resolve({ display_name: 'Demo User' })
     await settle()
@@ -452,7 +487,7 @@ describe('connect', () => {
     click(button('Reconnect'))
     await settle()
     type(box(), PASTED)
-    click(button('Finish connecting'))
+    click(save())
     leave()
     const focus = vi.spyOn(HTMLElement.prototype, 'focus')
     completing.reject(new ApiError(0, 'network'))
@@ -461,7 +496,7 @@ describe('connect', () => {
     expect(toast()).toBe("Can't reach the hub") // no field to show it on
   })
 
-  test('a Connect that ends after the page is gone focuses nothing', async () => {
+  test('a Connect that ends after the page is gone focuses nothing, and opens no form', async () => {
     const login = deferred()
     api.spotifyLogin.mockReturnValue(login.promise)
     await render()
@@ -471,6 +506,7 @@ describe('connect', () => {
     login.resolve({ url: CONSENT })
     await settle()
     expect(focus).not.toHaveBeenCalled()
+    expect(display.form).toBe(null)
   })
 })
 

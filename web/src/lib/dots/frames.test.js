@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'vitest'
 import { dot, lit, picture } from '../../../test/dots.js'
-import { createBuffer, drawText, textWidth } from './buffer.js'
+import { createBuffer, drawText, setDot, textWidth } from './buffer.js'
 import {
   clockFrame,
   contextFrame,
+  formFrame,
   glyphArt,
   messageFrame,
   nowPlayingFrame,
@@ -644,6 +645,89 @@ describe('contextFrame', () => {
     const buf = createBuffer(128, 32)
     expect(() => contextFrame(buf, null, 0)).not.toThrow()
     expect(lit(buf)).toBe(0)
+  })
+})
+
+describe('formFrame', () => {
+  const form = (extra = {}) => ({ title: 'Paste address', save: 'Save', ...extra })
+  /** The form's foot, as it is drawn without an error: the rule and the keys' labels. */
+  function foot(cols, save = 'Save') {
+    const ref = createBuffer(cols, 32)
+    for (let x = 0; x < cols; x += 2) setDot(ref, x, 9, 0.35)
+    drawText(ref, '< Cancel', 2, 25, { v: 0.5 })
+    if (save) drawText(ref, `${save} >`, cols - 2 - textWidth(`${save} >`), 25, { v: 0.5 })
+    return picture(ref, 0, 9, cols, 32)
+  }
+
+  test('the title on line 1, a rule at y = 9, and CANCEL and SAVE at the foot', () => {
+    for (const cols of WIDTHS) {
+      const buf = createBuffer(cols, 32)
+      formFrame(buf, form(), 0)
+      expect(picture(buf, 0, 0, cols, 9)).toBe(
+        textPicture(buf, 'Paste address', 2, 1, [0, 0, cols, 9]),
+      )
+      expect(picture(buf, 0, 9, cols, 32)).toBe(foot(cols))
+    }
+  })
+
+  test("the save key's label is the form's; none when the form can't be saved", () => {
+    const buf = createBuffer(128, 32)
+    formFrame(buf, form({ save: 'Enter' }), 0)
+    expect(picture(buf, 0, 9, 128, 32)).toBe(foot(128, 'Enter'))
+    formFrame(buf, form({ save: null }), 0)
+    expect(picture(buf, 0, 9, 128, 32)).toBe(foot(128, null))
+  })
+
+  test('an error takes the title line, starting "! "; the rest stays', () => {
+    const buf = createBuffer(128, 32)
+    formFrame(buf, form({ message: { text: 'Bad address', kind: 'error' }, age: 1 }), 0)
+    expect(picture(buf, 0, 0, 128, 9)).toBe(textPicture(buf, '! Bad address', 2, 1, [0, 0, 128, 9]))
+    expect(picture(buf, 0, 9, 128, 32)).toBe(foot(128))
+  })
+
+  test('a long error pages a line at a time, every 3 s by its age, round and round', () => {
+    const error = "That isn't the address Spotify sent you to."
+    const lines = ["! THAT ISN'T THE", 'ADDRESS SPOTIFY SENT', 'YOU TO.']
+    const buf = createBuffer(128, 32)
+    const at = (age) => {
+      formFrame(buf, form({ message: { text: error, kind: 'error' }, age }), 0)
+      return picture(buf, 0, 0, 128, 9)
+    }
+    expect(at(0.9)).toBe(textPicture(buf, lines[0], 2, 1, [0, 0, 128, 9]))
+    expect(at(2.9)).toBe(textPicture(buf, lines[0], 2, 1, [0, 0, 128, 9]))
+    expect(at(3)).toBe(textPicture(buf, lines[1], 2, 1, [0, 0, 128, 9]))
+    expect(at(6)).toBe(textPicture(buf, lines[2], 2, 1, [0, 0, 128, 9]))
+    expect(at(9)).toBe(textPicture(buf, lines[0], 2, 1, [0, 0, 128, 9]))
+  })
+
+  test('with flash, a new error blinks in its first 0.6 s; then it holds', () => {
+    const buf = createBuffer(128, 32)
+    const row = (age, flash = true, kind = 'error') => {
+      formFrame(buf, form({ message: { text: 'Bad address', kind }, age, flash }), 0)
+      return lit(buf, 0, 0, 128, 9)
+    }
+    expect(row(0.05)).toBeGreaterThan(0)
+    expect(row(0.15)).toBe(0)
+    expect(row(0.15, false)).toBeGreaterThan(0) // reduced motion: no blink
+    expect(row(0.7)).toBeGreaterThan(0)
+    expect(row(0.15, true, 'notice')).toBeGreaterThan(0) // a notice doesn't blink
+  })
+
+  test('a notice takes the title line too, without the "! "', () => {
+    const buf = createBuffer(128, 32)
+    formFrame(buf, form({ message: { text: 'Added to Den', kind: 'notice' }, age: 1 }), 0)
+    expect(picture(buf, 0, 0, 128, 9)).toBe(textPicture(buf, 'Added to Den', 2, 1, [0, 0, 128, 9]))
+  })
+
+  test('a long title scrolls with t; without one, the title line is dark', () => {
+    const title = 'Rename a room with a very long name indeed'
+    const a = createBuffer(128, 32)
+    const b = createBuffer(128, 32)
+    formFrame(a, form({ title }), 0)
+    formFrame(b, form({ title }), 2)
+    expect(picture(a, 0, 0, 128, 9)).not.toBe(picture(b, 0, 0, 128, 9))
+    formFrame(a, form({ title: null }), 0)
+    expect(lit(a, 0, 0, 128, 9)).toBe(0)
   })
 })
 

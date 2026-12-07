@@ -4,6 +4,7 @@ import { fakeLive } from '../../test/fake-live.svelte.js'
 import { deferred, home } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
+import { display } from '../lib/display.svelte.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
 import Picker from './Picker.svelte'
 
@@ -50,7 +51,8 @@ async function settle() {
   flushSync()
 }
 
-const tab = (name) => [...target.querySelectorAll('[role=tab]')].find((t) => t.textContent === name)
+const tab = (name) =>
+  [...target.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === name)
 const panel = (name) => target.querySelector(`[role=tabpanel][aria-labelledby="${tab(name).id}"]`)
 const tile = (root, title) =>
   [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === title)
@@ -65,6 +67,7 @@ beforeEach(() => {
   target = document.createElement('div')
   document.body.append(target)
   appToast.clear()
+  display.reset()
   location.hash = '#/pick/LR'
   api.getFavorites.mockReset().mockResolvedValue(FAVORITES)
   api.getStations.mockReset().mockResolvedValue(STATIONS)
@@ -83,6 +86,7 @@ function leave() {
 afterEach(() => {
   if (component) unmount(component)
   target.remove()
+  display.reset()
 })
 
 describe('header', () => {
@@ -116,20 +120,106 @@ describe('header', () => {
   })
 })
 
+describe('source keys', () => {
+  const lit = (name) => tab(name).querySelector('.led').classList.contains('on')
+
+  test('SPOTIFY, FAVES and RADIO, with amber LEDs; Faves is lit as the page opens', async () => {
+    await render()
+    const keys = [...target.querySelectorAll('[role=tablist][aria-label=Sources] > [role=tab]')]
+    expect(keys.map((k) => k.textContent.trim())).toEqual(['Spotify', 'Faves', 'Radio'])
+    for (const key of keys) {
+      expect(key.classList.contains('key')).toBe(true)
+      expect(key.querySelector('.led').classList.contains('amber')).toBe(true)
+    }
+    expect([lit('Spotify'), lit('Faves'), lit('Radio')]).toEqual([false, true, false])
+    click(tab('Radio'))
+    expect([lit('Spotify'), lit('Faves'), lit('Radio')]).toEqual([false, false, true])
+    expect(tab('Radio').getAttribute('aria-selected')).toBe('true')
+  })
+
+  test('a row on a panel: 40 px art, then the title', async () => {
+    await render()
+    const row = tile(panel('Faves'), 'Morning Jazz')
+    expect(row.closest('.panel')).not.toBeNull()
+    expect(row.querySelector('.art-box img')).not.toBeNull()
+    expect(row.querySelector('.row-title').textContent).toBe('Morning Jazz')
+  })
+})
+
+describe("the display's context", () => {
+  const TO_LIVING = 'TO ▶ LIVING ROOM+DEN+KITCHEN'
+
+  test('Faves, as the page opens: the source, the rooms it plays to, and how many', async () => {
+    await render('LR')
+    expect(display.context).toEqual(['SOURCE: FAVORITES', TO_LIVING, '2 FAVORITES'])
+  })
+
+  test('Radio: its stations', async () => {
+    api.getStations.mockResolvedValue(STATIONS.slice(0, 1))
+    await render('LR')
+    click(tab('Radio'))
+    expect(display.context).toEqual(['SOURCE: RADIO', TO_LIVING, '1 STATION'])
+  })
+
+  test("Spotify: the list open and how many it has; it follows the list's key", async () => {
+    await render('LR')
+    click(tab('Spotify'))
+    expect(display.context).toEqual(['SOURCE: SPOTIFY', TO_LIVING, 'RECENT'])
+    await settle()
+    expect(display.context).toEqual(['SOURCE: SPOTIFY', TO_LIVING, 'RECENT · 1 ITEM'])
+    click(tab('Lists'))
+    await settle()
+    expect(display.context).toEqual(['SOURCE: SPOTIFY', TO_LIVING, 'LISTS · 1 PLAYLIST'])
+    click(tab('Faves'))
+    expect(display.context).toEqual(['SOURCE: FAVORITES', TO_LIVING, '2 FAVORITES'])
+  })
+
+  test('a list still loading, or one that failed: no count', async () => {
+    const favorites = deferred()
+    api.getFavorites.mockReturnValue(favorites.promise)
+    api.getStations.mockRejectedValue(new ApiError(0, 'network'))
+    await render('LR')
+    expect(display.context).toEqual(['SOURCE: FAVORITES', TO_LIVING])
+    click(tab('Radio'))
+    expect(display.context).toEqual(['SOURCE: RADIO', TO_LIVING])
+  })
+
+  test('a group of one names its room; a regroup is followed', async () => {
+    await render('PAT')
+    expect(display.context[1]).toBe('TO ▶ PATIO')
+    const state = home()
+    state.groups[0].room_uuids = ['PAT', 'KIT']
+    state.groups[1].room_uuids = ['LR', 'DEN']
+    live.set(state)
+    flushSync()
+    expect(display.context[1]).toBe('TO ▶ PATIO+KITCHEN')
+  })
+
+  test('none for a group that is gone, nor once the page goes', async () => {
+    await render('DEN')
+    expect(display.context).toBe(null)
+    leave()
+    await render('LR')
+    expect(display.context).not.toBe(null)
+    leave()
+    expect(display.context).toBe(null)
+  })
+})
+
 describe('favorites', () => {
   test('the first tab: a tile per favorite, with its art or a placeholder', async () => {
     await render()
-    expect(tab('Favorites').getAttribute('aria-selected')).toBe('true')
-    expect(panel('Favorites').hidden).toBe(false)
+    expect(tab('Faves').getAttribute('aria-selected')).toBe('true')
+    expect(panel('Faves').hidden).toBe(false)
     expect(panel('Radio').hidden).toBe(true)
-    const jazz = tile(panel('Favorites'), 'Morning Jazz')
+    const jazz = tile(panel('Faves'), 'Morning Jazz')
     expect(jazz.querySelector('img').getAttribute('src')).toBe('http://example.com/jazz.jpg')
-    expect(tile(panel('Favorites'), 'Example Radio').querySelector('img')).toBeNull()
+    expect(tile(panel('Faves'), 'Example Radio').querySelector('img')).toBeNull()
   })
 
   test('tapping one plays it on the group, then goes back to Rooms', async () => {
     await render('LR')
-    click(tile(panel('Favorites'), 'Morning Jazz'))
+    click(tile(panel('Faves'), 'Morning Jazz'))
     await settle()
     expect(api.playFavorite).toHaveBeenCalledWith('LR', 'FV:2/1')
     expect(location.hash).toBe('#/')
@@ -138,7 +228,7 @@ describe('favorites', () => {
   test('none: says where they come from', async () => {
     api.getFavorites.mockResolvedValue([])
     await render()
-    expect(panel('Favorites').textContent).toContain('No Sonos favorites')
+    expect(panel('Faves').textContent).toContain('No Sonos favorites')
   })
 })
 
@@ -147,9 +237,9 @@ describe('radio', () => {
     await render()
     click(tab('Radio'))
     expect(tab('Radio').getAttribute('aria-selected')).toBe('true')
-    expect(tab('Favorites').getAttribute('aria-selected')).toBe('false')
+    expect(tab('Faves').getAttribute('aria-selected')).toBe('false')
     expect(panel('Radio').hidden).toBe(false)
-    expect(panel('Favorites').hidden).toBe(true)
+    expect(panel('Faves').hidden).toBe(true)
     const example = tile(panel('Radio'), 'Example FM')
     expect(example.querySelector('img').getAttribute('src')).toBe('http://example.com/l.png')
     expect(tile(panel('Radio'), 'Test FM').querySelector('img')).toBeNull()
@@ -178,13 +268,9 @@ describe('spotify', () => {
     [...panel('Spotify').querySelectorAll('li')].find((li) => li.textContent.includes(title))
   const sources = () => target.querySelectorAll('[role=tablist][aria-label=Sources] > [role=tab]')
 
-  test('the third tab; Spotify is asked nothing until it is opened, then once', async () => {
+  test('the first key; Spotify is asked nothing until it is opened, then once', async () => {
     await render()
-    expect([...sources()].map((t) => t.textContent.trim())).toEqual([
-      'Favorites',
-      'Radio',
-      'Spotify',
-    ])
+    expect([...sources()].map((t) => t.textContent.trim())).toEqual(['Spotify', 'Faves', 'Radio'])
     expect(panel('Spotify').hidden).toBe(true)
     expect(api.getSpotifyList).not.toHaveBeenCalled()
 
@@ -192,11 +278,11 @@ describe('spotify', () => {
     await settle()
     expect(tab('Spotify').getAttribute('aria-selected')).toBe('true')
     expect(panel('Spotify').hidden).toBe(false)
-    expect(panel('Favorites').hidden).toBe(true)
+    expect(panel('Faves').hidden).toBe(true)
     expect(api.getSpotifyList).toHaveBeenCalledExactlyOnceWith('recent', 0)
     expect(spotifyTile('Example Mix')).toBeDefined()
 
-    click(tab('Favorites'))
+    click(tab('Faves'))
     click(tab('Spotify'))
     await settle()
     expect(api.getSpotifyList).toHaveBeenCalledOnce() // kept while the picker is open
@@ -228,7 +314,7 @@ describe('errors', () => {
   test('a play that fails: a toast says why, and the picker stays', async () => {
     api.playFavorite.mockRejectedValue(new ApiError(503, 'unreachable', 'Living Room'))
     await render('LR')
-    click(tile(panel('Favorites'), 'Morning Jazz'))
+    click(tile(panel('Faves'), 'Morning Jazz'))
     await settle()
     expect(toast()).toBe("Living Room isn't responding")
     expect(location.hash).toBe('#/pick/LR')
@@ -237,7 +323,7 @@ describe('errors', () => {
   test('a source that cannot play here: the 409 is said plainly', async () => {
     api.playFavorite.mockRejectedValue(new ApiError(409, 'not_supported'))
     await render('LR')
-    click(tile(panel('Favorites'), 'Example Radio'))
+    click(tile(panel('Faves'), 'Example Radio'))
     await settle()
     expect(toast()).toBe("That isn't supported for this source")
   })
@@ -246,10 +332,10 @@ describe('errors', () => {
     const play = deferred()
     api.playFavorite.mockReturnValue(play.promise)
     await render('LR')
-    click(tile(panel('Favorites'), 'Morning Jazz'))
-    click(tile(panel('Favorites'), 'Example Radio'))
+    click(tile(panel('Faves'), 'Morning Jazz'))
+    click(tile(panel('Faves'), 'Example Radio'))
     expect(api.playFavorite).toHaveBeenCalledOnce()
-    expect(tile(panel('Favorites'), 'Morning Jazz').getAttribute('aria-busy')).toBe('true')
+    expect(tile(panel('Faves'), 'Morning Jazz').getAttribute('aria-busy')).toBe('true')
     play.resolve(null)
     await settle()
     expect(location.hash).toBe('#/')
@@ -259,7 +345,7 @@ describe('errors', () => {
     const play = deferred()
     api.playFavorite.mockReturnValue(play.promise)
     await render('LR')
-    click(tile(panel('Favorites'), 'Morning Jazz'))
+    click(tile(panel('Faves'), 'Morning Jazz'))
     leave() // e.g. Settings was tapped meanwhile
     location.hash = '#/settings'
     play.resolve(null)
@@ -271,7 +357,7 @@ describe('errors', () => {
     const play = deferred()
     api.playFavorite.mockReturnValue(play.promise)
     await render('LR')
-    click(tile(panel('Favorites'), 'Morning Jazz'))
+    click(tile(panel('Faves'), 'Morning Jazz'))
     leave()
     location.hash = '#/settings'
     play.reject(new ApiError(503, 'unreachable', 'Living Room'))

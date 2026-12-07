@@ -431,11 +431,11 @@ test.describe('music picker', () => {
   test('a favorite plays on the group the picker was opened for', async ({ page, hub }) => {
     await card(page, 'Living Room').getByRole('link', { name: 'Music' }).click()
     await expect(page.getByText('Plays on Living Room + Den + Kitchen')).toBeVisible()
-    await expect(page.getByRole('tab', { name: 'Favorites' })).toHaveAttribute(
+    await expect(page.getByRole('tab', { name: 'Faves' })).toHaveAttribute(
       'aria-selected',
       'true',
     )
-    await button(page.getByRole('tabpanel', { name: 'Favorites' }), 'Morning Jazz').click()
+    await button(page.getByRole('tabpanel', { name: 'Faves' }), 'Morning Jazz').click()
     await expect(page).toHaveURL(/#\/$/)
     await expect(card(page, 'Living Room')).toContainText('Morning Jazz')
     expect((await hub.groupOf('Den')).transport).toBe('PLAYING')
@@ -456,7 +456,7 @@ test.describe('music picker', () => {
       })
     })
     await card(page, 'Living Room').getByRole('link', { name: 'Music' }).click()
-    await button(page.getByRole('tabpanel', { name: 'Favorites' }), 'Morning Jazz').click()
+    await button(page.getByRole('tabpanel', { name: 'Faves' }), 'Morning Jazz').click()
     await settings(page).click()
     await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused()
     answer()
@@ -486,8 +486,8 @@ test.describe('spotify picker', () => {
   test('a playlist plays on the group, then back to Rooms', async ({ page, hub }) => {
     await spotify(page, 'Living Room')
     await expect(list(page, 'Recent')).toContainText('Example Mix') // the first list shown
-    await page.getByRole('tab', { name: 'Playlists' }).click()
-    await tile(list(page, 'Playlists'), 'Morning Demo').click()
+    await page.getByRole('tab', { name: 'Lists' }).click()
+    await tile(list(page, 'Lists'), 'Morning Demo').click()
 
     await expect(page).toHaveURL(/#\/$/)
     await expect(card(page, 'Living Room')).toContainText('Morning Demo')
@@ -499,8 +499,8 @@ test.describe('spotify picker', () => {
     page,
   }) => {
     await spotify(page, 'Patio')
-    await page.getByRole('tab', { name: 'Playlists' }).click()
-    await tile(list(page, 'Playlists'), 'Road Trip Example').click() // in no Recent until now
+    await page.getByRole('tab', { name: 'Lists' }).click()
+    await tile(list(page, 'Lists'), 'Road Trip Example').click() // in no Recent until now
     await expect(page).toHaveURL(/#\/$/)
 
     await spotify(page, 'Patio')
@@ -543,17 +543,17 @@ test.describe('spotify picker', () => {
     await expect(menu).toHaveCount(0)
 
     await more.click()
-    await page.keyboard.press('Shift+Tab') // to the tile under the menu
+    await page.keyboard.press('Shift+Tab') // back to ⋯, still in the row
     await page.keyboard.press('Escape')
     await expect(menu).toHaveCount(0)
     await expect(more).toBeFocused()
 
     await more.click()
-    for (let i = 0; i < 4; i += 1) await page.keyboard.press('Tab') // past ⋯, to the next tile
+    for (let i = 0; i < 4; i += 1) await page.keyboard.press('Tab') // on past the menu
     await expect(menu).toHaveCount(0)
 
     await more.click()
-    await page.getByRole('tab', { name: 'Playlists' }).click()
+    await page.getByRole('tab', { name: 'Lists' }).click()
     await page.getByRole('tab', { name: 'Recent' }).click()
     await expect(menu).toHaveCount(0)
   })
@@ -562,7 +562,7 @@ test.describe('spotify picker', () => {
     await spotify(page, 'Patio')
     await page.getByRole('tab', { name: 'Search' }).click()
     const search = list(page, 'Search')
-    await search.getByLabel('Search Spotify').fill('sessions')
+    await page.getByLabel('SEARCH SPOTIFY').fill('sessions') // the display's search form
     await expect(search.getByRole('heading')).toHaveText(['Albums'])
     await tile(search, 'Placeholder Sessions').click()
     await expect(page).toHaveURL(/#\/$/)
@@ -802,16 +802,17 @@ test.describe('settings', () => {
     expect(address).toMatch(/^http:\/\/127\.0\.0\.1:8888\/callback\?code=/)
     await tab.close()
 
-    const box = spotify.getByLabel('Address from the error page')
+    const box = page.getByLabel('PASTE ADDRESS') // the display's form
+    const save = button(page.locator('.display'), 'Save')
     await box.fill('not an address')
-    await button(spotify, 'Finish connecting').click()
+    await save.click()
     await expect(box).toHaveAttribute('aria-invalid', 'true')
     await expect(box).toBeFocused()
-    await expect(spotify).toContainText("That isn't the address Spotify sent you to.")
+    await expect(alerted(page)).toContainText("That isn't the address Spotify sent you to.")
     expect(await connected()).toBe(false)
 
     await box.fill(address)
-    await button(spotify, 'Finish connecting').click()
+    await save.click()
     await expect(said(page)).toHaveText('Connected as Demo User')
     await expect(spotify).toContainText('Connected as Demo User · reconnect by')
     await expect(box).toBeHidden()

@@ -790,11 +790,25 @@ describe('a form in the display', () => {
     opener.remove()
   })
 
-  test('SAVE is off when the form has no onSave (a search)', () => {
+  test('SAVE is off when the form has no onSave', () => {
     render()
-    display.openForm({ title: 'SEARCH SPOTIFY', kind: 'search', onInput() {} })
+    display.openForm({ title: 'NOTE', onInput() {} })
     flushSync()
     expect(keyNamed('Save').disabled).toBe(true)
+    step()
+    expect(lastCall(frames.formFrame)[1]).toMatchObject({ title: 'NOTE', save: null })
+  })
+
+  test("a search's SAVE reads ENTER: it searches at once", () => {
+    const onSave = vi.fn()
+    render()
+    display.openForm({ title: 'SEARCH SPOTIFY', kind: 'search', onSave })
+    flushSync()
+    expect(keyNamed('Save')).toBeUndefined()
+    keyNamed('Enter').click()
+    expect(onSave).toHaveBeenCalledWith('')
+    step()
+    expect(lastCall(frames.formFrame)[1]).toMatchObject({ title: 'SEARCH SPOTIFY', save: 'Enter' })
   })
 
   test('a new form starts from its own value', () => {
@@ -805,5 +819,141 @@ describe('a form in the display', () => {
     display.openForm({ title: 'B', value: 'two' })
     flushSync()
     expect(entry().value).toBe('two')
+  })
+})
+
+describe('a message while a form is open (T7 ruling)', () => {
+  const entry = () => target.querySelector('input.entry')
+  const REFUSED = "That isn't the address Spotify sent you to."
+  const refuse = () => toast.report(new ApiError(422, 'spotify_login', null, null, REFUSED))
+
+  function type(text) {
+    entry().value = text
+    entry().dispatchEvent(new Event('input', { bubbles: true }))
+    flushSync()
+  }
+
+  /** The form is open with "not an address" typed, and a save of it has just been refused. */
+  function refusedPaste(onInput = () => {}) {
+    render()
+    display.openForm({ title: 'PASTE ADDRESS', onInput, onSave() {} })
+    flushSync()
+    type('not an address')
+    refuse()
+    flushSync()
+    step()
+  }
+
+  test("takes the form's title line; the form, its text and its focus stay", () => {
+    refusedPaste()
+    expect(root().dataset.layer).toBe('form')
+    expect(entry().value).toBe('not an address')
+    expect(document.activeElement).toBe(entry())
+    expect(lastCall(frames.formFrame)[1]).toMatchObject({
+      title: 'PASTE ADDRESS',
+      message: { text: REFUSED, kind: 'error' },
+      save: 'Save',
+    })
+    expect(frames.messageFrame).not.toHaveBeenCalled()
+  })
+
+  test('is said as an alert, is in the mirror, and marks the field invalid', () => {
+    refusedPaste()
+    expect(alertRegion().textContent).toBe(REFUSED)
+    expect(mirror().textContent).toBe(REFUSED)
+    expect(entry().getAttribute('aria-invalid')).toBe('true')
+  })
+
+  test('its age pages it, and it flashes unless motion is reduced', () => {
+    refusedPaste()
+    vi.advanceTimersByTime(3000)
+    step()
+    expect(lastCall(frames.formFrame)[1]).toMatchObject({ age: 3, flash: true })
+  })
+
+  test('typing again clears it; the keystroke still goes to onInput', () => {
+    const onInput = vi.fn()
+    refusedPaste(onInput)
+    type('http://127.0.0.1:8888/callback?code=x')
+    step()
+    expect(toast.text).toBe('')
+    expect(lastCall(frames.formFrame)[1].message).toBe(null)
+    expect(entry().getAttribute('aria-invalid')).toBe(null)
+    expect(mirror().textContent).toBe('PASTE ADDRESS')
+    expect(onInput).toHaveBeenLastCalledWith('http://127.0.0.1:8888/callback?code=x')
+  })
+
+  test('a tap on the dots clears it, and leaves focus in the field', () => {
+    refusedPaste()
+    target.querySelector('.screen').click()
+    flushSync()
+    expect(toast.text).toBe('')
+    expect(display.form).not.toBe(null)
+    expect(document.activeElement).toBe(entry())
+  })
+
+  test('saved with the SAVE key: the error puts focus back in the field', () => {
+    render()
+    display.openForm({ title: 'PASTE ADDRESS', onSave() {} })
+    flushSync()
+    keyNamed('Save').focus() // a click or a remote's OK on the key
+    refuse()
+    flushSync()
+    expect(document.activeElement).toBe(entry())
+  })
+
+  test('focus elsewhere on the page is left there', () => {
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    render()
+    display.openForm({ title: 'PASTE ADDRESS', onSave() {} })
+    flushSync()
+    elsewhere.focus()
+    refuse()
+    flushSync()
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
+  })
+
+  test('an error already showing as the form opens stays under the form', () => {
+    render()
+    toast.report(new ApiError(503, 'unreachable', 'Patio'))
+    display.openForm({ title: 'RENAME PATIO', value: 'Patio', onSave() {} })
+    flushSync()
+    step()
+    expect(lastCall(frames.formFrame)[1].message).toBe(null)
+    expect(mirror().textContent).toBe('RENAME PATIO')
+    type('Garden') // not its error: typing leaves it
+    expect(toast.text).toBe("Patio isn't responding")
+  })
+
+  test('a notice takes the title line for its time; the field is not marked, typing keeps it', () => {
+    render()
+    display.openForm({ title: 'SEARCH SPOTIFY', kind: 'search', onSave() {} })
+    toast.show("Added to Living Room's queue")
+    flushSync()
+    step()
+    expect(lastCall(frames.formFrame)[1]).toMatchObject({
+      message: { text: "Added to Living Room's queue", kind: 'notice' },
+      flash: true,
+    })
+    expect(mirror().textContent).toBe("Added to Living Room's queue")
+    expect(entry().getAttribute('aria-invalid')).toBe(null)
+    type('demo')
+    expect(toast.text).toBe("Added to Living Room's queue")
+    vi.advanceTimersByTime(4000)
+    flushSync()
+    step()
+    expect(lastCall(frames.formFrame)[1].message).toBe(null)
+    expect(mirror().textContent).toBe('SEARCH SPOTIFY')
+  })
+
+  test('once the form closes, a remaining error shows as a message', () => {
+    refusedPaste()
+    display.cancelForm()
+    flushSync()
+    step()
+    expect(root().dataset.layer).toBe('message')
+    expect(toast.text).toBe(REFUSED)
   })
 })

@@ -58,6 +58,10 @@ export const sleepLeft = (seconds) => `${Math.ceil(seconds / 60)} min`
 /** A count and its noun: plural(1, 'speaker') is "1 speaker", plural(4, 'speaker') "4 speakers". */
 export const plural = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
 
+/** A count for the display, in capitals: '1 SONG', '4 SONGS'; '50+ SONGS' when more are to come. */
+export const tally = (n, noun, more = false) =>
+  (more ? `${n}+ ${noun}s` : plural(n, noun)).toUpperCase()
+
 /** The request body's fields a 422 says were refused, e.g. ['url']; none for any other error. */
 export function invalidFields(error) {
   const detail = error instanceof ApiError && error.status === 422 ? error.detail : null

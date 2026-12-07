@@ -8,6 +8,7 @@ import {
   plural,
   sleepLeft,
   spotifyStatus,
+  tally,
 } from './format.js'
 
 describe('nowPlaying', () => {
@@ -228,4 +229,14 @@ describe('spotifyStatus', () => {
       text: "Not set up: add SONOS_HUB_SPOTIFY_CLIENT_ID to the hub's .env",
       soon: false,
     }))
+})
+
+describe('tally', () => {
+  test('a count for the display, in capitals: one, several, and more to come', () => {
+    expect(tally(1, 'song')).toBe('1 SONG')
+    expect(tally(0, 'song')).toBe('0 SONGS')
+    expect(tally(4, 'item')).toBe('4 ITEMS')
+    expect(tally(50, 'song', true)).toBe('50+ SONGS')
+    expect(tally(1, 'song', true)).toBe('1+ SONGS')
+  })
 })

@@ -334,6 +334,33 @@ export function messageFrame(buf, message, t) {
   return { pages }
 }
 
+/**
+ * A one-field form (Display.svelte lays its real <input> over the middle): the title on line 1,
+ * scrolling when too long; a rule at y = 9; '< CANCEL' at the foot, and '<save> >' on the right
+ * when the form can be saved. A message ({text, kind}) shown while the form is open takes the
+ * title line, wrapped, one line a page every 3 s by its `age` (seconds); an error starts '! ' and,
+ * with `flash`, blinks in its first 0.6 s, as a message does.
+ */
+export function formFrame(buf, { title, save = null, message = null, age = 0, flash = false }, t) {
+  const { cols } = buf
+  clear(buf)
+  if (message) {
+    const error = message.kind === 'error'
+    const lines = wrapText(foldText(error ? `! ${message.text}` : message.text), cols - MARGIN)
+    const page = Math.floor(Math.max(0, age) / 3) % Math.max(1, lines.length)
+    const blink = error && flash && age < 0.6 && Math.floor(age * 10) % 2 === 1
+    if (!blink && lines.length) drawText(buf, lines[page], MARGIN, 1)
+  } else {
+    drawFitted(buf, title ?? '', MARGIN, cols, 1, t)
+  }
+  for (let x = 0; x < cols; x += 2) setDot(buf, x, 9, 0.35)
+  drawText(buf, '< CANCEL', MARGIN, 25, { v: 0.5 })
+  if (save) {
+    const label = `${save} >`
+    drawText(buf, label, cols - MARGIN - textWidth(label), 25, { v: 0.5 })
+  }
+}
+
 /** Up to three lines of context at y = 1, 12 and 23; a line too long scrolls. */
 export function contextFrame(buf, lines, t) {
   clear(buf)
