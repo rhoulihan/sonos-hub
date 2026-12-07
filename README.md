@@ -39,7 +39,7 @@ The Sonos S1 app is slow to open, slow to reflect changes, and awkward for every
 local control API on port 1400 — the same UPnP/SOAP interface the app uses — and pushes change
 events to anyone who subscribes.
 
-S1 is also a stable target: older players such as the Play:5 (gen 1) and Connect:Amp can never move to
+S1 is also a stable target: older players such as the Play:5 (gen 1) and Connect:Amp (gen 1) can never move to
 S2, and S1 and S2 can't share a system, so an S1 household stays S1. Sonos Hub builds on that local
 API with the excellent [SoCo](https://github.com/SoCo/SoCo) library and puts a quick, phone-friendly
 web app in front of it.
@@ -79,7 +79,7 @@ four-room home, so you can try the app without any speakers.
 
 | Rooms | Grouping | Music | Queue |
 |---|---|---|---|
-| <img src="docs/images/rooms-phone.png" alt="Rooms" width="200"> | <img src="docs/images/group-sheet.png" alt="Group sheet" width="200"> | <img src="docs/images/picker.png" alt="Music picker" width="200"> | <img src="docs/images/queue.png" alt="Queue" width="200"> |
+| <img src="docs/images/rooms-phone.png" alt="Rooms: group cards with now playing, play/pause, volume and Group, Music and Queue buttons" width="200"> | <img src="docs/images/group-sheet.png" alt="Group sheet" width="200"> | <img src="docs/images/picker.png" alt="Music picker" width="200"> | <img src="docs/images/queue.png" alt="Queue: numbered tracks with play-from-here, move and remove buttons" width="200"> |
 
 | Settings and Discover | On a wider screen |
 |---|---|
@@ -120,9 +120,10 @@ on a speaker's own buttons reaches every open screen in about 0.4 s on a typical
   answers. A command sent straight to it is always tried.
 - **Event subscriptions heal themselves.** If a speaker reboots or a renewal fails, the hub
   subscribes again on its next pass.
-- **Browsers reconnect.** The hub pings a screen whenever it has had nothing to send for 20 seconds;
-  a screen that hears nothing for 45 seconds, or wakes from sleep, reconnects — after 1, 2, 5 and
-  then every 10 seconds — and receives the whole house again.
+- **Browsers reconnect.** The hub pings a screen whenever it has had nothing to send for 20 seconds.
+  A screen that hears nothing for 45 seconds, or wakes from sleep without a connection, reconnects at
+  once; a dropped or refused connection is retried after 1, 2, 5 and then every 10 seconds. Either
+  way the screen receives the whole house again.
 
 ## Quick start (Docker)
 
@@ -161,7 +162,7 @@ All settings are environment variables, read from `.env` (see `.env.example`). A
 | `SONOS_HUB_PORT` | `8080` | Port for the web app and API. |
 | `SONOS_HUB_EVENT_PORT` | `1401` | Port speakers send their change events to. |
 | `SONOS_HUB_ALLOWED_HOSTS` | *(none)* | Host names the hub answers to besides IP addresses and `localhost`, comma-separated, e.g. `sonos`. |
-| `SONOS_HUB_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
+| `SONOS_HUB_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. |
 | `SONOS_HUB_FAKE` | `false` | Demo mode: a simulated four-room home, no network access. |
 | `SONOS_HUB_DB_PATH` | `/data/hub.db` | SQLite file. Only change it when running outside Docker. |
 | `SONOS_HUB_STATIC_DIR` | `web/dist` | Built web app. Only change it when running outside Docker. |
@@ -199,6 +200,8 @@ To develop on one machine and run on another: `HUB_SSH` is the hub machine's SSH
 local `.env` or `data/`.
 
 ```sh
+export HUB_SSH=hub@192.168.1.10   # your hub machine: SSH alias or user@host
+
 ssh $HUB_SSH 'mkdir -p ~/sonos-hub/data && echo SONOS_HUB_SUBNET=192.168.1.0/24 > ~/sonos-hub/.env'   # first time only
 
 rsync -a --exclude .git --exclude node_modules --exclude .venv --exclude data --exclude .env \
@@ -226,21 +229,33 @@ device on your LAN, or use DNS rebinding to pose as it. So the hub:
 
 - **answers only to IP addresses, `localhost` and the names in `SONOS_HUB_ALLOWED_HOSTS`.** A request
   addressed to any other name is refused with `400 bad_host`.
-- **refuses changes from other origins.** A command, or a WebSocket connection, whose `Origin` doesn't
-  match the hub's own address is refused with `403 forbidden_origin`.
+- **refuses changes from other origins.** A command whose `Origin` doesn't match the hub's own address
+  is refused with `403 forbidden_origin`, and such a WebSocket handshake is rejected. Requests with no
+  `Origin` at all — `curl`, scripts — are allowed.
 
 **Never port-forward the hub to the internet.**
 
 ## Develop and test
 
+You need [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for you) and Node.js 22 with npm.
+
+Start the hub in demo mode — it keeps running in this terminal:
+
 ```sh
 uv sync                                                        # Python 3.12 + dev tools
 mkdir -p data                                                  # the SQLite cache
 SONOS_HUB_FAKE=true SONOS_HUB_DB_PATH=data/hub.db uv run sonos-hub   # demo home, no speakers
-(cd web && npm ci && npm run dev)                              # web app on Vite, proxied to :8080
+```
+
+Then, in a second terminal, the web app with live reload (open the URL Vite prints):
+
+```sh
+(cd web && npm ci && npm run dev)                              # Vite, proxying /api and /ws to :8080
 ```
 
 Drop `SONOS_HUB_FAKE` to drive real speakers.
+
+Tests (the Playwright suite starts its own hubs, so it needs `uv` on your `PATH`):
 
 ```sh
 uv run pytest                          # unit + API tests (no network)
@@ -261,7 +276,7 @@ uv run ruff check . && uv run ruff format --check .
 
 **Old browsers.** The web app is built with `@vitejs/plugin-legacy` for older TV browsers (about
 Chrome 69). The legacy build can't fix modern CSS, so component styles use single-class selectors —
-a test fails the build otherwise — and avoid newer CSS like flexbox `gap`.
+`web/test/chrome69-css.test.js` fails `npm test` otherwise — and avoid newer CSS like flexbox `gap`.
 
 ## Project layout
 
@@ -277,9 +292,14 @@ src/sonos_hub/
   fake_gateway.py   the simulated home for demo mode and tests
   discovery.py      multicast + subnet-scan discovery
   store.py          SQLite: known speakers and radio stations
+  config.py         settings from SONOS_HUB_* environment variables
+  model.py          rooms, groups, tracks, favorites, stations
+  main.py           wiring and the sonos-hub entry point
+  log_limit.py      keeps repeated speaker warnings from flooding the log
 web/src/
   routes/           Rooms, Picker, Queue, Settings and their parts
   lib/              API client, live WebSocket store, toast, formatting
+web/test/           test helpers and the old-browser CSS guard
 web/e2e/            Playwright tests (each test starts its own demo-mode hub)
 tests/              pytest suites; tests/live/ for real speakers
 docs/               design spec, plans, and the images in this README
