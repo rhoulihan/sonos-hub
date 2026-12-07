@@ -11,7 +11,9 @@
   //
   // The sheet is modal, which makes the display under it inert: its errors show here, in its own
   // alert line, never on the display. So does any error the app reports while it is open (a
-  // request sent before it opened that fails later); the display keeps that one too.
+  // request sent before it opened that fails later); the display keeps that one too. A new tap
+  // clears it, and so does a fader move as it starts (not each value it sends: one that failed
+  // mid-move stays said).
   // Opening it puts its group on the display (the display shows the group sheet's group).
   import { untrack } from 'svelte'
   import Key from '../kit/Key.svelte'
@@ -79,11 +81,6 @@
     })
   }
 
-  function setVolume(room, volume) {
-    error = ''
-    return setRoomVolume(room.uuid, volume)
-  }
-
   function closeOnBackdrop(event) {
     if (event.target === dialog) dialog.close() // the sheet fills the dialog: this is outside it
   }
@@ -137,7 +134,8 @@
                 label="{room.name} volume"
                 ladder={false}
                 disabled={!room.online}
-                onvolume={(volume) => setVolume(room, volume)}
+                onstart={() => (error = '')}
+                onvolume={(volume) => setRoomVolume(room.uuid, volume)}
                 onerror={report}
               />
             {/if}

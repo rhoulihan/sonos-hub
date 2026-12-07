@@ -313,6 +313,28 @@ describe('the channel strip', () => {
     expect(toast()).toBe("Patio isn't responding")
   })
 
+  test('a MUTE one room refuses shows until every room has answered; the first refusal is said', async () => {
+    const answers = [deferred(), deferred(), deferred()]
+    for (const answer of answers) api.setMute.mockReturnValueOnce(answer.promise)
+    render(home())
+    const mute = () => withText(card('Living Room'), 'button', 'Mute')
+    const settled = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      flushSync()
+    }
+    click(mute())
+    expect(api.setMute.mock.calls.map(([uuid]) => uuid)).toEqual(['LR', 'DEN', 'KIT'])
+    answers[1].reject(new ApiError(503, 'unreachable', 'Den'))
+    await settled()
+    expect(mute().getAttribute('aria-pressed')).toBe('true') // the others are on their way
+    expect(toast()).toBe('')
+    answers[2].reject(new ApiError(503, 'unreachable', 'Kitchen'))
+    answers[0].resolve(null)
+    await settled()
+    expect(mute().getAttribute('aria-pressed')).toBe('false') // the state again
+    expect(toast()).toBe("Den isn't responding")
+  })
+
   test('Group… opens its sheet, which puts its group on the display', () => {
     render(home())
     expect(sheet('Patio').open).toBe(false)

@@ -912,6 +912,7 @@ describe('a form in the display', () => {
     expect(lastCall(frames.formFrame)[1].title).toBe('RENAME PATIO…')
     expect(mirror().textContent).toBe('RENAME PATIO…')
     expect(keyNamed('Save').getAttribute('aria-disabled')).toBe('true')
+    expect(keyNamed('Save').classList.contains('off')).toBe(true) // it looks off
     keyNamed('Save').click()
     const entry = target.querySelector('input.entry')
     entry.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
@@ -921,6 +922,7 @@ describe('a form in the display', () => {
     step()
     expect(lastCall(frames.formFrame)[1].title).toBe('RENAME PATIO')
     expect(keyNamed('Save').getAttribute('aria-disabled')).toBe('false')
+    expect(keyNamed('Save').classList.contains('off')).toBe(false)
   })
 
   test('a form opens with its value selected: typing replaces it', () => {

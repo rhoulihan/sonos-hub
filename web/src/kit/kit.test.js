@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { reactive } from '../../test/reactive.svelte.js'
 import Fader from './Fader.svelte'
 import Key from './Key.svelte'
+import keySource from './Key.svelte?raw'
 import Knob from './Knob.svelte'
 import Led from './Led.svelte'
 import LedLadder from './LedLadder.svelte'
@@ -111,6 +112,37 @@ describe('Key', () => {
     expect(button().disabled).toBe(true)
     button().click()
     expect(onclick).not.toHaveBeenCalled()
+  })
+
+  test('aria-disabled: still a live button (it keeps focus), but it looks off', () => {
+    const onclick = vi.fn()
+    render(Key, { onclick, 'aria-disabled': true, children: snippet('<span>SAVE</span>') })
+    expect(button().disabled).toBe(false)
+    expect(button().getAttribute('aria-disabled')).toBe('true')
+    expect(button().classList.contains('off')).toBe(true)
+    button().click()
+    expect(onclick).toHaveBeenCalledOnce() // its owner decides what a click does meanwhile
+  })
+
+  test('aria-disabled false, or none: it looks live', () => {
+    render(Key, { 'aria-disabled': false })
+    expect(button().getAttribute('aria-disabled')).toBe('false')
+    expect(button().classList.contains('off')).toBe(false)
+    unmount(component)
+    render(Key, {})
+    expect(button().hasAttribute('aria-disabled')).toBe(false)
+    expect(button().classList.contains('off')).toBe(false)
+  })
+
+  test('off looks as disabled does: dim, with no travel when pressed', () => {
+    const rule = (selector) => {
+      const at = keySource.indexOf(`${selector} {`)
+      return at < 0 ? '' : keySource.slice(at, keySource.indexOf('}', at))
+    }
+    const off = rule('.key.off,\n  .key.off:active')
+    expect(off).toMatch(/opacity: 0\.4/)
+    expect(off).toMatch(/transform: none/)
+    expect(off).toMatch(/box-shadow:/)
   })
 
   test('title, and size sm as a class', () => {

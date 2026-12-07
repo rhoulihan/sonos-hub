@@ -229,6 +229,31 @@ test('a fader that fails says why in the sheet, not on the display under it', as
   expect(toast.text).toBe('')
 })
 
+test("a fader's error stays for the rest of its drag; the next drag clears it", async () => {
+  api.setRoomVolume.mockRejectedValueOnce(new ApiError(503, 'unreachable', 'Den'))
+  render(['LR', 'DEN'])
+  open()
+  const fader = labelled('Den volume')
+  const move = (value) => {
+    fader.value = String(value)
+    fader.dispatchEvent(new Event('input', { bubbles: true }))
+    flushSync()
+  }
+  move(45)
+  await vi.waitFor(() => expect(alert()).toBe("Den isn't responding"))
+  move(50) // the same drag: sent once the throttle's 150 ms are up
+  await vi.waitFor(() => expect(api.setRoomVolume).toHaveBeenCalledTimes(2))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  flushSync()
+  expect(api.setRoomVolume).toHaveBeenLastCalledWith('DEN', 50)
+  expect(alert()).toBe("Den isn't responding")
+  fader.dispatchEvent(new Event('change', { bubbles: true })) // let go
+  move(55) // a new drag
+  flushSync()
+  expect(alert()).toBe('')
+  await vi.waitFor(() => expect(api.setRoomVolume).toHaveBeenLastCalledWith('DEN', 55))
+})
+
 test('an error the app reports while the sheet is open shows in the sheet too', () => {
   toast.report(new ApiError(503, 'unreachable', 'Kitchen')) // before it opened: not the sheet's
   render(['LR'])

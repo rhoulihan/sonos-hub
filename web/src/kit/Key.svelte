@@ -12,6 +12,8 @@
   // centres its content anyway; the inner .legend lines up an icon and text inside it. A link
   // doesn't centre, so it is the flex container itself.
   // `type`: 'button', or 'submit' for the key that sends a form (Enter in its fields does too).
+  // `aria-disabled` true: a key that is off but keeps its focus (a busy SAVE) looks off as a
+  // disabled one does; it still takes clicks, so its owner ignores them meanwhile.
   // `led`: 'amber' | 'green' | 'red' | null; `size`: 'md' | 'sm'.
   import Led from './Led.svelte'
 
@@ -28,8 +30,11 @@
     href = undefined,
     type = 'button',
     children,
+    'aria-disabled': ariaDisabled = undefined,
     ...rest
   } = $props()
+
+  const off = $derived(ariaDisabled === true || ariaDisabled === 'true')
 </script>
 
 <!-- No whitespace between the parts: the key's text is its legend alone. -->
@@ -42,7 +47,9 @@
     {...rest}
     class="key link"
     class:sm={size === 'sm'}
+    class:off
     {href}
+    aria-disabled={ariaDisabled}
     aria-current={current}
     aria-label={label}
     {onclick}
@@ -53,7 +60,9 @@
     {...rest}
     class="key"
     class:sm={size === 'sm'}
+    class:off
     {type}
+    aria-disabled={ariaDisabled}
     aria-pressed={pressed}
     aria-current={current}
     aria-label={label}
@@ -118,6 +127,17 @@
     opacity: 0.4;
     cursor: default;
     transform: none;
+  }
+
+  /* aria-disabled: off as disabled is, and no travel when pressed. */
+  .key.off,
+  .key.off:active {
+    opacity: 0.4;
+    cursor: default;
+    transform: none;
+    box-shadow:
+      0 2px 0 #000,
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
   }
 
   .legend {

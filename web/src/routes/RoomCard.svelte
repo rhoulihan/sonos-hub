@@ -67,10 +67,18 @@
     optimistic('play', play, play ? api.play(coord) : api.pause(coord))
   }
 
+  /** MUTE: one request per room that answers. Its key shows the mute asked for until every room
+   * has answered; then the first refusal (in the strip's room order), if any, is said. */
   function toggleMute() {
     const mute = !muted
     const requests = answering.map((room) => api.setMute(room.uuid, mute))
-    optimistic('mute', mute, Promise.all(requests))
+    optimistic('mute', mute, allAnswered(requests))
+  }
+
+  /** Settles once every request has, rejecting with the first refusal among them. */
+  async function allAnswered(requests) {
+    const refused = (await Promise.allSettled(requests)).find((r) => r.status === 'rejected')
+    if (refused) throw refused.reason
   }
 </script>
 

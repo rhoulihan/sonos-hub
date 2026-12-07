@@ -3,12 +3,13 @@
   // value has been sent, it shows its own value; after that the hub's state (`value`) wins. The
   // LED ladder above it and the level beside that show the same value: the setting, not a meter.
   // `ladder`: false for a mini fader (a room in the group sheet), the level beside the fader.
+  // `onstart()` (optional) as a move starts, before its first value goes.
   import { onDestroy } from 'svelte'
   import Fader from '../kit/Fader.svelte'
   import LedLadder from '../kit/LedLadder.svelte'
   import { createThrottle } from '../lib/throttle.svelte.js'
 
-  let { value, label, ladder = true, disabled = false, onvolume, onerror } = $props()
+  let { value, label, ladder = true, disabled = false, onvolume, onerror, onstart } = $props()
 
   let dragging = $state(false)
   let local = $state(0)
@@ -22,6 +23,7 @@
   const shown = $derived(dragging || sender.busy ? local : value)
 
   function input(volume) {
+    if (!dragging) onstart?.()
     dragging = true
     local = volume
     sender.push(local)
