@@ -137,6 +137,21 @@ web/src/
 - [ ] Sub-tabs **Recent · Playlists · Albums · Liked · Search**; tiles (art/placeholder, title, subtitle); tap = play (replace) on the target group then back to Rooms (existing mounted-guard pattern); each tile has a small "⋯" button (no hover/long-press) with **Play next** / **Add to queue**; Liked tab top tile "Play Liked Songs" (uri `liked`); "Load more" paging; Search with a 300 ms debounce and min 2 chars; not-connected → prompt linking to Settings.
 - [ ] Vitest + e2e (FAKE): play a playlist, play next, search, load more, not-connected prompt. Screenshot regenerated for README (`npm run screenshots`). Commit.
 
+### Task 7b: Rename rooms (owner request, 2026-12-07)
+
+Renames the room **on the Sonos system itself**, so the new name shows in the S1 app too.
+
+**Files:** `gateway.py`, `soco_gateway.py`, `fake_gateway.py`, `api.py`, `store.py` (name column already exists), `web/src/routes/Settings.svelte` (+ a small `RoomNames.svelte`), `lib/api.js`; tests.
+
+**Interfaces:**
+- Protocol: `rename_room(uuid: str, name: str) -> None`. Real: set the zone name on every member of the room (a stereo pair's partner too) via `DeviceProperties.SetZoneAttributes` with explicit args (`DesiredZoneName`, `DesiredIcon` and `DesiredConfiguration` read from `GetZoneAttributes` first so icon/config are preserved); network → SpeakerUnreachable, refusal → NotSupported. Fake: renames in memory, notifies. After success the store's cached name is updated (`upsert_speaker`) and the hub refreshes.
+- REST: `POST /api/rooms/{uuid}/name {"name"}` → 204. Name rules: trimmed, 1–30 characters, no control characters; 422 otherwise. Same name as another room → allowed but the response is 204 and the UI warns before sending ("Kitchen already exists — rename anyway?").
+- UI: Settings › **Rooms** section listing every room (name, model, online/offline) with a **Rename** button → inline text field + Save/Cancel; offline rooms can't be renamed (button disabled with reason). Errors through the shared toast. Chrome-69 UI rules.
+
+- [ ] Tests: API (204, 422 for empty/too long/control chars, 404 unknown, 503 offline), fake and real gateway (stand-in: SetZoneAttributes args include preserved icon/config; pair renames both members), store name updated; vitest for the rename flow incl. duplicate warning; one e2e (FAKE) rename → Rooms card shows the new name.
+- [ ] Silent live test: rename a room to its current name (no visible change), assert no error; skips unless env set. **Never** change a real name in automated tests.
+- [ ] Commit `feat: rename rooms`.
+
 ### Task 8: Deploy + acceptance with the owner
 
 - [ ] Deploy to the hub machine (README deploy steps); `.env` has the Client ID.
