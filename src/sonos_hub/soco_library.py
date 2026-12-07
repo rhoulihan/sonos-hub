@@ -182,6 +182,13 @@ def clear_queue(zone: SoCo) -> None:
     zone.avTransport.RemoveAllTracksFromQueue([_INSTANCE])
 
 
+def remove_range(zone: SoCo, start: int, count: int) -> None:
+    """Remove `count` entries from entry `start` (1-based) on, in one action."""
+    zone.avTransport.RemoveTrackRangeFromQueue(
+        [_INSTANCE, ("UpdateID", 0), ("StartingIndex", start), ("NumberOfTracks", count)]
+    )
+
+
 def _play_queue_at(zone: SoCo, coordinator_uuid: str, track_number: int) -> None:
     """Make the queue the source and play it from `track_number` (1-based)."""
     _set_source(zone, f"x-rincon-queue:{coordinator_uuid}#0")
@@ -199,13 +206,6 @@ def _check_indexes(zone: SoCo, *indexes: int) -> None:
 
 def _queue_length(zone: SoCo) -> int:
     return int(_browse_queue(zone, 0, 1)["TotalMatches"])
-
-
-def _remove_range(zone: SoCo, start: int, count: int) -> None:
-    """Remove `count` entries from entry `start` (1-based) on, in one action."""
-    zone.avTransport.RemoveTrackRangeFromQueue(
-        [_INSTANCE, ("UpdateID", 0), ("StartingIndex", start), ("NumberOfTracks", count)]
-    )
 
 
 def _browse_queue(zone: SoCo, start: int, count: int) -> dict:
@@ -245,10 +245,10 @@ def play_spotify(zone: SoCo, coordinator_uuid: str, uris: list[str], mode: PlayM
             _add_each(share, uris, 0, as_next=False)
         except NotSupported:
             if (added := _queue_length(zone) - old) > 0:
-                _remove_range(zone, old + 1, added)
+                remove_range(zone, old + 1, added)
             raise
         if old:
-            _remove_range(zone, 1, old)
+            remove_range(zone, 1, old)
         _play_queue_at(zone, coordinator_uuid, 1)
     elif mode == "next":
         _add_each(share, uris, _next_position(zone), as_next=True)
