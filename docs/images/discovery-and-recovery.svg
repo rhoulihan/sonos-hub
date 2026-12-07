@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="592" viewBox="0 0 960 592" font-family="'Segoe UI',system-ui,-apple-system,sans-serif" role="img" aria-label="Finding speakers, and staying up">
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="604" viewBox="0 0 960 604" font-family="'Segoe UI',system-ui,-apple-system,sans-serif" role="img" aria-label="Finding speakers, and staying up">
   <title>Finding speakers, and staying up</title>
   <defs>
     <marker id="ar" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -8,7 +8,7 @@
   <rect width="100%" height="100%" fill="#ffffff"/>
 <text x="24" y="34" font-size="13" fill="#C74634" font-weight="700" text-anchor="start">FINDING SPEAKERS, AND STAYING UP</text>
 <text x="24" y="52" font-size="10.5" fill="#5b6570" text-anchor="start">Discovery runs only when you ask; everything else heals itself.</text>
-<line x1="480" y1="72" x2="480" y2="568" stroke="#dfe3e7" stroke-width="1.4" stroke-dasharray="3 5"/>
+<line x1="480" y1="72" x2="480" y2="580" stroke="#dfe3e7" stroke-width="1.4" stroke-dasharray="3 5"/>
 <text x="24" y="84" font-size="11" fill="#334155" font-weight="700" text-anchor="start">DISCOVER, ON DEMAND</text>
 <rect x="24" y="100" width="272" height="48" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
 <rect x="24.8" y="103.0" width="4" height="42" fill="#2563eb"/>
@@ -88,13 +88,12 @@
 <text x="504" y="410" font-size="11" fill="#334155" font-weight="700" text-anchor="start">A BROWSER'S CONNECTION</text>
 <rect x="504" y="424" width="200" height="52" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
 <rect x="504.8" y="427.0" width="4" height="46" fill="#16a34a"/>
-<text x="606" y="445" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Hub pings after 20 s</text>
-<text x="606" y="461" font-size="9.5" fill="#5b6570" text-anchor="middle">when it has nothing to send</text>
-<line x1="704" y1="450" x2="734.32" y2="450" stroke="#C74634" stroke-width="1.6" marker-end="url(#ar)"/>
+<text x="606" y="445" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Nothing for 45 s?</text>
+<text x="606" y="461" font-size="9.5" fill="#5b6570" text-anchor="middle">reconnect at once</text>
 <rect x="736" y="424" width="200" height="52" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
 <rect x="736.8" y="427.0" width="4" height="46" fill="#C74634"/>
-<text x="838" y="445" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Nothing for 45 s?</text>
-<text x="838" y="461" font-size="9.5" fill="#5b6570" text-anchor="middle">or the socket closed</text>
+<text x="838" y="445" font-size="10.5" fill="#1a1a1a" font-weight="700" text-anchor="middle">Socket closed</text>
+<text x="838" y="461" font-size="9.5" fill="#5b6570" text-anchor="middle">or a connect failed</text>
 <line x1="796" y1="476" x2="796" y2="498.32" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
 <rect x="504" y="500" width="432" height="44" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
 <rect x="504.8" y="503.0" width="4" height="38" fill="#2563eb"/>
@@ -113,5 +112,6 @@
 <rect x="864" y="509" width="58" height="26" rx="5" ry="5" fill="#f8f8f8" stroke="#334155" stroke-width="1.2"/>
 <text x="893.0" y="526" font-size="10" fill="#334155" font-weight="600" text-anchor="middle">10 s …</text>
 <line x1="848" y1="522" x2="862.74" y2="522" stroke="#334155" stroke-width="1.2" marker-end="url(#ar)"/>
-<text x="504" y="568" font-size="9.5" fill="#5b6570" text-anchor="start">A page that becomes visible again (a phone waking up) reconnects at once.</text>
+<text x="504" y="568" font-size="9.5" fill="#5b6570" text-anchor="start">The hub pings after 20 s of quiet, so 45 s of silence means a dead link.</text>
+<text x="504" y="582" font-size="9.5" fill="#5b6570" text-anchor="start">A page shown again (a phone waking up) also reconnects at once.</text>
 </svg>

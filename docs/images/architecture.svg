@@ -75,7 +75,7 @@
 <line x1="350" y1="308" x2="350" y2="338.32" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
 <text x="358" y="328" font-size="9" fill="#2563eb" text-anchor="start">commands</text>
 <path d="M 464,274 L 500,274 L 500,356 L 534.32,356" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ar)"/>
-<text x="506" y="326" font-size="9" fill="#2563eb" text-anchor="start">refresh</text>
+<text x="508" y="326" font-size="9" fill="#2563eb" text-anchor="start">refresh</text>
 <line x1="536" y1="392" x2="465.68" y2="392" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
 <text x="500" y="382" font-size="9" fill="#2563eb" text-anchor="middle">snapshot()</text>
 <line x1="650" y1="340" x2="650" y2="309.68" stroke="#16a34a" stroke-width="1.6" marker-end="url(#ar)"/>

@@ -276,6 +276,10 @@ class Fig:
             for s in self.segs:
                 if _seg_hits(s, t, 2):
                     out.append(f"text on a line ({s[5]}): {t[4]!r}")
+                elif s[0] == s[2] and _seg_hits(
+                    s, (t[0] - GAP + 0.5, t[1], t[2] + GAP - 0.5, t[3]), 0
+                ):
+                    out.append(f"text nearer than {GAP} px beside a line ({s[5]}): {t[4]!r}")
 
         for a, b in combinations(self.boxes, 2):
             if _inside(a, b, 0, 0) or _inside(b, a, 0, 0):
@@ -489,7 +493,7 @@ def fig_architecture():
     f.arrow(350, 308, 350, 340, BLUE, label="REST→seam")
     f.text(358, 328, "commands", 9, BLUE)
     f.path([(464, 274), (500, 274), (500, 356), (536, 356)], BLUE, label="refresh")
-    f.text(506, 326, "refresh", 9, BLUE)
+    f.text(508, 326, "refresh", 9, BLUE)
     f.arrow(536, 392, 464, 392, BLUE, label="snapshot")
     f.text(500, 382, "snapshot()", 9, BLUE, None, "middle")
     f.arrow(650, 340, 650, 308, GREEN, label="StateHub→WS")
@@ -533,7 +537,7 @@ def fig_architecture():
 
 
 def fig_tap_sequence():
-    f = Fig("tap-sequence.svg", 960, 788, "A tap, end to end")
+    f = Fig("tap-sequence.svg", 960, 840, "A tap, end to end")
     f.text(24, 34, "A TAP, END TO END", 13, RED, 700)
     f.text(24, 52, "Pausing a group from your phone. Time runs downward.", 10.5, MUTE)
 
@@ -546,7 +550,7 @@ def fig_tap_sequence():
         ("Speaker", "S1, port 1400"),
     ]
     X = [90 + 140 * i for i in range(len(lanes))]
-    top, bottom = 136, 704
+    top, bottom = 136, 756
 
     # A bracket over the lanes that run inside the hub.
     bx0, bx1 = X[1] - 62, X[4] + 62
@@ -594,22 +598,24 @@ def fig_tap_sequence():
     msg(322, 5, 4, "OK", dash="4 3")
     msg(354, 1, 2, "refresh()")
     msg(386, 2, 4, "snapshot()", lx=(X[2] + X[3]) / 2)
-    msg(412, 4, 2, "the new state", dash="4 3", lx=(X[2] + X[3]) / 2)
-    msg(444, 2, 0, "state over /ws", GREEN, lx=(X[1] + X[2]) / 2, sw=2)
-    msg(476, 1, 0, "204 No Content", dash="4 3")
-    msg(516, 5, 3, "UPnP event", RED, lx=(X[4] + X[5]) / 2, sw=1.8)
-    msg(548, 3, 2, "notify()", RED)
+    msg(412, 4, 5, "SOAP reads")
+    msg(438, 5, 4, "each room's state", dash="4 3")
+    msg(464, 4, 2, "the new state", dash="4 3", lx=(X[2] + X[3]) / 2)
+    msg(496, 2, 0, "state over /ws", GREEN, lx=(X[1] + X[2]) / 2, sw=2)
+    msg(528, 1, 0, "204 No Content", dash="4 3")
+    msg(568, 5, 3, "UPnP event", RED, lx=(X[4] + X[5]) / 2, sw=1.8)
+    msg(600, 3, 2, "notify()", RED)
     note(
         X[2],
-        566,
+        618,
         150,
         [("0.2 s debounce, then", 9.5, INK, None), ("refresh() + snapshot()", 9.5, INK, None)],
         GREEN,
     )
-    msg(636, 2, 0, "state, if changed", GREEN, lx=(X[1] + X[2]) / 2, sw=2)
+    msg(688, 2, 0, "state, if changed", GREEN, lx=(X[1] + X[2]) / 2, sw=2)
     note(
         X[0],
-        652,
+        704,
         136,
         [("Every open screen", 10, INK, 700), ("shows Paused", 9.5, MUTE, None)],
         GREEN,
@@ -629,11 +635,11 @@ def fig_tap_sequence():
 
     # The latency bracket, beside the speaker's lane.
     f.raw(
-        polyline([(876, 516), (884, 516), (884, 636), (876, 636)], SLATE, 1.4, marker=False),
-        (875, 515, 885, 637),
+        polyline([(876, 568), (884, 568), (884, 688), (876, 688)], SLATE, 1.4, marker=False),
+        (875, 567, 885, 689),
     )
-    f.text(892, 576, "≈ 0.4 s", 11, RED, 700)
-    f.text(892, 590, "measured", 9, MUTE)
+    f.text(892, 628, "≈ 0.4 s", 11, RED, 700)
+    f.text(892, 642, "measured", 9, MUTE)
 
     for i, s in enumerate(
         (
@@ -651,7 +657,7 @@ def fig_tap_sequence():
             ),
         )
     ):
-        f.text(24, 732 + 15 * i, s, 10, MUTE)
+        f.text(24, 784 + 15 * i, s, 10, MUTE)
     return f
 
 
@@ -659,10 +665,10 @@ def fig_tap_sequence():
 
 
 def fig_discovery():
-    f = Fig("discovery-and-recovery.svg", 960, 592, "Finding speakers, and staying up")
+    f = Fig("discovery-and-recovery.svg", 960, 604, "Finding speakers, and staying up")
     f.text(24, 34, "FINDING SPEAKERS, AND STAYING UP", 13, RED, 700)
     f.text(24, 52, "Discovery runs only when you ask; everything else heals itself.", 10.5, MUTE)
-    f.guide(480, 72, 480, 568, RULE, 1.4, "3 5", label="divider")
+    f.guide(480, 72, 480, 580, RULE, 1.4, "3 5", label="divider")
 
     # Left: Discover, on demand
     f.text(24, 84, "DISCOVER, ON DEMAND", 11, SLATE, 700)
@@ -766,9 +772,8 @@ def fig_discovery():
     )
 
     f.text(504, 410, "A BROWSER'S CONNECTION", 11, SLATE, 700)
-    card(504, 424, "Hub pings after 20 s", "when it has nothing to send", GREEN)
-    f.arrow(704, 450, 736, 450, RED, label="C1→C2")
-    card(736, 424, "Nothing for 45 s?", "or the socket closed", RED)
+    card(504, 424, "Nothing for 45 s?", "reconnect at once", GREEN)
+    card(736, 424, "Socket closed", "or a connect failed", RED)
     f.arrow(796, 476, 796, 500, BLUE, label="C2→C3")
     f.box(504, 500, 432, 44, SLATE, accent=BLUE, container=True, label="reconnect")
     f.text(522, 526, "Reconnect after", 10.5, INK, 700)
@@ -788,10 +793,11 @@ def fig_discovery():
     f.text(
         504,
         568,
-        "A page that becomes visible again (a phone waking up) reconnects at once.",
+        "The hub pings after 20 s of quiet, so 45 s of silence means a dead link.",
         9.5,
         MUTE,
     )
+    f.text(504, 582, "A page shown again (a phone waking up) also reconnects at once.", 9.5, MUTE)
     return f
 
 
