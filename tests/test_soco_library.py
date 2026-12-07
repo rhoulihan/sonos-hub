@@ -3,6 +3,7 @@
 The stand-in answers at the UPnP action level, so SoCo's own DIDL parsing runs on top of it.
 """
 
+import logging
 from functools import partial
 from types import SimpleNamespace
 from xml.sax.saxutils import escape
@@ -118,6 +119,7 @@ class Coordinator:
             "RemoveTrackFromQueue",
             "ReorderTracksInQueue",
             "RemoveAllTracksFromQueue",
+            "RemoveTrackRangeFromQueue",
             "GetMediaInfo",
             "GetPositionInfo",
         )
@@ -169,6 +171,10 @@ class Coordinator:
                 "NumTracksAdded": str(len(entries)),
                 "NewQueueLength": str(len(self.queue)),
             }
+        if action == "RemoveTrackRangeFromQueue":
+            start = a["StartingIndex"] - 1
+            del self.queue[start : start + a["NumberOfTracks"]]
+            return {"NewUpdateID": "8"}
         if action == "GetMediaInfo":
             return {"NrTracks": str(len(self.queue)), "CurrentURI": self.source}
         if action == "GetPositionInfo":
@@ -473,6 +479,17 @@ PLAY_QUEUE = [
 ]
 
 
+def _remove_range(start: int, count: int) -> tuple[str, list]:
+    return (
+        "RemoveTrackRangeFromQueue",
+        [("InstanceID", 0), ("UpdateID", 0), ("StartingIndex", start), ("NumberOfTracks", count)],
+    )
+
+
+def _skips(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "sonos_hub.soco_library"]
+
+
 def _spotify_zone(queue: str = "") -> Coordinator:
     """A coordinator on which the playlist becomes entries M1 and M2, the album A1, the track S."""
     zone = Coordinator(queue=queue)
@@ -501,21 +518,21 @@ def test_each_uri_is_added_as_sonos_sharelink_adds_it():
     assert zone.sent == reference.sent
 
 
-def test_replace_clears_the_queue_adds_each_uri_in_order_and_plays_from_the_first():
+def test_replace_appends_in_order_then_removes_the_old_queue_in_one_call_and_plays_the_new():
     zone = _spotify_zone(queue="XY")
     soco_library.play_spotify(zone, COORD, [MIX, SONG], "replace")
     assert zone.queue == ["M1", "M2", "S"]
-    assert zone.sent[0] == ("RemoveAllTracksFromQueue", [("InstanceID", 0)])
     assert _adds(zone) == [(ENQUEUED[MIX], 0, 0), (ENQUEUED[SONG], 0, 0)]
-    assert zone.sent[3:] == PLAY_QUEUE
+    assert zone.sent[2:] == [_remove_range(1, 2), *PLAY_QUEUE]
     assert len(zone.sent) == 6
 
 
-def test_replace_plays_from_where_the_speaker_put_the_first_uri():
+def test_replace_of_an_empty_queue_removes_nothing():
     zone = _spotify_zone()
-    zone.add_reply = {"FirstTrackNumberEnqueued": "4", "NumTracksAdded": "1"}
     soco_library.play_spotify(zone, COORD, [SONG], "replace")
-    assert zone.sent[-2] == ("Seek", [("InstanceID", 0), ("Unit", "TRACK_NR"), ("Target", 4)])
+    assert zone.queue == ["S"]
+    assert zone.sent[1:] == PLAY_QUEUE
+    assert len(zone.sent) == 4
 
 
 def test_next_inserts_after_the_current_track_in_the_given_order_and_plays_nothing():
@@ -589,25 +606,60 @@ def test_an_unknown_play_mode_sends_nothing():
     assert zone.sent == []
 
 
-@pytest.mark.parametrize("mode", ["next", "end"])
-def test_a_uri_the_speaker_refuses_is_not_supported_and_the_queue_is_untouched(mode):
+READS_AND_ADDS = {"GetMediaInfo", "GetPositionInfo", "AddURIToQueue"}
+
+
+@pytest.mark.parametrize("mode", ["replace", "next", "end"])
+@pytest.mark.parametrize(
+    ("uris", "refused"),
+    [([SONG], [SONG]), ([MIX, SONG], [MIX, SONG])],
+    ids=["one", "all-of-several"],
+)
+def test_uris_the_speaker_all_refuses_are_not_supported_and_the_queue_is_untouched(
+    uris, refused, mode, caplog
+):
+    zone = _spotify_zone(queue="AB")
+    zone.source, zone.track_number = QUEUE_SOURCE, 1
+    zone.refuse = {ENQUEUED[u] for u in refused}
+    with caplog.at_level(logging.INFO), pytest.raises(NotSupported):
+        soco_library.play_spotify(zone, COORD, uris, mode)
+    assert zone.queue == ["A", "B"]
+    assert set(_actions(zone)) <= READS_AND_ADDS  # nothing was added, so nothing to take back
+    # One URI is refused outright; of several, each is skipped in turn until none is left.
+    skipped = [f"skipped Spotify item {n} of 2: the speaker did not add it" for n in (1, 2)]
+    assert sorted(_skips(caplog)) == ([] if len(uris) == 1 else skipped)
+
+
+@pytest.mark.parametrize(
+    ("mode", "order"),
+    [
+        ("replace", ["M1", "M2", "A1"]),
+        ("next", ["A", "M1", "M2", "A1", "B"]),
+        ("end", ["A", "B", "M1", "M2", "A1"]),
+    ],
+)
+def test_of_several_uris_one_the_speaker_refuses_is_skipped_and_logged(mode, order, caplog):
     zone = _spotify_zone(queue="AB")
     zone.source, zone.track_number = QUEUE_SOURCE, 1
     zone.refuse = {ENQUEUED[SONG]}
-    with pytest.raises(NotSupported):
-        soco_library.play_spotify(zone, COORD, [SONG], mode)
-    assert zone.queue == ["A", "B"]
-    assert not {"RemoveAllTracksFromQueue", "Play"} & set(_actions(zone))
+    with caplog.at_level(logging.INFO):
+        soco_library.play_spotify(zone, COORD, [MIX, SONG, ALBUM], mode)
+    assert zone.queue == order
+    assert _skips(caplog) == ["skipped Spotify item 2 of 3: the speaker did not add it"]
+    if mode == "replace":
+        assert zone.sent[-4:] == [_remove_range(1, 2), *PLAY_QUEUE]
+    else:
+        assert set(_actions(zone)) <= READS_AND_ADDS
 
 
-def test_a_replace_the_speaker_refuses_is_not_supported_and_plays_nothing():
+def test_a_failed_replace_takes_back_what_the_speaker_added_in_one_call():
     zone = _spotify_zone(queue="AB")
-    zone.refuse = {ENQUEUED[SONG]}
+    zone.add_reply = {}  # each URI went in, but no reply says where
     with pytest.raises(NotSupported):
-        soco_library.play_spotify(zone, COORD, [SONG], "replace")
-    # The URI was a valid one, so the queue was cleared before the speaker refused it.
-    assert zone.queue == []
-    assert not {"SetAVTransportURI", "Seek", "Play"} & set(_actions(zone))
+        soco_library.play_spotify(zone, COORD, [MIX, SONG], "replace")
+    assert zone.queue == ["A", "B"]
+    assert _actions(zone) == ["AddURIToQueue", "AddURIToQueue", "RemoveTrackRangeFromQueue"]
+    assert zone.sent[-1] == _remove_range(3, 3)
 
 
 @pytest.mark.parametrize("mode", ["replace", "next", "end"])

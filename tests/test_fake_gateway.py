@@ -432,3 +432,38 @@ def test_play_spotify_of_what_sharelink_cant_add_is_not_supported(uris):
         g.play_spotify(patio, uris, "replace")
     assert _titles(g, patio) == ["A"] and g.calls == []
     assert _group(g, patio).transport == "STOPPED"
+
+
+@pytest.mark.parametrize("mode", ["replace", "next", "end"])
+@pytest.mark.parametrize("uris", [[SONG], [MIX, SONG]], ids=["one", "all-of-several"])
+def test_play_spotify_of_uris_the_fake_speaker_all_refuses_changes_nothing(uris, mode):
+    g = _spotify_fake()
+    patio = _uuid(g, "Patio")
+    g.queues[patio] = _queue("A")
+    g.spotify_refused.update(uris)
+    with pytest.raises(NotSupported):
+        g.play_spotify(patio, uris, mode)
+    assert _titles(g, patio) == ["A"] and g.calls == []
+    assert _group(g, patio).transport == "STOPPED"
+
+
+@pytest.mark.parametrize(
+    ("mode", "titles"),
+    [
+        ("replace", ["Example Song", "Third"]),
+        ("next", ["Example Song", "Third", "A"]),
+        ("end", ["A", "Example Song", "Third"]),
+    ],
+)
+def test_play_spotify_skips_a_uri_the_fake_speaker_refuses_among_several(mode, titles):
+    g = _spotify_fake()
+    third = "spotify:album:EXAMPLEALBUM"
+    g.spotify_titles[third] = "Third"
+    patio = _uuid(g, "Patio")
+    g.queues[patio] = _queue("A")
+    g.spotify_refused.add(MIX)
+    g.play_spotify(patio, [MIX, SONG, third], mode)
+    assert _titles(g, patio) == titles
+    assert g.calls == [("play_spotify", patio, [MIX, SONG, third], mode)]
+    if mode == "replace":
+        assert _group(g, patio).track.title == "Example Song"

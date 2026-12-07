@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 
 from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.gateway import (
+    NotSupported,
     PlayMode,
     SpeakerUnreachable,
     UnknownItem,
@@ -51,7 +52,8 @@ class FakeGateway:
     group, or joins another, has no queue of its own until it leads a group again.
 
     play_spotify queues one entry per URI, titled from `spotify_titles` (filled by FAKE mode's
-    Spotify library), else by the URI itself.
+    Spotify library), else by the URI itself. URIs in `spotify_refused` are refused as a speaker
+    would: one alone is NotSupported, one of several is skipped.
     """
 
     def __init__(self, seed: str = "home") -> None:
@@ -61,6 +63,7 @@ class FakeGateway:
         self.calls: list[tuple] = []
         self.queues: dict[str, list[QueueItem]] = {}  # keyed by group coordinator
         self.spotify_titles: dict[str, str] = {}  # Spotify URI -> title
+        self.spotify_refused: set[str] = set()
         self._favorites = list(_FAVORITES)
         self._rooms = {
             uuid: Room(uuid, name, model, ip, 20, False, True, (uuid,))
@@ -230,7 +233,13 @@ class FakeGateway:
         with self._mutation("play_spotify", coord, list(uris), mode):
             check_spotify(uris, mode)
             leader = self._leader(coord)
-            items = [QueueItem(0, self.spotify_titles.get(uri, uri), None, None) for uri in uris]
+            items = [
+                QueueItem(0, self.spotify_titles.get(uri, uri), None, None)
+                for uri in uris
+                if uri not in self.spotify_refused
+            ]
+            if not items:
+                raise NotSupported("the fake speaker added none of the Spotify items")
             if mode == "replace":
                 self.queues[leader] = items
                 self._start(leader, Track(title=items[0].title), queue_index=0)

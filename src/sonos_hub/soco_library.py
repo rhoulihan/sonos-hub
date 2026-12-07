@@ -6,6 +6,7 @@ argument-less call, and that fetches a service description with a fixed 10 s tim
 already sends these to the coordinator, so the check buys nothing.
 """
 
+import logging
 from xml.sax.saxutils import escape
 
 from soco import SoCo, config
@@ -16,6 +17,8 @@ from soco.plugins.sharelink import ShareLinkPlugin
 
 from sonos_hub.gateway import NotSupported, PlayMode, UnknownItem, check_spotify
 from sonos_hub.model import Favorite, QueueItem
+
+_LOG = logging.getLogger(__name__)
 
 QUEUE_PAGE = 100  # queue entries per Browse
 QUEUE_LIMIT = 1000  # entries listed at most; a longer queue is listed up to here
@@ -188,10 +191,21 @@ def _play_queue_at(zone: SoCo, coordinator_uuid: str, track_number: int) -> None
 
 def _check_indexes(zone: SoCo, *indexes: int) -> None:
     """UnknownItem unless every index addresses an entry of the queue."""
-    length = int(_browse_queue(zone, 0, 1)["TotalMatches"])
+    length = _queue_length(zone)
     for index in indexes:
         if not 0 <= index < length:
             raise UnknownItem(index)
+
+
+def _queue_length(zone: SoCo) -> int:
+    return int(_browse_queue(zone, 0, 1)["TotalMatches"])
+
+
+def _remove_range(zone: SoCo, start: int, count: int) -> None:
+    """Remove `count` entries from entry `start` (1-based) on, in one action."""
+    zone.avTransport.RemoveTrackRangeFromQueue(
+        [_INSTANCE, ("UpdateID", 0), ("StartingIndex", start), ("NumberOfTracks", count)]
+    )
 
 
 def _browse_queue(zone: SoCo, start: int, count: int) -> dict:
@@ -218,25 +232,52 @@ def _art(zone: SoCo, item: DidlObject) -> str | None:
 def play_spotify(zone: SoCo, coordinator_uuid: str, uris: list[str], mode: PlayMode) -> None:
     """SonosGateway.play_spotify, with Sonos's ShareLink adding each URI to the queue.
 
-    Every URI is checked first, so `replace` never clears the queue for one ShareLink can't add.
-    `next` inserts each at the same place, the last first, so they keep their order. A refusal,
-    or an add answered without where it went, raises NotSupported.
+    `replace` appends the URIs after the old queue, and only once one is in removes the old
+    entries (in one action) and plays from the top; if none goes in, it takes back whatever the
+    speaker added after all, so the old queue is left as it was. `next` inserts each at the same
+    place, the last first, so they keep their order.
     """
     check_spotify(uris, mode)
     share = ShareLinkPlugin(zone)
     if mode == "replace":
-        clear_queue(zone)
-        first = _add_share_link(share, uris[0], 0, as_next=False)
-        for uri in uris[1:]:
-            _add_share_link(share, uri, 0, as_next=False)
-        _play_queue_at(zone, coordinator_uuid, first)
+        old = _queue_length(zone)
+        try:
+            _add_each(share, uris, 0, as_next=False)
+        except NotSupported:
+            if (added := _queue_length(zone) - old) > 0:
+                _remove_range(zone, old + 1, added)
+            raise
+        if old:
+            _remove_range(zone, 1, old)
+        _play_queue_at(zone, coordinator_uuid, 1)
     elif mode == "next":
-        position = _next_position(zone)
-        for uri in reversed(uris):
-            _add_share_link(share, uri, position, as_next=True)
+        _add_each(share, uris, _next_position(zone), as_next=True)
     else:
-        for uri in uris:
-            _add_share_link(share, uri, 0, as_next=False)
+        _add_each(share, uris, 0, as_next=False)
+
+
+def _add_each(share: ShareLinkPlugin, uris: list[str], position: int, as_next: bool) -> None:
+    """Add `uris` at queue position `position` (1-based; 0 is the end), keeping their order: at a
+    position, the last goes in first.
+
+    One URI the speaker won't add raises NotSupported. Of several, one it won't add is skipped,
+    logged by its number in `uris`; NotSupported if none is added.
+    """
+    numbered = list(enumerate(uris, 1))
+    added = 0
+    for number, uri in reversed(numbered) if position else numbered:
+        try:
+            _add_share_link(share, uri, position, as_next)
+        except NotSupported:
+            if len(uris) == 1:
+                raise
+            _LOG.info(
+                "skipped Spotify item %d of %d: the speaker did not add it", number, len(uris)
+            )
+        else:
+            added += 1
+    if not added:
+        raise NotSupported(f"the speaker added none of {len(uris)} Spotify items")
 
 
 def _add_share_link(share: ShareLinkPlugin, uri: str, position: int, as_next: bool) -> int:

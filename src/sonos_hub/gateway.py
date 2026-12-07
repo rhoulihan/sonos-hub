@@ -110,11 +110,13 @@ class SonosGateway(Protocol):
     def play_spotify(self, coord: str, uris: list[str], mode: PlayMode) -> None:
         """Queue Spotify `uris` on the group in order: a playlist or album becomes its tracks.
 
-        `replace` clears the queue, then plays it from the first added track; `next` inserts them
+        `replace` swaps them in for the queue, then plays it from the top; `next` inserts them
         after the current track while the group plays its queue, else at the front of the queue;
-        `end` appends them. `next` and `end` never start or stop playback. URIs check_spotify
-        refuses raise NotSupported with nothing sent; so does a URI the speaker refuses, once the
-        URIs before it are added (and, for `replace`, the queue is cleared).
+        `end` appends them. `next` and `end` never start or stop playback.
+
+        URIs check_spotify refuses raise NotSupported with nothing sent. Of several URIs, one the
+        speaker refuses is skipped; NotSupported only if it adds none (or refuses the only one).
+        A `replace` that fails so takes back anything the speaker added: the old queue stays.
         """
 
     def subscribe(self, on_change: Callable[[], None]) -> None: ...
