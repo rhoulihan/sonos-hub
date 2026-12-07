@@ -9,6 +9,7 @@ web/test-results
 web/playwright-report
 tests
 docs
+tasks
 **/__pycache__
 .pytest_cache
 .ruff_cache

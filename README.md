@@ -14,6 +14,11 @@ docker compose up -d --build
 docker compose ps             # STATUS shows (healthy) once /api/health answers
 ```
 
+The container runs as uid 1000, so `data/` must be writable by uid 1000. If your user has
+another uid (`id -u`), or Docker created `data/` as root, the hub can't open its database
+(`docker compose logs` says so): run `sudo chown 1000:1000 data`, then
+`docker compose restart`.
+
 Open `http://192.168.1.10:8080` (the hub machine's address), then Settings › Discover speakers.
 The hub answers only to IP addresses, `localhost` and the host names listed in
 `SONOS_HUB_ALLOWED_HOSTS` (e.g. `hub.local`, to open `http://hub.local:8080`), and refuses
@@ -32,11 +37,12 @@ ssh $HUB_SSH 'mkdir -p ~/sonos-hub/data && echo SONOS_HUB_SUBNET=192.168.1.0/24 
 rsync -a --exclude .git --exclude node_modules --exclude .venv --exclude data --exclude .env \
   --exclude .superpowers --exclude web/dist --exclude web/test-results \
   --exclude web/playwright-report --exclude __pycache__ --exclude .pytest_cache \
-  --exclude .ruff_cache ./ $HUB_SSH:~/sonos-hub/
+  --exclude .ruff_cache --exclude tasks ./ $HUB_SSH:~/sonos-hub/
 ssh $HUB_SSH 'cd ~/sonos-hub && docker compose up -d --build'
 ssh $HUB_SSH 'docker compose -f ~/sonos-hub/compose.yml ps'
 ```
 
+Logs: `docker compose logs -f` (Docker keeps 3 × 10 MB); set `SONOS_HUB_LOG_LEVEL=DEBUG` for more.
 `restart: unless-stopped` brings the hub back after a reboot (Docker must be enabled:
 `systemctl is-enabled docker`). Known speakers come from the SQLite cache at start; Discover is
 only needed when speakers are added or move.
@@ -45,8 +51,9 @@ only needed when speakers are added or move.
 
 ```sh
 uv sync                                                        # Python 3.12 + dev tools
+mkdir -p data                                                  # the SQLite cache
 SONOS_HUB_FAKE=true SONOS_HUB_DB_PATH=data/hub.db uv run sonos-hub   # placeholder home, no speakers
-cd web && npm ci && npm run dev                                # SPA on Vite, proxied to :8080
+(cd web && npm ci && npm run dev)                              # SPA on Vite, proxied to :8080
 ```
 
 Drop `SONOS_HUB_FAKE` to drive real speakers.
@@ -57,6 +64,6 @@ Drop `SONOS_HUB_FAKE` to drive real speakers.
 uv run pytest                          # unit + API tests (no network)
 uv run pytest -m live                  # real speakers, silent; reads SONOS_HUB_* from .env
 uv run ruff check . && uv run ruff format --check .
-cd web && npm test                     # vitest
-cd web && npx playwright install chromium && npm run e2e   # Playwright against FAKE hubs
+(cd web && npm test)                   # vitest
+(cd web && npx playwright install chromium && npm run e2e)   # Playwright against FAKE hubs
 ```

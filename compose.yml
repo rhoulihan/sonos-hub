@@ -7,4 +7,11 @@ services:
     restart: unless-stopped
     volumes:
       - ./data:/data
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
