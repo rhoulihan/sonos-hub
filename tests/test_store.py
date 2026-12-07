@@ -7,8 +7,8 @@ from datetime import datetime
 import pytest
 
 from sonos_hub.gateway import UnknownItem
-from sonos_hub.model import Station
-from sonos_hub.store import PENDING_TTL_S, SCHEMA_VERSION, SpotifyAuthRow, Store
+from sonos_hub.model import RecentPlay, SpotifyItem, Station
+from sonos_hub.store import HISTORY_MAX, PENDING_TTL_S, SCHEMA_VERSION, SpotifyAuthRow, Store
 
 
 def test_upsert_same_uuid_new_ip_updates_not_duplicates(store):
@@ -138,7 +138,7 @@ def _user_version(path) -> int:
 def test_a_new_database_has_the_schema_version(tmp_path):
     path = tmp_path / "hub.db"
     Store(str(path)).close()
-    assert SCHEMA_VERSION == 3 and _user_version(path) == 3
+    assert SCHEMA_VERSION == 4 and _user_version(path) == 4
 
 
 def test_a_database_from_before_the_version_is_kept_and_marked(tmp_path):
@@ -182,13 +182,33 @@ def test_a_version_2_database_gains_the_pair_names_and_keeps_its_rows(tmp_path):
     with closing(Store(str(path))) as store:
         store.upsert_speaker("RINCON_A", "192.168.1.21", "Living Room", "Play:3")
     with closing(sqlite3.connect(path)) as conn, conn:  # as the version-2 hub left it
-        conn.executescript("DROP TABLE pair_names; PRAGMA user_version = 2;")
+        conn.executescript(
+            "DROP TABLE pair_names; DROP TABLE spotify_history; PRAGMA user_version = 2;"
+        )
     with closing(Store(str(path))) as store:
         assert store.speaker_rows() == [("RINCON_A", "192.168.1.21", "Living Room", "Play:3")]
         assert store.pair_names() == {}
         store.remember_pair_name("RINCON_B", "Den")
         assert store.pair_names() == {"RINCON_B": "Den"}
-    assert _user_version(path) == 3
+    assert _user_version(path) == SCHEMA_VERSION
+
+
+def test_a_version_3_database_gains_the_spotify_history_and_keeps_its_rows(tmp_path):
+    path = tmp_path / "hub.db"
+    with closing(Store(str(path))) as store:
+        store.upsert_speaker("RINCON_A", "192.168.1.21", "Living Room", "Play:3")
+        store.remember_pair_name("RINCON_B", "Den")
+        store.save_spotify_auth(_auth())
+    with closing(sqlite3.connect(path)) as conn, conn:  # as the version-3 hub left it
+        conn.executescript("DROP TABLE spotify_history; PRAGMA user_version = 3;")
+    with closing(Store(str(path))) as store:
+        assert store.speaker_rows() == [("RINCON_A", "192.168.1.21", "Living Room", "Play:3")]
+        assert store.pair_names() == {"RINCON_B": "Den"}
+        assert store.spotify_auth() == _auth()
+        assert store.spotify_history() == []
+        store.remember_spotify_play(_played(1), 100.0)
+        assert store.spotify_history() == [RecentPlay(100.0, _played(1))]
+    assert _user_version(path) == 4
 
 
 def test_a_migration_that_fails_is_undone_whole(tmp_path):
@@ -321,3 +341,69 @@ def test_pair_names_survive_reopen(tmp_path):
         store.remember_pair_name("RINCON_B", "Den")
     with closing(Store(path)) as store:
         assert store.pair_names() == {"RINCON_B": "Den"}
+
+
+# -- what the hub played on Spotify, for Recent --------------------------------------------------
+
+
+def _played(n: int, title: str | None = None) -> SpotifyItem:
+    uri = f"spotify:playlist:examplemix{n:012d}"
+    return SpotifyItem(uri, "playlist", title or f"Example Mix {n}", "Demo User", None)
+
+
+def test_spotify_history_is_empty_at_first(store):
+    assert store.spotify_history() == []
+
+
+def test_spotify_plays_are_listed_newest_first_with_all_they_hold(store):
+    song = SpotifyItem(
+        "spotify:track:demotrack0000000000001",
+        "track",
+        "Demo Song 1",
+        "Demo Artist",
+        "https://images.example.com/demo-album-640.jpg",
+    )
+    liked = SpotifyItem("liked", "liked", "Liked Songs", None, None)
+    store.remember_spotify_play(_played(1), 100.0)
+    store.remember_spotify_play(song, 300.0)
+    store.remember_spotify_play(liked, 200.0)
+    assert store.spotify_history() == [
+        RecentPlay(300.0, song),
+        RecentPlay(200.0, liked),
+        RecentPlay(100.0, _played(1)),
+    ]
+
+
+def test_a_uri_played_again_moves_to_its_newest_play_as_it_is_now(store):
+    store.remember_spotify_play(_played(1), 100.0)
+    store.remember_spotify_play(_played(2), 200.0)
+    store.remember_spotify_play(_played(1, "Example Mix, renamed"), 300.0)
+    assert store.spotify_history() == [
+        RecentPlay(300.0, _played(1, "Example Mix, renamed")),
+        RecentPlay(200.0, _played(2)),
+    ]
+
+
+def test_only_the_newest_50_plays_are_kept(store):
+    assert HISTORY_MAX == 50
+    for n in range(HISTORY_MAX + 5):
+        store.remember_spotify_play(_played(n), 1000.0 + n)
+    history = store.spotify_history()
+    assert len(history) == HISTORY_MAX
+    assert history[0] == RecentPlay(1054.0, _played(54))
+    assert history[-1] == RecentPlay(1005.0, _played(5))  # the older ones are gone
+
+
+def test_forget_spotify_history_clears_it(store):
+    store.remember_spotify_play(_played(1), 100.0)
+    store.remember_spotify_play(_played(2), 200.0)
+    store.forget_spotify_history()
+    assert store.spotify_history() == []
+
+
+def test_spotify_history_survives_reopen(tmp_path):
+    path = str(tmp_path / "hub.db")
+    with closing(Store(path)) as store:
+        store.remember_spotify_play(_played(1), 100.0)
+    with closing(Store(path)) as store:
+        assert store.spotify_history() == [RecentPlay(100.0, _played(1))]

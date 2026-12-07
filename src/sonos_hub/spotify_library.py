@@ -3,7 +3,9 @@
 Only what an app in Development Mode may read: recently played, the owner's playlists, saved
 albums and liked songs, a search of at most 10 of each kind, and a playlist's or album's name and
 art. Never a playlist's tracks: Development Mode refuses them for playlists the owner doesn't own,
-and the speakers don't need them, as they expand a playlist or album from its URI.
+and the speakers don't need them, as they expand a playlist or album from its URI. A playlist
+Spotify made (an editorial playlist, a radio, a mix) is a 404 to such an app: Spotify's public
+oEmbed, asked without the sign-in, names it instead.
 
 Every call refreshes a refused (401) access token once, and waits out one rate limit (429) whose
 Retry-After is 5 s or less. A token refused again raises SpotifyNotConnected. A second rate
@@ -17,12 +19,13 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
 from typing import Any, Protocol, TypedDict, runtime_checkable
 
 import httpx
 
-from sonos_hub.model import SpotifyItem, SpotifyKind
+from sonos_hub.model import RecentPlay, SpotifyItem, SpotifyKind
 from sonos_hub.spotify_auth import SpotifyAuth
 from sonos_hub.spotify_errors import (
     SpotifyBusy,
@@ -34,6 +37,7 @@ from sonos_hub.spotify_errors import (
 _LOG = logging.getLogger(__name__)
 
 API_URL = "https://api.spotify.com/v1"
+OEMBED_URL = "https://open.spotify.com/oembed"
 PAGE = 50  # items per page of a library list: Spotify's most
 RECENT_MAX = 50  # plays Spotify lists at most
 SEARCH_LIMIT = 10  # results of each kind: Development Mode's most
@@ -60,7 +64,7 @@ class SpotifyReader(Protocol):
     """What the API uses of a Spotify library: SpotifyLibrary, or FAKE mode's
     FakeSpotifyLibrary."""
 
-    def recent(self, limit: int = RECENT_MAX) -> list[SpotifyItem]: ...
+    def recent(self, limit: int = RECENT_MAX) -> list[RecentPlay]: ...
 
     def playlists(self, offset: int = 0) -> Page: ...
 
@@ -95,28 +99,35 @@ class SpotifyLibrary:
         self._contexts: dict[str, tuple[float, SpotifyItem | None]] = {}
         self._contexts_lock = threading.Lock()
 
-    def recent(self, limit: int = RECENT_MAX) -> list[SpotifyItem]:
-        """The playlists and albums (and Liked Songs) of the last `limit` plays, each once and
-        the latest played first, then the tracks played outside any of them.
+    def recent(self, limit: int = RECENT_MAX) -> list[RecentPlay]:
+        """When each playlist and album (and Liked Songs) of the last `limit` plays, and each
+        track played outside any of them, was last played: each once, the latest played first.
+        A play whose time can't be read is skipped.
 
         An artist context is left out (the speakers can't play an artist by URI), and so is a
-        playlist or album Spotify won't describe (private, deleted, not for Development Mode) or
-        answers oddly about. Spotify busy, refusing the hub or the sign-in fails it all.
+        playlist or album Spotify won't describe (private, deleted, not for Development Mode;
+        for a playlist, unless oEmbed names it) or answers oddly about. Spotify busy, refusing
+        the hub or the sign-in fails it all.
         """
         body = self._get("/me/player/recently-played", {"limit": min(limit, RECENT_MAX)})
         self._forget_old_contexts()
         contexts: dict[str, SpotifyItem | None] = {}
-        tracks: dict[str, SpotifyItem] = {}
+        plays: list[RecentPlay] = []
         for play in _items(body):
+            played_at = _played_at(play.get("played_at"))
+            if played_at is None:
+                continue
             context = play.get("context")
             uri = context.get("uri") if isinstance(context, dict) else None
             if isinstance(uri, str):
                 if uri not in contexts:
                     contexts[uri] = self._context(context.get("type"), uri)
-            elif (track := _track(play.get("track"))) is not None:
-                tracks.setdefault(track.uri, track)
-        lists = {item.uri: item for item in contexts.values() if item}  # one URI, two forms
-        return list(lists.values()) + list(tracks.values())
+                item = contexts[uri]
+            else:
+                item = _track(play.get("track"))
+            if item is not None:
+                plays.append(RecentPlay(played_at, item))
+        return _newest(plays)  # one URI may come in two forms
 
     def playlists(self, offset: int = 0) -> Page:
         """The owner's playlists, their own and those they follow, as Spotify orders them."""
@@ -182,7 +193,7 @@ class SpotifyLibrary:
         try:
             if kind == "playlist":
                 body = self._find("/playlists/{id}", id_, {"fields": PLAYLIST_FIELDS})
-                item = _playlist(body, uri=key)
+                item = _playlist(body, uri=key) or self._oembed(key, id_)
             else:
                 item = _album(self._find("/albums/{id}", id_), uri=key)
         except SpotifyError as e:
@@ -192,6 +203,31 @@ class SpotifyLibrary:
         with self._contexts_lock:
             self._contexts[key] = (now, item)
         return item
+
+    def _oembed(self, uri: str, id_: str) -> SpotifyItem | None:
+        """Playlist `id_` (as `uri`) by its title and thumbnail from Spotify's public oEmbed,
+        which is asked without the sign-in; no owner. None if oEmbed can't name it, logged
+        without the id: never raised, since Recent lists the rest anyway."""
+        page = f"https://open.spotify.com/playlist/{id_}"
+        try:
+            reply = self._http.get(OEMBED_URL, params={"url": page})
+        except httpx.HTTPError as e:
+            _LOG.warning("oembed playlist: couldn't reach Spotify: %s", type(e).__name__)
+            return None
+        if reply.status_code != 200:
+            _LOG.warning("oembed playlist: Spotify answered %d", reply.status_code)
+            return None
+        try:
+            body = reply.json()
+        except ValueError:
+            body = None
+        title = body.get("title") if isinstance(body, dict) else None
+        if not (isinstance(title, str) and title):
+            _LOG.warning("oembed playlist: Spotify's reply has no title")
+            return None
+        art = body.get("thumbnail_url")
+        https = isinstance(art, str) and art.startswith("https://")
+        return SpotifyItem(uri, "playlist", title, None, art if https else None)
 
     def _forget_old_contexts(self) -> None:
         now = self._clock()
@@ -247,6 +283,36 @@ class SpotifyLibrary:
         except httpx.HTTPError as e:
             _LOG.warning("Couldn't reach Spotify: %s", type(e).__name__)
             raise SpotifyBusy("Couldn't reach Spotify") from e
+
+
+def merge_recent(
+    spotify: list[RecentPlay], hub: list[RecentPlay], limit: int = RECENT_MAX
+) -> list[SpotifyItem]:
+    """The picker's Recent: what Spotify's history and the hub's own have played, each URI once
+    as its latest play has it, the latest played first, `limit` at most."""
+    return [play.item for play in _newest([*spotify, *hub])[:limit]]
+
+
+def _newest(plays: Iterable[RecentPlay]) -> list[RecentPlay]:
+    """Each URI's latest play of `plays` (the first given of a tie), the latest first."""
+    latest: dict[str, RecentPlay] = {}
+    for play in plays:
+        kept = latest.get(play.item.uri)
+        if kept is None or play.played_at > kept.played_at:
+            latest[play.item.uri] = play
+    return sorted(latest.values(), key=lambda play: play.played_at, reverse=True)
+
+
+def _played_at(value: Any) -> float | None:
+    """A play's time as recently played gives it (ISO 8601, 2026-12-05T01:09:56.005Z) in Unix
+    seconds, UTC unless it says otherwise; None if it can't be read."""
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=UTC)).timestamp()
 
 
 def _retry_after(reply: httpx.Response) -> float | None:

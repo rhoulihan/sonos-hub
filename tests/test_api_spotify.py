@@ -28,7 +28,7 @@ from sonos_hub.api import create_app
 from sonos_hub.fake_spotify import FakeSpotifyAuth, FakeSpotifyLibrary
 from sonos_hub.gateway import StillAdding
 from sonos_hub.main import build_app
-from sonos_hub.model import QueueItem
+from sonos_hub.model import QueueItem, SpotifyItem
 from sonos_hub.spotify_auth import AUTHORIZE_URL, ME_URL, TOKEN_URL, SpotifyAuth, SpotifySignIn
 from sonos_hub.spotify_library import SpotifyLibrary, SpotifyReader
 
@@ -36,6 +36,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "spotify"  # recorded shapes, pl
 CLIENT_ID = "example-client-id"
 CODE = "AQ-code-secret-placeholder-1"  # what Spotify's consent page sends the browser back with
 MIX = "spotify:playlist:examplemix000000000001"
+OTHER_MIX = "spotify:playlist:examplemix000000000005"  # in no list of Spotify's here
 SONG_1, SONG_4 = "spotify:track:demotrack0000000000001", "spotify:track:demotrack0000000000004"
 
 
@@ -268,6 +269,15 @@ def test_logout_when_signed_out_is_204_too(api):
     assert api.post("/api/spotify/logout").status_code == 204
 
 
+def test_logout_forgets_what_the_hub_played(signed_in, ids, store):
+    # Another account may sign in next: its Recent mustn't show this one's plays.
+    play = {"uri": OTHER_MIX, "title": "Example Mix Two"}
+    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=play).status_code == 204
+    assert store.spotify_history() != []
+    assert signed_in.post("/api/spotify/logout").status_code == 204
+    assert store.spotify_history() == []
+
+
 # -- not set up: the hub as create_app builds it without a Client ID -------------------------------
 
 
@@ -345,10 +355,12 @@ def test_recent_is_a_page_of_items(signed_in):
     assert r.status_code == 200
     body = r.json()
     assert body["next_offset"] is None
-    assert [(i["uri"], i["kind"]) for i in body["items"][:3]] == [
+    assert [(i["uri"], i["kind"]) for i in body["items"]] == [  # the latest played first
         (MIX, "playlist"),
         ("liked", "liked"),
+        (SONG_4, "track"),
         ("spotify:album:examplealbum0000000001", "album"),
+        ("spotify:track:demotrack0000000000008", "track"),
     ]
     assert body["items"][1] == _item("liked", "liked", "Liked Songs", None, None)
 
@@ -508,11 +520,29 @@ def test_a_uri_the_speaker_refuses_is_409(signed_in, ids, fake):
         {"uri": MIX, "mode": "shuffle"},
         {"uri": MIX, "mode": None},
         {"uri": "x" * 201},
+        {"uri": MIX, "title": ""},
+        {"uri": MIX, "title": "x" * 201},
+        {"uri": MIX, "title": 5},
+        {"uri": MIX, "title": "Example Mix", "subtitle": "x" * 201},
+        {"uri": MIX, "title": "Example Mix", "art_url": "http://images.example.com/mix.jpg"},
+        {"uri": MIX, "title": "Example Mix", "art_url": "javascript:alert(1)"},
+        {"uri": MIX, "title": "Example Mix", "art_url": "https://images.example.com/a b.jpg"},
+        {"uri": MIX, "title": "Example Mix", "art_url": "https://example.com/" + "x" * 981},
     ],
 )
-def test_play_spotify_body_is_checked(signed_in, ids, fake, body):
+def test_play_spotify_body_is_checked(signed_in, ids, fake, store, body):
     assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=body).status_code == 422
     assert fake.calls == []
+    assert store.spotify_history() == []
+
+
+def test_play_spotify_takes_a_title_subtitle_and_art_at_their_longest(signed_in, ids, store):
+    art = "https://example.com/" + "x" * 980  # 1000 characters
+    body = {"uri": MIX, "title": "t" * 200, "subtitle": "s" * 200, "art_url": art}
+    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=body).status_code == 204
+    assert store.spotify_history()[0].item == SpotifyItem(
+        MIX, "playlist", "t" * 200, "s" * 200, art
+    )
 
 
 def test_play_spotify_on_an_unknown_room_is_404(signed_in):
@@ -537,6 +567,97 @@ def test_a_speaker_still_adding_is_503_naming_it_and_it_stays_online(
     r = signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": MIX})
     assert (r.status_code, r.json()) == (503, {"error": "still_adding", "room": "Patio"})
     assert signed_in.get("/api/state").json()["rooms"][ids["Patio"]]["online"]
+
+
+# -- Recent: what the hub played, with Spotify's history ---------------------------------------
+
+
+def _recent(api: TestClient) -> list[dict]:
+    r = api.get("/api/spotify/recent")
+    assert r.status_code == 200
+    return r.json()["items"]
+
+
+@pytest.mark.parametrize("mode", ["replace", "next", "end"])
+def test_a_play_with_a_title_is_listed_first_in_recent(signed_in, ids, store, mode):
+    art = "https://images.example.com/example-mix-two-640.jpg"
+    play = {
+        "uri": OTHER_MIX,
+        "mode": mode,
+        "title": "Example Mix Two",
+        "subtitle": "Another Listener",
+        "art_url": art,
+    }
+    before = time.time()
+    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=play).status_code == 204
+    (kept,) = store.spotify_history()
+    assert before <= kept.played_at <= time.time()
+    items = _recent(signed_in)
+    assert items[0] == _item(OTHER_MIX, "playlist", "Example Mix Two", "Another Listener", art)
+    assert [i["uri"] for i in items[1:3]] == [MIX, "liked"]  # then Spotify's history
+
+
+@pytest.mark.parametrize(
+    ("uri", "kind"),
+    [(MIX, "playlist"), ("spotify:album:demoalbum0000000000001", "album"), (SONG_1, "track")],
+)
+def test_a_play_is_kept_by_its_kind_and_listed_once(signed_in, ids, uri, kind):
+    play = {"uri": uri, "title": "Example Title", "subtitle": None, "art_url": None}
+    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=play).status_code == 204
+    items = _recent(signed_in)
+    assert items[0] == _item(uri, kind, "Example Title", None, None)
+    assert [i["uri"] for i in items].count(uri) == 1
+
+
+@pytest.mark.parametrize("mode", ["replace", "next", "end"])
+def test_liked_songs_played_are_kept_as_liked_songs(signed_in, ids, store, mode):
+    play = {"uri": "liked", "mode": mode, "title": "Play Liked Songs"}
+    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=play).status_code == 204
+    (kept,) = store.spotify_history()
+    assert kept.item == SpotifyItem("liked", "liked", "Liked Songs", None, None)
+
+
+@pytest.mark.parametrize("mode", ["replace", "next", "end"])
+def test_liked_songs_without_a_title_are_kept_too(signed_in, ids, store, mode):
+    play = {"uri": "liked", "mode": mode}
+    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=play).status_code == 204
+    assert [p.item.title for p in store.spotify_history()] == ["Liked Songs"]
+
+
+def test_a_play_without_a_title_isnt_kept(signed_in, ids, store):
+    # A client from before Recent kept plays: it sends the URI only.
+    r = signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": MIX})
+    assert r.status_code == 204
+    assert store.spotify_history() == []
+
+
+def test_a_play_that_fails_isnt_kept(signed_in, ids, fake, spotify, store):
+    play = {"uri": MIX, "title": "Example Mix"}
+    assert signed_in.post("/api/groups/RINCON_NOPE/spotify", json=play).status_code == 404
+    fake.spotify_refused.add(MIX)
+    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=play).status_code == 409
+    episode = {"uri": "spotify:episode:EXAMPLEEPISODE", "title": "Example Episode"}
+    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=episode).status_code == 409
+    spotify.answers["/me/tracks"] = _fixture("saved_tracks") | {"items": [], "total": 0}
+    liked = {"uri": "liked", "title": "Play Liked Songs"}
+    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=liked).status_code == 409
+    fake.offline.add(ids["Patio"])
+    other = {"uri": OTHER_MIX, "title": "Example Mix Two"}
+    r = signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=other)
+    assert r.status_code == 503
+    assert store.spotify_history() == []
+
+
+def test_liked_songs_signed_out_arent_kept(api, ids, store):
+    r = api.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": "liked"})
+    assert (r.status_code, r.json()) == (409, {"error": "spotify_not_connected"})
+    assert store.spotify_history() == []
+
+
+def test_recent_signed_out_is_409_whatever_the_hub_played(api, ids, store):
+    store.remember_spotify_play(SpotifyItem(MIX, "playlist", "Example Mix", None, None), 1.0)
+    r = api.get("/api/spotify/recent")
+    assert (r.status_code, r.json()) == (409, {"error": "spotify_not_connected"})
 
 
 # -- Liked Songs: the first plays at once, the rest follow -----------------------------------------
@@ -1109,3 +1230,36 @@ def test_fake_hub_plays_liked_songs_and_queues_them_all(fake_hub, ids):
 
     _eventually(lambda: len(titles()) == len(liked))
     assert titles() == [t["title"] for t in liked]
+
+
+def test_fake_hub_lists_a_playlist_it_played_first_in_recent(fake_hub, ids):
+    road_trip = next(
+        p
+        for p in fake_hub.get("/api/spotify/playlists").json()["items"]
+        if p["title"] == "Road Trip Example"
+    )
+    assert road_trip["uri"] not in [i["uri"] for i in _recent(fake_hub)]
+    play = {k: road_trip[k] for k in ("uri", "title", "subtitle", "art_url")}
+    r = fake_hub.post(f"/api/groups/{ids['Patio']}/spotify", json=play)
+    assert r.status_code == 204
+    assert _recent(fake_hub)[0] == road_trip
+
+
+def test_fake_hub_lists_liked_songs_it_played_first_in_recent(fake_hub, ids):
+    assert _recent(fake_hub)[0]["title"] == "Example Mix"
+    r = fake_hub.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": "liked"})
+    assert r.status_code == 204
+    items = _recent(fake_hub)
+    assert items[0] == _item("liked", "liked", "Liked Songs", None, None)
+    assert [i["uri"] for i in items].count("liked") == 1
+
+
+def test_fake_hub_forgets_what_it_played_at_logout(fake_hub, ids):
+    album = _recent(fake_hub)[2]
+    play = {k: album[k] for k in ("uri", "title", "subtitle", "art_url")}
+    assert fake_hub.post(f"/api/groups/{ids['Patio']}/spotify", json=play).status_code == 204
+    assert _recent(fake_hub)[0] == album
+    assert fake_hub.post("/api/spotify/logout").status_code == 204
+    url = fake_hub.post("/api/spotify/login").json()["url"]
+    assert fake_hub.post("/api/spotify/complete", json={"pasted": url}).status_code == 200
+    assert _recent(fake_hub)[0]["title"] == "Example Mix"

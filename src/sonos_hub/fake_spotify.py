@@ -7,10 +7,10 @@ sign-in day is fixed, so the README's screenshots come out the same on any day.
 """
 
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
-from sonos_hub.model import SpotifyItem
+from sonos_hub.model import RecentPlay, SpotifyItem
 from sonos_hub.spotify_auth import REDIRECT_URI, SIGN_IN_LASTS
 from sonos_hub.spotify_errors import SpotifyLoginError, SpotifyNotConnected
 from sonos_hub.spotify_library import LIKED_SONGS, PAGE, SEARCH_LIMIT, Page
@@ -53,7 +53,15 @@ _LIKED = [
     SpotifyItem(_uri("track", "demotrack", n), "track", f"Demo Song {n}", _ARTISTS[n % 3], None)
     for n in range(1, LIKED_COUNT + 1)
 ]
-_RECENT = [_PLAYLISTS[0], LIKED_SONGS, _ALBUMS[0], _PLAYLISTS[3], _LIKED[2], _LIKED[6]]
+# Recently played, an hour apart, the last on the evening of the sign-in day: before anything the
+# hub plays, which Recent lists first.
+_LAST_PLAYED = datetime(2026, 12, 1, 20, 0, tzinfo=UTC).timestamp()
+_RECENT = [
+    RecentPlay(_LAST_PLAYED - 3600 * n, item)
+    for n, item in enumerate(
+        [_PLAYLISTS[0], LIKED_SONGS, _ALBUMS[0], _PLAYLISTS[3], _LIKED[2], _LIKED[6]]
+    )
+]
 
 
 class FakeSpotifyAuth:
@@ -97,7 +105,7 @@ class FakeSpotifyLibrary:
     def __init__(self, auth: FakeSpotifyAuth) -> None:
         self._auth = auth
 
-    def recent(self, limit: int = 50) -> list[SpotifyItem]:
+    def recent(self, limit: int = 50) -> list[RecentPlay]:
         self._auth.check()
         return _RECENT[:limit]
 

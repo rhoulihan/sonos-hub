@@ -208,7 +208,7 @@ describe('spotify', () => {
     await settle()
     click(spotifyTile('Example Mix').querySelector('button'))
     await settle()
-    expect(api.playSpotify).toHaveBeenCalledWith('PAT', MIX.uri, 'replace')
+    expect(api.playSpotify).toHaveBeenCalledWith('PAT', MIX, 'replace')
     expect(location.hash).toBe('#/')
   })
 
@@ -219,7 +219,7 @@ describe('spotify', () => {
     click(spotifyTile('Example Mix').querySelector('[aria-label="More options for Example Mix"]'))
     click(tile(spotifyTile('Example Mix'), 'Play next'))
     await settle()
-    expect(api.playSpotify).toHaveBeenCalledWith('LR', MIX.uri, 'next')
+    expect(api.playSpotify).toHaveBeenCalledWith('LR', MIX, 'next')
     expect(toast()).toBe("Added to Living Room's queue")
   })
 })

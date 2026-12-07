@@ -175,7 +175,7 @@
     if (!queueing) leaving = true
     const where = room // as it is now: the group may change before the reply
     try {
-      await api.playSpotify(coord, item.uri, mode)
+      await api.playSpotify(coord, item, mode)
       // Liked Songs is queued after the hub answers, a song at a time.
       if (queueing && item.uri === 'liked') toast.show(`Adding Liked Songs to ${where}'s queue`)
       else if (queueing) toast.show(`Added to ${where}'s queue`)

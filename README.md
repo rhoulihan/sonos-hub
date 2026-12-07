@@ -215,8 +215,8 @@ developer app of your own for the hub to sign in with; it has a Client ID but no
   <img src="docs/images/spotify-connect.png" alt="Settings, Spotify: connected as Demo User until June 1, 2027, with the three steps to connect, Open Spotify, the box for the address from the error page, and Finish connecting" width="320">
 </p>
 
-Then the Music picker's **Spotify** tab lists **Recent** (the playlists, albums and Liked Songs you
-played lately, newest first, then songs played on their own), **Playlists**, **Albums** and **Liked**
+Then the Music picker's **Spotify** tab lists **Recent** (the playlists, albums, Liked Songs and songs
+you played lately, from the hub or any Spotify app, newest first), **Playlists**, **Albums** and **Liked**
 (50 at a time, with **Load more**), and **Search** (from 2 characters). A tap plays a tile on the
 group in place of its queue; a tile's **⋯** button offers **Play next** and **Add to queue**. **Play
 Liked Songs** plays your newest 100 liked songs that can play: the first at once, the rest queued

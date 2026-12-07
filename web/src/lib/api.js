@@ -156,10 +156,29 @@ export const spotifyLogout = () => call('POST', '/api/spotify/logout')
 // Spotify's library. A list ('recent', 'playlists', 'albums' or 'liked') resolves to a page,
 // {items, next_offset}: next_offset is where the next page starts, or null on the last (Recent
 // is one page). An item is {uri, kind, title, subtitle, art_url}. A search resolves to {tracks,
-// albums, playlists}, up to 10 items each. playSpotify plays a Spotify URI, or 'liked' (Liked
-// Songs), on a group: mode 'replace' (in place of the queue), 'next' or 'end' (queued).
+// albums, playlists}, up to 10 items each. playSpotify plays an item (uri 'liked': Liked Songs)
+// on a group: mode 'replace' (in place of the queue), 'next' or 'end' (queued). The hub keeps
+// the item's title, subtitle and art with the play, for Recent.
 export const getSpotifyList = (list, offset = 0) =>
   call('GET', path`/api/spotify/${list}` + (offset ? `?offset=${offset}` : ''))
 export const searchSpotify = (q) => call('GET', `/api/spotify/search?q=${encodeURIComponent(q)}`)
-export const playSpotify = (coord, uri, mode) =>
-  call('POST', path`/api/groups/${coord}/spotify`, { uri, mode })
+export const playSpotify = (coord, item, mode) =>
+  call('POST', path`/api/groups/${coord}/spotify`, {
+    uri: item.uri,
+    mode,
+    title: clip(item.title),
+    subtitle: clip(item.subtitle),
+    art_url: art(item.art_url),
+  })
+
+// What the hub keeps with a play: text of 1-200 characters, and art at an https:// URL of 1000 at
+// most. Longer text is cut and other art left out, so a play never fails over what Recent shows.
+
+/** `text` cut to 200 characters (not UTF-16 units: an emoji is one); null if there is none. */
+function clip(text) {
+  const chars = Array.from(text ?? '')
+  return chars.length ? chars.slice(0, 200).join('') : null
+}
+
+/** `url` if the hub takes it as art, else null. */
+const art = (url) => (/^https:\/\/\S+$/.test(url ?? '') && url.length <= 1000 ? url : null)

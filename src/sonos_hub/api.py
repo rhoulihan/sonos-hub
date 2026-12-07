@@ -2,7 +2,9 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import threading
+import time
 import unicodedata
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
@@ -52,7 +54,7 @@ from sonos_hub.gateway import (
     UnknownRoom,
 )
 from sonos_hub.guard import HostOriginGuard
-from sonos_hub.model import WEEK, Alarm, AlarmSource, Day, Repeat, Station
+from sonos_hub.model import WEEK, Alarm, AlarmSource, Day, Repeat, SpotifyItem, Station
 from sonos_hub.spotify_auth import SpotifyAuth, SpotifySignIn, http_client
 from sonos_hub.spotify_errors import (
     SpotifyBusy,
@@ -63,7 +65,13 @@ from sonos_hub.spotify_errors import (
     SpotifyNotConfigured,
     SpotifyNotConnected,
 )
-from sonos_hub.spotify_library import Page, SpotifyLibrary, SpotifyReader
+from sonos_hub.spotify_library import (
+    LIKED_SONGS,
+    Page,
+    SpotifyLibrary,
+    SpotifyReader,
+    merge_recent,
+)
 from sonos_hub.state_hub import StateHub
 from sonos_hub.store import Store
 
@@ -225,9 +233,37 @@ class SpotifyPasteBody(_Body):
     pasted: str  # the address Spotify sent the browser to, or the code in it
 
 
+# A Spotify URI the hub keeps a play of for Recent (with the title the client sent), and its kind.
+_KEPT_PLAY = re.compile(r"spotify:(playlist|album|track):[0-9A-Za-z]+")
+
+
 class SpotifyPlayBody(_Body):
-    uri: str = Field(min_length=1, max_length=200)  # a Spotify URI, or "liked" for Liked Songs
+    """A Spotify URI to play, or "liked" for Liked Songs. The tile's title, subtitle and art,
+    if sent, are kept with the play for Recent."""
+
+    uri: str = Field(min_length=1, max_length=200)
     mode: PlayMode = "replace"
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    subtitle: str | None = Field(default=None, max_length=200)
+    art_url: str | None = Field(default=None, max_length=1000)  # an <img src> in the UI
+
+    @field_validator("art_url")
+    @classmethod
+    def _https_url(cls, url: str | None) -> str | None:
+        """An https:// URL, taken as given: whitespace anywhere is refused."""
+        if url is not None and (any(c.isspace() for c in url) or not url.startswith("https://")):
+            raise ValueError("must be an https:// URL")
+        return url
+
+    def played(self) -> SpotifyItem | None:
+        """What Recent lists for this play once it has started: Liked Songs, or the playlist,
+        album or track by the title sent; None for anything else."""
+        if self.uri == "liked":
+            return LIKED_SONGS
+        kept = _KEPT_PLAY.fullmatch(self.uri)
+        if kept is None or self.title is None:
+            return None
+        return SpotifyItem(self.uri, kept[1], self.title, self.subtitle, self.art_url)
 
 
 # -- an alarm, as the client sends one -------------------------------------------------------------
@@ -828,11 +864,15 @@ def create_app(
 
     @app.post("/api/spotify/logout", status_code=204)
     def spotify_logout() -> None:
+        """Sign out, and forget what the hub played: the next account's Recent isn't this one's."""
         auth.logout()
+        store.forget_spotify_history()
 
     @app.get("/api/spotify/recent")
     def spotify_recent() -> dict[str, Any]:
-        return _page({"items": library.recent(), "next_offset": None})
+        """Spotify's recently played, with what the hub played, which Spotify may not list."""
+        items = merge_recent(library.recent(), store.spotify_history())
+        return _page({"items": items, "next_offset": None})
 
     @app.get("/api/spotify/playlists")
     def spotify_playlists(offset: SpotifyOffset = 0) -> dict[str, Any]:
@@ -855,15 +895,24 @@ def create_app(
     async def play_spotify(coord: str, body: SpotifyPlayBody) -> None:
         """Play a Spotify URI on the group, or Liked Songs (uri "liked"), which has no URI: its
         newest 100 songs that can play. Of those, `replace` plays the first before the 204 and
-        queues the rest after it; `next` and `end` queue them all after it."""
-        if body.uri != "liked":
+        queues the rest after it; `next` and `end` queue them all after it.
+
+        A play that starts is kept for Recent (see SpotifyPlayBody.played); one that fails isn't."""
+        if body.uri == "liked":
+            await play_liked(coord, body.mode)
+        else:
             await source_command(gateway.play_spotify, coord, [body.uri], body.mode)
-            return
+        if (played := body.played()) is not None:
+            await run_in_threadpool(store.remember_spotify_play, played, time.time())
+
+    async def play_liked(coord: str, mode: PlayMode) -> None:
+        """Liked Songs, for play_spotify: done once the first add has been made (`replace`) or
+        the queueing has begun (`next`, `end`)."""
         await group_key(coord)  # an unknown room is a 404 before Spotify is asked
         uris = await run_in_threadpool(library.liked_uris)
         if not uris:
             raise SpotifyLikedEmpty
-        if body.mode == "replace":
+        if mode == "replace":
             group = await source_command(gateway.play_spotify, coord, uris[:1], "replace")
             queue_liked(coord, group, uris[1:], "end", len(uris), queued=1)
         else:
@@ -873,7 +922,7 @@ def create_app(
                 # What fails after the 204 can only be logged.
                 raise SpeakerUnreachable(coordinator.name)
             group = key, requests.bump(key)
-            queue_liked(coord, group, uris, body.mode, len(uris), queued=0)
+            queue_liked(coord, group, uris, mode, len(uris), queued=0)
 
     def queue_liked(
         coord: str,

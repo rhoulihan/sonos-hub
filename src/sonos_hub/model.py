@@ -1,7 +1,7 @@
 """Domain model: immutable snapshots of the Sonos system, all JSON-serialisable."""
 
 from dataclasses import asdict, dataclass
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 Transport = Literal["PLAYING", "PAUSED_PLAYBACK", "STOPPED", "TRANSITIONING"]
 Repeat = Literal["off", "all", "one"]  # "one": the track playing, again and again
@@ -114,6 +114,14 @@ class SpotifyItem(_ToDict):
     title: str
     subtitle: str | None  # a playlist's owner; an album's or a track's artists
     art_url: str | None
+
+
+class RecentPlay(NamedTuple):
+    """When something in Spotify was last played (Unix seconds), by Spotify's history or the
+    hub's own, for the picker's Recent."""
+
+    played_at: float
+    item: SpotifyItem
 
 
 @dataclass(frozen=True)

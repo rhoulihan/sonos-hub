@@ -21,11 +21,13 @@ const item = (kind, n, title, subtitle = 'Demo User', art_url = null) => ({
   subtitle,
   art_url,
 })
-const MIX = item('playlist', 1, 'Example Mix', 'Demo User', 'http://example.com/mix.jpg')
+const MIX = item('playlist', 1, 'Example Mix', 'Demo User', 'https://example.com/mix.jpg')
 const MORNING = item('playlist', 2, 'Morning Demo')
 const ALBUM = item('album', 1, 'Demo Album', 'Demo Artist')
 const SONG = item('track', 1, 'Demo Song 1', 'Example Band')
 const LIKED = { uri: 'liked', kind: 'liked', title: 'Liked Songs', subtitle: null, art_url: null }
+/** Liked's own first tile, Play Liked Songs: uri 'liked', as the hub takes it. */
+const likedTile = () => expect.objectContaining({ uri: 'liked', title: 'Play Liked Songs' })
 const songs = (from, count) =>
   Array.from({ length: count }, (_, i) => item('track', from + i, `Demo Song ${from + i}`))
 
@@ -158,7 +160,7 @@ describe('lists', () => {
     render()
     await settle()
     expect(tile(panel('Recent'), 'Example Mix').querySelector('img').getAttribute('src')).toBe(
-      'http://example.com/mix.jpg',
+      'https://example.com/mix.jpg',
     )
     expect(tile(panel('Recent'), 'Demo Album').querySelector('img')).toBeNull()
     expect(text(tile(panel('Recent'), 'Demo Album'))).toContain('Demo Artist')
@@ -176,7 +178,7 @@ describe('lists', () => {
     ])
     click(tile(panel('Liked'), 'Play Liked Songs'))
     await settle()
-    expect(api.playSpotify).toHaveBeenCalledWith('LR', 'liked', 'replace')
+    expect(api.playSpotify).toHaveBeenCalledWith('LR', likedTile(), 'replace')
   })
 
   test('Load more adds the next page below; after the last page there is none', async () => {
@@ -266,7 +268,7 @@ describe('playing', () => {
     await open('Playlists')
     click(tile(panel('Playlists'), 'Morning Demo'))
     await settle()
-    expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('PAT', MORNING.uri, 'replace')
+    expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('PAT', MORNING, 'replace')
     expect(location.hash).toBe('#/')
   })
 
@@ -275,7 +277,31 @@ describe('playing', () => {
     await settle()
     click(tile(panel('Recent'), 'Liked Songs'))
     await settle()
-    expect(api.playSpotify).toHaveBeenCalledWith('LR', 'liked', 'replace')
+    expect(api.playSpotify).toHaveBeenCalledWith('LR', LIKED, 'replace')
+  })
+
+  test.each([
+    ['a tap', null, 'replace'],
+    ['Play next', 'Play next', 'next'],
+    ['Add to queue', 'Add to queue', 'end'],
+  ])('%s sends the tile: its title, subtitle and art, for Recent', async (_, choice, mode) => {
+    render()
+    await settle()
+    if (choice) {
+      click(more(panel('Recent'), 'Example Mix'))
+      click(button(menu(panel('Recent'), 'Example Mix'), choice))
+    } else {
+      click(tile(panel('Recent'), 'Example Mix'))
+    }
+    await settle()
+    const [coord, sent, how] = api.playSpotify.mock.calls[0]
+    expect([coord, how]).toEqual(['LR', mode])
+    expect(sent).toMatchObject({
+      uri: MIX.uri,
+      title: 'Example Mix',
+      subtitle: 'Demo User',
+      art_url: 'https://example.com/mix.jpg',
+    })
   })
 
   test('a tile whose play runs is busy and ignores taps; so does every other tile', async () => {
@@ -369,7 +395,7 @@ describe('the ⋯ menu', () => {
     expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
     expect(document.activeElement).toBe(more(panel('Recent'), 'Demo Album'))
     await settle()
-    expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('LR', ALBUM.uri, mode)
+    expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('LR', ALBUM, mode)
     expect(toast()).toBe("Added to Living Room's queue")
     expect(location.hash).toBe('#/pick/LR')
   })
@@ -380,7 +406,7 @@ describe('the ⋯ menu', () => {
     click(more(panel('Recent'), 'Demo Album'))
     click(button(menu(panel('Recent'), 'Demo Album'), 'Play now'))
     await settle()
-    expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('LR', ALBUM.uri, 'replace')
+    expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('LR', ALBUM, 'replace')
     expect(location.hash).toBe('#/')
   })
 
@@ -390,7 +416,7 @@ describe('the ⋯ menu', () => {
     click(more(panel('Liked'), 'Play Liked Songs'))
     click(button(menu(panel('Liked'), 'Play Liked Songs'), 'Add to queue'))
     await settle()
-    expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('LR', 'liked', 'end')
+    expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('LR', likedTile(), 'end')
     // The hub answers at once and queues the songs after: they are on their way.
     expect(toast()).toBe("Adding Liked Songs to Living Room's queue")
   })
@@ -526,8 +552,8 @@ describe('the ⋯ menu', () => {
     click(more(panel('Recent'), 'Example Mix'))
     click(button(menu(panel('Recent'), 'Example Mix'), 'Add to queue'))
     expect(api.playSpotify.mock.calls).toEqual([
-      ['LR', ALBUM.uri, 'end'],
-      ['LR', MIX.uri, 'end'],
+      ['LR', ALBUM, 'end'],
+      ['LR', MIX, 'end'],
     ])
     first.resolve(null)
     await settle()
@@ -803,10 +829,10 @@ describe('search', () => {
     click(more(panel('Search'), 'Demo Song 1'))
     click(button(menu(panel('Search'), 'Demo Song 1'), 'Play next'))
     await settle()
-    expect(api.playSpotify).toHaveBeenLastCalledWith('LR', SONG.uri, 'next')
+    expect(api.playSpotify).toHaveBeenLastCalledWith('LR', SONG, 'next')
     click(tile(panel('Search'), 'Demo Album'))
     await settle()
-    expect(api.playSpotify).toHaveBeenLastCalledWith('LR', ALBUM.uri, 'replace')
+    expect(api.playSpotify).toHaveBeenLastCalledWith('LR', ALBUM, 'replace')
     expect(location.hash).toBe('#/')
   })
 

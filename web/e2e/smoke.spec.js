@@ -355,6 +355,20 @@ test.describe('spotify picker', () => {
     expect((await hub.groupOf('Patio')).transport).toBe('STOPPED')
   })
 
+  test('a playlist played from Playlists is the first tile in Recent next time', async ({
+    page,
+  }) => {
+    await spotify(page, 'Patio')
+    await page.getByRole('tab', { name: 'Playlists' }).click()
+    await tile(list(page, 'Playlists'), 'Road Trip Example').click() // in no Recent until now
+    await expect(page).toHaveURL(/#\/$/)
+
+    await spotify(page, 'Patio')
+    const recent = list(page, 'Recent').getByRole('listitem')
+    await expect(recent.first()).toContainText('Road Trip Example')
+    await expect(recent.nth(1)).toContainText('Example Mix') // then what Spotify lists
+  })
+
   test('Play next queues an album after the song playing, says so, and stays', async ({
     page,
     hub,

@@ -1,5 +1,6 @@
-"""SQLite persistence: the known-speakers cache, the radio station list, the Spotify sign-in, and
-the names stereo pairs' right speakers had before they were paired."""
+"""SQLite persistence: the known-speakers cache, the radio station list, the Spotify sign-in, the
+names stereo pairs' right speakers had before they were paired, and what the hub played on
+Spotify."""
 
 import sqlite3
 import threading
@@ -9,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from sonos_hub.gateway import UnknownItem
-from sonos_hub.model import Station
+from sonos_hub.model import RecentPlay, SpotifyItem, Station
 
 # Each version's change, applied in turn to a database below that version. Version 0 is a new
 # database, or one from before versions: version 1 creates only what isn't there, so it keeps
@@ -33,11 +34,18 @@ _MIGRATIONS = (
     """
     CREATE TABLE pair_names (uuid TEXT PRIMARY KEY, name TEXT NOT NULL);
     """,
+    """
+    CREATE TABLE spotify_history (
+        uri TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT,
+        art_url TEXT, played_at REAL NOT NULL
+    );
+    """,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)  # PRAGMA user_version: the number of migrations applied
 
 PENDING_TTL_S = 600  # a sign-in begun longer ago than this can't be completed
 PENDING_MAX = 10  # sign-ins in progress kept at most: a new one drops the oldest beyond this
+HISTORY_MAX = 50  # Spotify plays the hub keeps for Recent: a new one drops the oldest beyond this
 
 
 @dataclass(frozen=True)
@@ -220,6 +228,34 @@ class Store:
             (now - PENDING_TTL_S,),
         )
         return [state for (state,) in rows]
+
+    # -- what the hub played on Spotify ----------------------------------------
+
+    def remember_spotify_play(self, item: SpotifyItem, played_at: float) -> None:
+        """Keep that `item` was played at `played_at` (Unix seconds), in place of any earlier
+        play of its URI, dropping all but the newest HISTORY_MAX plays."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO spotify_history"
+                " (uri, kind, title, subtitle, art_url, played_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (item.uri, item.kind, item.title, item.subtitle, item.art_url, played_at),
+            )
+            self._conn.execute(
+                "DELETE FROM spotify_history WHERE rowid NOT IN (SELECT rowid FROM spotify_history"
+                " ORDER BY played_at DESC, rowid DESC LIMIT ?)",
+                (HISTORY_MAX,),
+            )
+
+    def spotify_history(self) -> list[RecentPlay]:
+        """The plays kept by remember_spotify_play, newest first."""
+        rows = self._read(
+            "SELECT played_at, uri, kind, title, subtitle, art_url FROM spotify_history"
+            " ORDER BY played_at DESC, rowid DESC"
+        )
+        return [RecentPlay(played_at, SpotifyItem(*item)) for played_at, *item in rows]
+
+    def forget_spotify_history(self) -> None:
+        self._write("DELETE FROM spotify_history", ())
 
     # -- internals ---------------------------------------------------------
 
