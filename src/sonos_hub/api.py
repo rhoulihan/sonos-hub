@@ -3,6 +3,7 @@ import contextlib
 import logging
 import os
 import threading
+import unicodedata
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -13,7 +14,8 @@ from fastapi import FastAPI, Path, Query, Request, WebSocket, WebSocketDisconnec
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic_core import PydanticCustomError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
@@ -26,6 +28,7 @@ from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.fake_spotify import FakeSpotifyAuth, FakeSpotifyLibrary
 from sonos_hub.gateway import (
     NotSupported,
+    PartlyRenamed,
     PlayMode,
     SonosGateway,
     SpeakerError,
@@ -69,6 +72,19 @@ class MuteBody(_Body):
 
 class JoinBody(_Body):
     coordinator: str  # the uuid of the group's coordinator
+
+
+class RoomNameBody(_Body):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]
+
+    @field_validator("name")
+    @classmethod
+    def _no_control_characters(cls, name: str) -> str:
+        """Control characters (tabs, line breaks, ...) are refused, as a 422 of their own type.
+        Half a surrogate pair, no character at all, never comes here: pydantic refuses it."""
+        if any(unicodedata.category(c) == "Cc" for c in name):
+            raise PydanticCustomError("control_characters", "must not hold control characters")
+        return name
 
 
 class FavoriteBody(_Body):
@@ -126,10 +142,12 @@ SpotifyQuery = Annotated[str, Query(min_length=1, max_length=100, pattern=r"\S")
 
 async def gateway_error(request: Request, exc: Exception) -> JSONResponse:
     """The gateway's errors as JSON: 503 names the unreachable room, 502 the room whose reply
-    couldn't be read, 404 the kind of unknown id."""
+    couldn't be read or that a rename left partly renamed, 404 the kind of unknown id."""
     match exc:
         case SpeakerUnreachable(room_name=room):
             return JSONResponse({"error": "unreachable", "room": room}, status_code=503)
+        case PartlyRenamed(room_name=room):
+            return JSONResponse({"error": "partly_renamed", "room": room}, status_code=502)
         case SpeakerError(room_name=room):
             return JSONResponse({"error": "speaker_error", "room": room}, status_code=502)
         case UnknownRoom():
@@ -402,6 +420,21 @@ def create_app(
     @app.post("/api/rooms/{uuid}/mute", status_code=204)
     async def set_mute(uuid: str, body: MuteBody) -> None:
         await command(gateway.set_mute, uuid, body.muted)
+
+    @app.post("/api/rooms/{uuid}/name", status_code=204)
+    async def rename_room(uuid: str, body: RoomNameBody) -> None:
+        """Rename the room on its speakers, then in the store's cache of them. It changes no
+        group's music, so it neither waits for nor stops Liked Songs being queued."""
+        room = hub().state.rooms.get(uuid)
+        try:
+            await run_in_threadpool(gateway.rename_room, uuid, body.name)
+        except Exception:
+            # Some speakers may have the name after all, or one is down: show them as they are.
+            await refresh("a failed rename")
+            raise
+        speakers = room.member_uuids if room is not None else (uuid,)
+        await run_in_threadpool(store.rename_speakers, speakers, body.name)
+        await refresh("a rename")
 
     @app.post("/api/rooms/{uuid}/join", status_code=204)
     async def join(uuid: str, body: JoinBody) -> None:

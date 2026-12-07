@@ -1,5 +1,6 @@
 <script>
-  // Discover speakers, connect Spotify, and the hub's radio stations: add, edit and delete them.
+  // Discover speakers, rename rooms, connect Spotify, and the hub's radio stations: add, edit and
+  // delete them. `live` is the hub's live state, for the rooms.
   import { onMount } from 'svelte'
   import * as api from '../lib/api.js'
   import { errorText, invalidFields, plural } from '../lib/format.js'
@@ -8,7 +9,10 @@
   import Art from './Art.svelte'
   import Confirm from './Confirm.svelte'
   import LoadError from './LoadError.svelte'
+  import RoomNames from './RoomNames.svelte'
   import SpotifyConnect from './SpotifyConnect.svelte'
+
+  let { live } = $props()
 
   // A reply that ends after the page has gone is only reported: nothing is read or focused.
   const mounted = trackMounted()
@@ -162,6 +166,11 @@
       {/each}
     </ul>
   {/if}
+</section>
+
+<section class="section">
+  <h2 class="subheading">Rooms</h2>
+  <RoomNames {live} />
 </section>
 
 <section class="section">

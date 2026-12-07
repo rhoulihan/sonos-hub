@@ -1,6 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { deferred } from '../../test/home.js'
+import { fakeLive } from '../../test/fake-live.svelte.js'
+import { deferred, home } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
@@ -29,7 +30,7 @@ let target
 let component
 
 async function render() {
-  component = mount(Settings, { target })
+  component = mount(Settings, { target, props: { live: fakeLive(home()) } })
   await settle()
 }
 
@@ -157,6 +158,14 @@ describe('discover', () => {
     expect(toast()).toBe('Discovery is already running')
     expect(button('Discover speakers').getAttribute('aria-disabled')).toBe('false')
   })
+})
+
+test('a Rooms section lists the rooms to rename (RoomNames.test.js has the rest)', async () => {
+  await render()
+  const heading = [...target.querySelectorAll('h2')].find((h) => h.textContent.trim() === 'Rooms')
+  const section = heading.closest('section')
+  expect(section.querySelectorAll('li').length).toBe(4)
+  expect(labelled('Rename Living Room')).not.toBeNull()
 })
 
 test('a Spotify section shows the sign-in (SpotifyConnect.test.js has the rest)', async () => {

@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import NamedTuple, cast
 from urllib.parse import urlparse
 
@@ -17,6 +18,7 @@ from soco.groups import ZoneGroup
 from sonos_hub import soco_library
 from sonos_hub.gateway import (
     NotSupported,
+    PartlyRenamed,
     PlayMode,
     SpeakerError,
     SpeakerUnreachable,
@@ -57,6 +59,7 @@ class RawSpeaker:
     muted: bool
     is_visible: bool
     online: bool
+    pair_uuids: tuple[str, ...] = ()  # a stereo pair's two speakers, by its channel map
 
 
 @dataclass(frozen=True)
@@ -74,14 +77,15 @@ class RawGroup:
 def build_state(speakers: list[RawSpeaker], groups: list[RawGroup]) -> SystemState:
     """Fold raw reads into rooms and groups.
 
-    One Room per visible speaker. An invisible group member (stereo-pair partner, satellite)
-    joins the member_uuids of the visible speaker in its group that has the same name; an
-    invisible speaker that no group lists (a stereo half missing from the topology) joins the
-    visible room with its name. A group lists only visible rooms, and a group with none (e.g. a
-    BRIDGE) is dropped.
+    One Room per visible speaker. An invisible speaker joins the member_uuids of the visible one
+    whose stereo pair's channel map names it, whatever their names. One that no channel map
+    names (a satellite) joins the visible speaker in its group with its name; if no group lists
+    it (a stereo half missing from the topology), the visible room with its name. A group lists
+    only visible rooms, and a group with none (e.g. a BRIDGE) is dropped.
     """
     visible = {s.uuid: s for s in speakers if s.is_visible}
     invisible = {s.uuid: s for s in speakers if not s.is_visible}
+    paired = {p: u for u, s in visible.items() for p in s.pair_uuids if p in invisible}
     members = {uuid: [uuid] for uuid in visible}
     state_groups = []
     for g in groups:
@@ -89,8 +93,11 @@ def build_state(speakers: list[RawSpeaker], groups: list[RawGroup]) -> SystemSta
         room_by_name = {visible[u].name: u for u in room_uuids}
         for uuid in g.member_uuids:
             partner = invisible.get(uuid)
-            if partner is not None and partner.name in room_by_name:
-                members[room_by_name[partner.name]].append(uuid)
+            if partner is None:
+                continue
+            owner = paired.get(uuid) or room_by_name.get(partner.name)
+            if owner is not None:
+                members[owner].append(uuid)
         if room_uuids:
             transport = cast(Transport, g.transport)  # SoCo reports one of the four states
             track = _track(g.track_info, g.media_info)
@@ -102,8 +109,11 @@ def build_state(speakers: list[RawSpeaker], groups: list[RawGroup]) -> SystemSta
     for u, s in visible.items():
         room_named.setdefault(s.name, u)
     for uuid, s in invisible.items():
-        if uuid not in grouped and s.name in room_named:
-            members[room_named[s.name]].append(uuid)
+        if uuid in grouped:
+            continue
+        owner = paired.get(uuid) or room_named.get(s.name)
+        if owner is not None:
+            members[owner].append(uuid)
     rooms = {
         u: Room(u, s.name, s.model, s.ip, s.volume, s.muted, s.online, tuple(members[u]))
         for u, s in visible.items()
@@ -143,6 +153,7 @@ class TopologyMember:
     ip: str
     name: str
     is_visible: bool
+    pair_uuids: tuple[str, ...] = ()  # a stereo pair's two speakers, by its channel map
 
 
 @dataclass(frozen=True)
@@ -154,7 +165,9 @@ class TopologyGroup:
 def parse_zone_group_state(xml: str) -> list[TopologyGroup]:
     """Every zone group in a ZoneGroupState payload, sorted by UUID so equal topologies match.
 
-    Satellites (home-theatre surrounds) count as invisible members of their group.
+    Satellites (home-theatre surrounds) count as invisible members of their group. Each speaker
+    of a stereo pair has the pair's ChannelMapSet, "<uuid>:LF,LF;<uuid>:RF,RF": its pair_uuids.
+    A home theatre's HTSatChanMapSet is not read: its satellites go by their name.
     """
     groups = []
     for group in ET.fromstring(xml).iter("ZoneGroup"):
@@ -164,6 +177,7 @@ def parse_zone_group_state(xml: str) -> list[TopologyGroup]:
                 urlparse(m.attrib["Location"]).hostname or "",
                 m.get("ZoneName", ""),
                 m.tag == "ZoneGroupMember" and m.get("Invisible") != "1",
+                tuple(c.split(":", 1)[0] for c in m.get("ChannelMapSet", "").split(";") if c),
             )
             for m in group.iter()
             if m.tag in ("ZoneGroupMember", "Satellite")
@@ -174,6 +188,14 @@ def parse_zone_group_state(xml: str) -> list[TopologyGroup]:
 
 
 # -- gateway -----------------------------------------------------------------
+
+
+class ZoneAttributes(NamedTuple):
+    """A speaker's name, room icon and configuration, as DeviceProperties has them."""
+
+    name: str
+    icon: str
+    configuration: str
 
 
 class _Target(NamedTuple):
@@ -211,15 +233,19 @@ class SocoGateway:
         self._loaded: dict[str, str] = {}  # uuid -> ip
         self._generation = 0  # counts load()s, so a snapshot begun before one is not kept
         self._latest: SystemState | None = None
+        # Every speaker in the latest snapshot, by uuid: stereo partners and satellites too.
+        self._speakers: dict[str, RawSpeaker] = {}
         self._down = _DownSpeakers(clock)
         self._warnings = LimitedWarnings(_LOG, clock)
         self._events = EventSubscriptions(event_port, clock)
+        self._renaming = threading.Lock()  # one rename at a time, so a pair's never interleave
 
     def load(self, speakers: list[tuple[str, str]]) -> None:
         with self._lock:
             self._loaded = dict(speakers)
             self._generation += 1
             self._latest = None  # a Discover's addresses are newer than the last snapshot's
+            self._speakers = {}
         self._down.clear()  # a Discover has just heard from the speakers
         self._events.reset()
 
@@ -234,6 +260,7 @@ class SocoGateway:
             current = generation == self._generation  # else a load() came in while this one read
             if current:
                 self._latest = state
+                self._speakers = {s.uuid: s for s in speakers}
         if current:
             try:
                 self._events.sync(state)
@@ -289,6 +316,74 @@ class SocoGateway:
 
     def unjoin(self, uuid: str) -> None:
         self._send(uuid, lambda zone: zone.unjoin())
+
+    def rename_room(self, uuid: str, name: str) -> None:
+        """SonosGateway.rename_room, through DeviceProperties with explicit arguments.
+
+        Every speaker of the room is read before any is renamed, so one that doesn't answer stops
+        the rename before it starts. The room's stereo partner is renamed whatever its name. One
+        folded in by its name (a satellite) whose name now differs from the room's own speaker's
+        was renamed since the hub last read the house: it is no longer the room's, and is left
+        alone.
+
+        One that fails after others took the name has those named back; any that can't be is
+        PartlyRenamed. Renames go one at a time.
+        """
+        with self._renaming:
+            speakers = self._speakers_of(uuid)
+            attributes = [self._send_to(target, _zone_attributes) for target, _ in speakers]
+            own = attributes[0].name
+            members = [
+                (target, before)
+                for (target, paired), before in zip(speakers, attributes, strict=True)
+                if paired or before.name == own
+            ]
+            if len(members) < len(speakers):
+                _LOG.info("renaming %s: left a speaker named otherwise alone", speakers[0][0].name)
+            renamed: list[tuple[_Target, ZoneAttributes]] = []
+            try:
+                for target, before in members:
+                    self._send_to(target, partial(_set_zone_attributes, before._replace(name=name)))
+                    renamed.append((target, before))
+            except (SpeakerUnreachable, SpeakerError, NotSupported) as failure:
+                self._name_back(renamed, failure)
+                raise
+
+    def _name_back(self, renamed: list[tuple[_Target, ZoneAttributes]], failure: Exception) -> None:
+        """Give each speaker of `renamed` its name `before` again, last first. PartlyRenamed
+        (from `failure`) if any of them can't be."""
+        stuck = None
+        for target, before in reversed(renamed):
+            try:
+                self._send_to(target, partial(_set_zone_attributes, before))
+            except (SpeakerUnreachable, SpeakerError, NotSupported) as e:
+                _LOG.warning("%s: a speaker kept the new name", target.name, exc_info=e)
+                stuck = target.name
+        if stuck is not None:
+            raise PartlyRenamed(stuck) from failure
+
+    def _speakers_of(self, uuid: str) -> list[tuple[_Target, bool]]:
+        """Where each speaker of room `uuid` is, all under the room's name: the room's own first,
+        then its stereo partner and satellites. With each, whether it is surely the room's: its
+        own speaker, or one its channel map names (not one folded in by its name). A snapshot
+        knows them, so before the first snapshot one is read now."""
+        target = self._target(uuid)  # UnknownRoom before anything is sent
+        with self._lock:
+            latest = self._latest
+        if latest is None:
+            self.snapshot()
+            target = self._target(uuid)
+        with self._lock:
+            latest, known = self._latest, self._speakers
+        room = latest.rooms.get(uuid) if latest is not None else None
+        own = known.get(uuid)
+        pair = own.pair_uuids if own is not None else ()
+        speakers = [(target, True)]
+        for member in room.member_uuids if room is not None else ():
+            if member != uuid:
+                ip = known[member].ip if member in known else ""
+                speakers.append((_Target(target.name, ip), member in pair))
+        return speakers
 
     def party(self) -> None:
         """SonosGateway.party, on a fresh snapshot.
@@ -374,11 +469,14 @@ class SocoGateway:
         return self._send(leader, lambda zone: command(zone, leader))
 
     def _send[T](self, uuid: str, command: Callable[[SoCo], T]) -> T:
-        """`command(SoCo(ip))` for room `uuid`, with the speaker's failures as gateway errors.
+        """`command(SoCo(ip))` for room `uuid`, with the speaker's failures as gateway errors."""
+        return self._send_to(self._target(uuid), command)
+
+    def _send_to[T](self, target: _Target, command: Callable[[SoCo], T]) -> T:
+        """`command(SoCo(target.ip))`, its failures as gateway errors naming `target.name`.
 
         It is sent even to a speaker that is down; the outcome updates whether it is.
         """
-        target = self._target(uuid)
         if not target.ip:
             raise SpeakerUnreachable(target.name)
         try:
@@ -491,30 +589,33 @@ class _Reading:
 
     def _speaker(self, m: TopologyMember) -> RawSpeaker:
         cached_model = self._known.get(m.uuid, ("", "", ""))[2]
+        pair = m.pair_uuids
         if not m.is_visible:  # only folded into its partner's room, so never read
-            return RawSpeaker(m.uuid, m.ip, m.name, cached_model, 0, False, False, True)
+            return RawSpeaker(m.uuid, m.ip, m.name, cached_model, 0, False, False, True, pair)
         reading = self._attempt(m.name, m.ip, _read_speaker, unreadable=(0, False, cached_model))
         if reading is None:
-            return _offline(m.uuid, m.ip, m.name, cached_model, is_visible=True)
+            return _offline(m.uuid, m.ip, m.name, cached_model, is_visible=True, pair_uuids=pair)
         volume, muted, model = reading
-        return RawSpeaker(m.uuid, m.ip, m.name, model, volume, muted, True, True)
+        return RawSpeaker(m.uuid, m.ip, m.name, model, volume, muted, True, True, pair)
 
     def _unseen(self, topology: list[TopologyGroup]) -> tuple[list[RawSpeaker], list[RawGroup]]:
         """Known speakers missing from the topology, all offline.
 
-        One named like a visible topology member (an unplugged stereo half) is passed on as
-        invisible, so build_state folds it into that room. The rest become rooms, each in a group
-        of its own; their visibility is unknown, so same-named ones (a stereo pair) fold into one
-        room under the lowest UUID.
+        One a visible topology member's channel map names, or named like one (an unplugged
+        stereo half), is passed on as invisible, so build_state folds it into that room. The rest
+        become rooms, each in a group of its own; their visibility is unknown, so same-named ones
+        (a stereo pair) fold into one room under the lowest UUID.
         """
+        visible = [m for group in topology for m in group.members if m.is_visible]
         seen = {m.uuid for group in topology for m in group.members}
-        shown = {m.name for group in topology for m in group.members if m.is_visible}
+        shown = {m.name for m in visible}
+        paired = {p for m in visible for p in m.pair_uuids}
         speakers: list[RawSpeaker] = []
         rooms: dict[str, list[str]] = {}
         for uuid, (ip, name, model) in self._known.items():
             if uuid in seen:
                 continue
-            if name in shown:
+            if uuid in paired or name in shown:
                 speakers.append(_offline(uuid, ip, name, model, is_visible=False))
             else:
                 rooms.setdefault(name, []).append(uuid)
@@ -578,8 +679,10 @@ def _speaker_errors(room_name: str, warnings: LimitedWarnings) -> Iterator[None]
         raise SpeakerError(room_name) from e
 
 
-def _offline(uuid: str, ip: str, name: str, model: str, is_visible: bool) -> RawSpeaker:
-    return RawSpeaker(uuid, ip, name, model, 0, False, is_visible, False)
+def _offline(
+    uuid: str, ip: str, name: str, model: str, is_visible: bool, pair_uuids: tuple[str, ...] = ()
+) -> RawSpeaker:
+    return RawSpeaker(uuid, ip, name, model, 0, False, is_visible, False, pair_uuids)
 
 
 def _idle() -> tuple[str, dict, dict, int]:
@@ -604,6 +707,27 @@ def _read_group(zone: SoCo, coordinator_uuid: str) -> tuple[str, dict, dict, int
         zone.get_current_media_info(),
         # ZoneGroup.volume asks only the coordinator, so SoCo doesn't poll its own topology.
         ZoneGroup(coordinator_uuid, zone).volume,
+    )
+
+
+def _zone_attributes(zone: SoCo) -> ZoneAttributes:
+    reply = zone.deviceProperties.GetZoneAttributes([])
+    try:
+        return ZoneAttributes(
+            reply["CurrentZoneName"], reply["CurrentIcon"], reply["CurrentConfiguration"]
+        )
+    except (KeyError, TypeError) as e:  # SoCo gives True for a reply without values
+        raise SoCoException(f"malformed zone attributes: {e!r}") from e
+
+
+def _set_zone_attributes(attributes: ZoneAttributes, zone: SoCo) -> None:
+    # Every argument given: SoCo's player_name setter sends an empty icon and configuration.
+    zone.deviceProperties.SetZoneAttributes(
+        [
+            ("DesiredZoneName", attributes.name),
+            ("DesiredIcon", attributes.icon),
+            ("DesiredConfiguration", attributes.configuration),
+        ]
     )
 
 

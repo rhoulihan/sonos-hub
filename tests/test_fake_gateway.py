@@ -77,6 +77,27 @@ def test_offline_speaker_raises_with_room_name():
     assert g.snapshot().rooms[patio].online is False
 
 
+def test_rename_room_renames_it_records_the_call_and_notifies():
+    g = FakeGateway()
+    changes = []
+    g.subscribe(lambda: changes.append(1))
+    patio = _uuid(g, "Patio")
+    g.rename_room(patio, "Garden")
+    assert g.snapshot().rooms[patio].name == "Garden"
+    assert g.calls == [("rename_room", patio, "Garden")] and changes == [1]
+    assert "Garden" in {s.name for s in g.discover("192.168.1.0/24")}
+
+
+def test_rename_an_offline_room_raises_and_keeps_its_name():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    g.offline.add(patio)
+    with pytest.raises(SpeakerUnreachable) as e:
+        g.rename_room(patio, "Garden")
+    assert e.value.room_name == "Patio"
+    assert g.snapshot().rooms[patio].name == "Patio" and g.calls == []
+
+
 def test_party_puts_all_rooms_in_one_group():
     g = FakeGateway()
     g.party()
@@ -202,6 +223,7 @@ def test_client_uses_fake_fixture(client, fake, ids):
         lambda g: g.join("NOPE", _uuid(g, "Patio")),
         lambda g: g.join(_uuid(g, "Patio"), "NOPE"),
         lambda g: g.queue("NOPE"),
+        lambda g: g.rename_room("NOPE", "Garden"),
     ],
 )
 def test_unknown_room_raises_unknown_room(call):

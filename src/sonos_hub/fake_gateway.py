@@ -153,6 +153,10 @@ class FakeGateway:
         with self._mutation("set_mute", uuid, muted, rooms=(uuid,)):
             self._rooms[uuid] = replace(self._rooms[uuid], muted=muted)
 
+    def rename_room(self, uuid: str, name: str) -> None:
+        with self._mutation("rename_room", uuid, name, rooms=(uuid,)):
+            self._rooms[uuid] = replace(self._rooms[uuid], name=name)
+
     def join(self, uuid: str, coord: str) -> None:
         with self._mutation("join", uuid, coord, rooms=(uuid, coord)):
             target = self._group_of(coord)

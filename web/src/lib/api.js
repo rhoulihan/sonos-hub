@@ -3,11 +3,12 @@
 /**
  * A request the hub refused, or one that never reached it.
  * `status` is the HTTP status (0 when the hub could not be reached), `error` the hub's code
- * (`unreachable`, `speaker_error`, `unknown_room`, `unknown_item`, `not_supported`,
- * `discover_in_progress`, `spotify_*`; `http_error` when the reply has none, as for a 422;
- * `network` for status 0), and `room` the name of the speaker that did not answer (503) or whose
- * reply the hub couldn't read (502), else null. `detail` is the reply's `detail`, if
- * any: on a 422, FastAPI's list of the request fields it refused (`{loc: ['body', 'url'], ...}`).
+ * (`unreachable`, `speaker_error`, `partly_renamed`, `unknown_room`, `unknown_item`,
+ * `not_supported`, `discover_in_progress`, `spotify_*`; `http_error` when the reply has none, as
+ * for a 422; `network` for status 0), and `room` the name of the speaker that did not answer (503),
+ * whose reply the hub couldn't read or that a rename left partly renamed (502), else null.
+ * `detail` is the reply's `detail`, if any: on a 422, FastAPI's list of the request fields it
+ * refused (`{loc: ['body', 'url'], type, ...}`).
  * `reason` is the reply's `reason`, if any: on a failed Spotify sign-in (422 `spotify_login`), a
  * sentence for the user saying what to do next.
  */
@@ -77,6 +78,8 @@ export const setMute = (uuid, muted) => call('POST', path`/api/rooms/${uuid}/mut
 export const join = (uuid, coordinator) =>
   call('POST', path`/api/rooms/${uuid}/join`, { coordinator })
 export const unjoin = (uuid) => call('POST', path`/api/rooms/${uuid}/unjoin`)
+/** Rename the room on its speakers (the Sonos app shows the new name too): 1 to 30 characters. */
+export const renameRoom = (uuid, name) => call('POST', path`/api/rooms/${uuid}/name`, { name })
 export const party = () => call('POST', '/api/party')
 
 export const getFavorites = () => call('GET', '/api/favorites')

@@ -136,3 +136,37 @@ def test_invisible_speaker_in_no_group_joins_the_same_named_room():
     st = build_state(sp, [RawGroup("L", ["L"], "STOPPED", {}, {}, 20)])
     assert list(st.rooms) == ["L"] and st.rooms["L"].member_uuids == ("L", "R")
     assert st.groups[0].room_uuids == ("L",)
+
+
+# -- stereo pairs by their channel map ----------------------------------------------------------
+
+KL, KR, P = "RINCON_000E58A1B2C501400", "RINCON_000E58A1B2C701400", "RINCON_000E58A1B2C601400"
+PAIR = (KL, KR)  # what the pair's ChannelMapSet names: "<KL>:LF,LF;<KR>:RF,RF"
+
+
+def _kitchen_pair(right_name: str = "Kitchen") -> list[RawSpeaker]:
+    return [
+        RawSpeaker(KL, "2", "Kitchen", "Play:5", 20, False, True, True, PAIR),
+        RawSpeaker(KR, "3", right_name, "Play:5", 20, False, False, True, PAIR),
+    ]
+
+
+def test_a_stereo_partner_joins_the_room_its_channel_map_names_whatever_its_name():
+    st = build_state(_kitchen_pair("Cafe"), [RawGroup(KL, [KL, KR], "STOPPED", {}, {}, 20)])
+    assert list(st.rooms) == [KL] and st.rooms[KL].member_uuids == (KL, KR)
+
+
+@pytest.mark.parametrize("order", [[KL, P, KR], [P, KL, KR], [KR, P, KL]])
+def test_a_room_named_like_a_stereo_pair_never_takes_its_partner(order):
+    # Patio renamed "Kitchen" and grouped with the Kitchen pair: two rooms of one name.
+    patio = RawSpeaker(P, "4", "Kitchen", "Connect:Amp", 20, False, True, True)
+    st = build_state([*_kitchen_pair(), patio], [RawGroup(KL, order, "STOPPED", {}, {}, 20)])
+    assert st.rooms[KL].member_uuids == (KL, KR)
+    assert st.rooms[P].member_uuids == (P,)
+
+
+def test_a_stereo_half_in_no_group_joins_the_room_its_channel_map_names():
+    left = _kitchen_pair()[0]
+    right = RawSpeaker(KR, "3", "Cafe", "Play:5", 0, False, False, False)  # cached: an old name
+    st = build_state([left, right], [RawGroup(KL, [KL], "STOPPED", {}, {}, 20)])
+    assert list(st.rooms) == [KL] and st.rooms[KL].member_uuids == (KL, KR)

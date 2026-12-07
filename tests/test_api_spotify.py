@@ -725,6 +725,23 @@ def test_a_request_for_another_group_leaves_liked_songs_being_queued(
     assert "stopped" not in caplog.text
 
 
+def test_renaming_a_room_mid_run_neither_waits_for_nor_stops_liked_songs(
+    fake_hub, ids, monkeypatch, caplog
+):
+    caplog.set_level(logging.INFO, logger="sonos_hub.api")
+    held = Held(fake_hub.app.state.gateway, monkeypatch)
+    living = ids["Living Room"]
+    assert fake_hub.post(f"/api/groups/{living}/spotify", json={"uri": "liked"}).status_code == 204
+    _eventually(lambda: held.started == 1)  # an add is in flight, holding the group's lock
+    with ThreadPoolExecutor(1) as pool:
+        rename = pool.submit(fake_hub.post, f"/api/rooms/{living}/name", json={"name": "Library"})
+        assert rename.result(timeout=2).status_code == 204
+        assert held.finished == 0  # done while the add was still held
+    held.let_all()
+    _eventually(lambda: "queued 75 of 75 liked tracks" in caplog.text)
+    assert "stopped" not in caplog.text
+
+
 def test_joining_another_group_mid_run_stops_liked_songs_being_queued(
     fake_hub, ids, monkeypatch, caplog
 ):

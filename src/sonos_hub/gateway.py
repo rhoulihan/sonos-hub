@@ -26,6 +26,15 @@ class SpeakerError(Exception):
         self.room_name = room_name
 
 
+class PartlyRenamed(SpeakerError):
+    """A rename failed part way, and naming back the speakers that took the name failed too: the
+    room's speakers are left with different names."""
+
+    def __init__(self, room_name: str) -> None:
+        Exception.__init__(self, f"partly renamed: {room_name}")
+        self.room_name = room_name
+
+
 class UnknownRoom(Exception):
     """No room with this UUID is known to the gateway."""
 
@@ -121,6 +130,15 @@ class SonosGateway(Protocol):
         speaker refuses is skipped; NotSupported only if it adds none (or refuses the only one).
         A call that fails so takes back anything the speaker added after all: the queue stays as
         it was.
+        """
+
+    def rename_room(self, uuid: str, name: str) -> None:
+        """Rename the room on the speakers themselves, so the Sonos app shows the new name too:
+        every speaker of it (a stereo pair's partner, a home theatre's satellites) is given
+        `name`, as given, and keeps its icon and configuration. A speaker that doesn't answer is
+        SpeakerUnreachable, named by the room; one that refuses the name is NotSupported. The
+        speakers that took the name by then are given their old one back; if that fails too, the
+        room's speakers are left with different names, and it is PartlyRenamed (a SpeakerError).
         """
 
     def subscribe(self, on_change: Callable[[], None]) -> None: ...

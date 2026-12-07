@@ -1,4 +1,5 @@
-"""Silent: a room's volume is set to the value it already has; everything else only reads.
+"""Silent: a room's volume is set to the value it already has, and its name to the name it
+already has; everything else only reads. No real name is ever changed.
 
 No playback is started and no grouping changes.
 """
@@ -24,6 +25,20 @@ def test_setting_a_room_to_its_current_volume_leaves_it_unchanged(live_gateway, 
     volume = zone.volume
     gateway.set_volume(room.uuid, volume)
     assert zone.volume == volume
+
+
+def test_renaming_a_room_to_its_own_name_leaves_it_as_it_was(live_gateway, live_rooms):
+    gateway = live_gateway()
+    rooms = [r for r in gateway.snapshot().rooms.values() if r.online and r.name in live_rooms]
+    if not rooms:
+        pytest.skip("none of SONOS_HUB_LIVE_ROOMS is online")
+    room = max(rooms, key=lambda r: len(r.member_uuids))  # a stereo pair, if there is one
+    zone = SoCo(room.ip)
+    before = zone.deviceProperties.GetZoneAttributes([])
+    gateway.rename_room(room.uuid, before["CurrentZoneName"])  # the name it has: no change
+    assert zone.deviceProperties.GetZoneAttributes([]) == before  # icon and configuration too
+    after = gateway.snapshot().rooms[room.uuid]
+    assert (after.name, after.member_uuids) == (room.name, room.member_uuids)
 
 
 def test_every_room_answers_to_its_own_uid(live_gateway):

@@ -3,6 +3,7 @@
 import sqlite3
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -93,6 +94,14 @@ class Store:
             " model = excluded.model, last_seen = excluded.last_seen",
             (uuid, ip, name, model, datetime.now(UTC).isoformat()),
         )
+
+    def rename_speakers(self, uuids: Iterable[str], name: str) -> None:
+        """Set the cached name of each known speaker of `uuids`; an unknown one is not added.
+        Only the name changes: a Discover in the meantime keeps the address it wrote."""
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "UPDATE speakers SET name = ? WHERE uuid = ?", [(name, uuid) for uuid in uuids]
+            )
 
     def speakers(self) -> list[tuple[str, str]]:
         """(uuid, ip) for every known speaker, ordered by uuid."""

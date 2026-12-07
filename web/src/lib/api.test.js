@@ -127,6 +127,7 @@ const routes = [
   ['setMute', ['R2', true], 'POST', '/api/rooms/R2/mute', { muted: true }],
   ['join', ['R2', 'R1'], 'POST', '/api/rooms/R2/join', { coordinator: 'R1' }],
   ['unjoin', ['R2'], 'POST', '/api/rooms/R2/unjoin'],
+  ['renameRoom', ['R2', 'Study'], 'POST', '/api/rooms/R2/name', { name: 'Study' }],
   ['party', [], 'POST', '/api/party'],
   ['getFavorites', [], 'GET', '/api/favorites'],
   ['playFavorite', ['R1', 'FV:2/3'], 'POST', '/api/groups/R1/favorite', { id: 'FV:2/3' }],

@@ -3,6 +3,7 @@ the down-speaker back-off and event subscriptions."""
 
 import asyncio
 import logging
+import threading
 import time
 import xml.etree.ElementTree as ET
 from functools import partial
@@ -18,6 +19,7 @@ from sonos_hub import soco_events, soco_gateway, soco_library
 from sonos_hub.config import Settings
 from sonos_hub.gateway import (
     NotSupported,
+    PartlyRenamed,
     SonosGateway,
     SpeakerError,
     SpeakerUnreachable,
@@ -52,10 +54,15 @@ BRIDGE_ROW = (BRIDGE, "192.168.1.26", "BRIDGE", "Sonos Bridge")
 ROWS = {row[0]: row for row in [*HOME, BRIDGE_ROW]}
 IP = {uuid: row[1] for uuid, row in ROWS.items()}
 INVISIBLE = ' Invisible="1"'
+PAIR = f' ChannelMapSet="{KITCHEN}:LF,LF;{KITCHEN_R}:RF,RF"'  # on both speakers of a stereo pair
+ICON = "x-rincon-roomicon:living"  # a speaker's room icon, as GetZoneAttributes reports it
 
 
-def _member(uuid: str, attrs: str = "", inner: str = "", tag: str = "ZoneGroupMember") -> str:
-    _, ip, name, _ = ROWS[uuid]
+def _member(
+    uuid: str, attrs: str = "", inner: str = "", tag: str = "ZoneGroupMember", name: str = ""
+) -> str:
+    _, ip, row_name, _ = ROWS[uuid]
+    name = name or row_name
     location = f"http://{ip}:1400/xml/device_description.xml"
     return f'<{tag} UUID="{uuid}" Location="{location}" ZoneName="{name}"{attrs}>{inner}</{tag}>'
 
@@ -123,9 +130,15 @@ class FakeZone:
     """
 
     def __init__(
-        self, online: bool = True, topology: str = "", model: str = "", uid: str = ""
+        self,
+        online: bool = True,
+        topology: str = "",
+        model: str = "",
+        uid: str = "",
+        name: str = "",
     ) -> None:
         self.online, self.topology, self.model, self.uid_value = online, topology, model, uid
+        self.zone_name, self.icon, self.configuration = name, ICON, "1"
         self.volume_value, self.muted, self.group_volume = 20, False, 20
         self.transport, self.track, self.media = "STOPPED", NO_TRACK, {"uri": "", "channel": ""}
         self.calls: list[str] = []
@@ -155,6 +168,17 @@ class FakeZone:
             **{a: partial(self._send, a) for a in ("Play", "Pause", "Next", "Previous")},
             subscribe=partial(self._subscribe, "avTransport"),
         )
+        self.deviceProperties = SimpleNamespace(
+            GetZoneAttributes=lambda args: self._call(
+                "GetZoneAttributes",
+                {
+                    "CurrentZoneName": self.zone_name,
+                    "CurrentIcon": self.icon,
+                    "CurrentConfiguration": self.configuration,
+                },
+            ),
+            SetZoneAttributes=self._set_zone_attributes,
+        )
 
     def _call(self, action: str, result):
         self.calls.append(action)
@@ -179,6 +203,11 @@ class FakeZone:
     def _send(self, action: str, args: object):
         self._call(action, None)
         self.sent.append((action, args))
+        return True
+
+    def _set_zone_attributes(self, args: list[tuple[str, str]]):
+        self._send("SetZoneAttributes", args)
+        self.zone_name = dict(args)["DesiredZoneName"]
         return True
 
     @property
@@ -248,27 +277,26 @@ def _gateway(
     network, known=HOME, topology=TOPOLOGY, offline=frozenset(), clock=time.monotonic
 ) -> SocoGateway:
     """A gateway loaded with `known` (also its store rows); `offline` uuids don't answer."""
-    for uuid, ip, _, model in known:
-        network[ip] = FakeZone(uuid not in offline, topology, model, uuid)
+    for uuid, ip, name, model in known:
+        network[ip] = FakeZone(uuid not in offline, topology, model, uuid, name)
     gateway = SocoGateway(1401, lambda: list(known), clock)
     gateway.load([(uuid, ip) for uuid, ip, _, _ in known])
     return gateway
 
 
 def test_parse_zone_group_state():
-    pair = f' ChannelMapSet="{KITCHEN}:LF,LF;{KITCHEN_R}:RF,RF"'
     satellite = _member(KITCHEN_R, INVISIBLE, tag="Satellite")
     xml = _zgs(
         (PATIO, _member(PATIO)),
         (BRIDGE, _member(BRIDGE, INVISIBLE)),
-        (DEN, _member(KITCHEN, pair) + _member(DEN, inner=satellite)),
+        (DEN, _member(KITCHEN, PAIR) + _member(DEN, inner=satellite)),
     )
     assert parse_zone_group_state(xml) == [
         TopologyGroup(
             DEN,
             (
                 TopologyMember(DEN, "192.168.1.22", "Den", True),
-                TopologyMember(KITCHEN, "192.168.1.23", "Kitchen", True),
+                TopologyMember(KITCHEN, "192.168.1.23", "Kitchen", True, (KITCHEN, KITCHEN_R)),
                 TopologyMember(KITCHEN_R, "192.168.1.25", "Kitchen", False),
             ),
         ),
@@ -796,6 +824,234 @@ def test_command_that_fails_starts_a_window(network):
     den.calls.clear()
     assert not gateway.snapshot().rooms[DEN].online
     assert den.calls == []
+
+
+# -- renaming a room ---------------------------------------------------------------------------
+
+
+def _zone_args(name: str, icon: str = ICON, configuration: str = "1") -> list[tuple[str, str]]:
+    """SetZoneAttributes' explicit arguments."""
+    return [
+        ("DesiredZoneName", name),
+        ("DesiredIcon", icon),
+        ("DesiredConfiguration", configuration),
+    ]
+
+
+def test_rename_room_keeps_the_speakers_icon_and_configuration(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    den = network[IP[DEN]]
+    den.icon, den.configuration = "x-rincon-roomicon:den", "7"
+    den.calls.clear()
+    gateway.rename_room(DEN, "Study")
+    assert den.sent == [("SetZoneAttributes", _zone_args("Study", "x-rincon-roomicon:den", "7"))]
+    assert den.calls == ["GetZoneAttributes", "SetZoneAttributes"]  # nothing else is asked
+    assert den.zone_name == "Study"
+
+
+def test_rename_a_stereo_pair_renames_both_speakers(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    left, right = network[IP[KITCHEN]], network[IP[KITCHEN_R]]
+    right.configuration = "2"
+    gateway.rename_room(KITCHEN, "Cafe")
+    assert left.sent == [("SetZoneAttributes", _zone_args("Cafe"))]
+    assert right.sent == [("SetZoneAttributes", _zone_args("Cafe", configuration="2"))]
+
+
+def test_rename_reaches_the_partner_at_its_address_in_the_latest_topology(network):
+    # DHCP moved the pair's right channel from its cached .25 to .98; the topology knows.
+    moved = (
+        f'<ZoneGroupMember UUID="{KITCHEN_R}" ZoneName="Kitchen" Invisible="1"'
+        ' Location="http://192.168.1.98:1400/xml/device_description.xml"/>'
+    )
+    topology = _zgs((KITCHEN, _member(KITCHEN) + moved))
+    gateway = _gateway(network, [HOME[2], HOME[4]], topology)
+    network["192.168.1.98"] = FakeZone(True, topology, "Sonos Play:5", KITCHEN_R, "Kitchen")
+    gateway.snapshot()
+    gateway.rename_room(KITCHEN, "Cafe")
+    assert network["192.168.1.98"].sent == [("SetZoneAttributes", _zone_args("Cafe"))]
+    assert network[IP[KITCHEN_R]].sent == []
+
+
+def test_rename_before_the_first_reading_still_renames_the_whole_pair(network):
+    gateway = _gateway(network)
+    gateway.rename_room(KITCHEN, "Cafe")
+    assert network[IP[KITCHEN]].zone_name == network[IP[KITCHEN_R]].zone_name == "Cafe"
+
+
+def test_rename_with_the_partner_unplugged_changes_nothing_and_names_the_room(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    network[IP[KITCHEN_R]].online = False
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.rename_room(KITCHEN, "Cafe")
+    assert e.value.room_name == "Kitchen"
+    assert network[IP[KITCHEN]].sent == []  # every speaker is read before any is renamed
+
+
+def test_a_rename_the_partner_refuses_names_the_first_speaker_back(network, caplog):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    left, right = network[IP[KITCHEN]], network[IP[KITCHEN_R]]
+    right.refuse["SetZoneAttributes"] = SoCoUPnPException("UPnP Error 402", "402", "<x/>")
+    with pytest.raises(NotSupported):
+        gateway.rename_room(KITCHEN, "Cafe")
+    assert left.sent == [
+        ("SetZoneAttributes", _zone_args("Cafe")),
+        ("SetZoneAttributes", _zone_args("Kitchen")),  # back as it was: the pair keeps one name
+    ]
+    assert left.zone_name == right.zone_name == "Kitchen"
+
+
+def test_a_rename_the_speaker_refuses_is_not_supported(network):
+    gateway = _gateway(network)
+    network[IP[DEN]].refuse["SetZoneAttributes"] = SoCoUPnPException(
+        "UPnP Error 402", "402", "<x/>"
+    )
+    with pytest.raises(NotSupported):
+        gateway.rename_room(DEN, "Study")
+    assert network[IP[DEN]].zone_name == "Den"
+
+
+@pytest.mark.parametrize("reply", [{"CurrentZoneName": "Den"}, True], ids=["without-icon", "empty"])
+def test_rename_with_unreadable_zone_attributes_is_a_speaker_error_and_sets_nothing(network, reply):
+    gateway = _gateway(network)
+    den = network[IP[DEN]]
+    den.deviceProperties.GetZoneAttributes = lambda args: reply  # SoCo gives True for no values
+    with pytest.raises(SpeakerError) as e:
+        gateway.rename_room(DEN, "Study")
+    assert e.value.room_name == "Den"
+    assert den.sent == []
+
+
+def test_rename_an_unknown_room_or_a_stereo_partner_contacts_nobody(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    for zone in network.values():
+        zone.calls.clear()
+    for uuid in ("RINCON_NOPE", KITCHEN_R):  # a stereo partner is part of a room, not a room
+        with pytest.raises(UnknownRoom):
+            gateway.rename_room(uuid, "Cafe")
+    assert all(zone.calls == [] for zone in network.values())
+
+
+def test_a_rename_that_cannot_be_named_back_is_partly_renamed(network, caplog):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    left, right = network[IP[KITCHEN]], network[IP[KITCHEN_R]]
+    right.refuse["SetZoneAttributes"] = SoCoUPnPException("UPnP Error 402", "402", "<x/>")
+    set_left = left.deviceProperties.SetZoneAttributes
+
+    def set_once(args):  # the left speaker takes the name, then is unplugged
+        set_left(args)
+        left.online = False
+
+    left.deviceProperties.SetZoneAttributes = set_once
+    with pytest.raises(PartlyRenamed) as e:
+        gateway.rename_room(KITCHEN, "Cafe")
+    assert isinstance(e.value, SpeakerError) and e.value.room_name == "Kitchen"
+    assert isinstance(e.value.__cause__, NotSupported)  # what went wrong first
+    assert (left.zone_name, right.zone_name) == ("Cafe", "Kitchen")
+    assert "Kitchen" in caplog.text
+
+
+def test_rename_leaves_alone_a_speaker_folded_in_by_a_name_it_no_longer_has(network, caplog):
+    # With no channel map to go by (as for a satellite), the hub folds by name: Patio, renamed
+    # "Kitchen" while grouped with Kitchen, gets the invisible speaker named Kitchen, as the room
+    # listed last of those so named. Then Kitchen was renamed in the Sonos app, and the hub
+    # hasn't read the house since.
+    caplog.set_level(logging.INFO, logger="sonos_hub.soco_gateway")
+    patio_ip = IP[PATIO]
+    patio_named_kitchen = (
+        f'<ZoneGroupMember UUID="{PATIO}" ZoneName="Kitchen"'
+        f' Location="http://{patio_ip}:1400/xml/device_description.xml"/>'
+    )
+    topology = _zgs(
+        (KITCHEN, _member(KITCHEN) + patio_named_kitchen + _member(KITCHEN_R, INVISIBLE))
+    )
+    known = [HOME[2], (PATIO, patio_ip, "Kitchen", "Sonos Connect:Amp"), HOME[4]]
+    gateway = _gateway(network, known, topology)
+    assert gateway.snapshot().rooms[PATIO].member_uuids == (PATIO, KITCHEN_R)
+    right = network[IP[KITCHEN_R]]
+    network[IP[KITCHEN]].zone_name = right.zone_name = "Cafe"
+
+    gateway.rename_room(PATIO, "Garden")
+    assert network[patio_ip].sent == [("SetZoneAttributes", _zone_args("Garden"))]
+    assert right.sent == [] and right.zone_name == "Cafe"
+    assert "left a speaker named otherwise alone" in caplog.text
+
+
+def test_a_room_renamed_like_a_stereo_pair_never_renames_the_pair(network):
+    # Patio is renamed "Kitchen" while grouped with the Kitchen pair, then renamed again. The
+    # pair's channel map keeps its right channel in Kitchen, so Patio's renames never reach it.
+    def topology(patio_name: str) -> str:
+        right = _member(KITCHEN_R, INVISIBLE + PAIR)
+        return _zgs((KITCHEN, _member(KITCHEN, PAIR) + _member(PATIO, name=patio_name) + right))
+
+    gateway = _gateway(network, [HOME[2], HOME[3], HOME[4]], topology("Patio"))
+    gateway.snapshot()
+    gateway.rename_room(PATIO, "Kitchen")
+    for zone in network.values():
+        zone.topology = topology("Kitchen")  # as the speakers now report it
+    state = gateway.snapshot()
+    assert state.rooms[PATIO].member_uuids == (PATIO,)
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)
+    gateway.rename_room(PATIO, "Garden")
+    assert network[IP[KITCHEN]].sent == network[IP[KITCHEN_R]].sent == []
+    assert network[IP[PATIO]].zone_name == "Garden"
+
+
+def test_a_pair_with_two_names_is_one_room_and_a_rename_names_both(network):
+    # Left with two names (a rename that failed part way): its channel map still holds it.
+    right = _member(KITCHEN_R, INVISIBLE + PAIR, name="Cafe")
+    gateway = _gateway(network, [HOME[2], HOME[4]], _zgs((KITCHEN, _member(KITCHEN, PAIR) + right)))
+    network[IP[KITCHEN_R]].zone_name = "Cafe"
+    state = gateway.snapshot()
+    assert list(state.rooms) == [KITCHEN]
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)
+    gateway.rename_room(KITCHEN, "Kitchen")  # the name guard is for speakers folded by name
+    assert network[IP[KITCHEN_R]].zone_name == "Kitchen"
+
+
+def test_a_stereo_half_missing_from_topology_joins_its_pair_by_channel_map(network):
+    # Unplugged, and dropped from the topology; the store has it under an old name.
+    known = [HOME[2], (KITCHEN_R, IP[KITCHEN_R], "Cafe", "Sonos Play:5")]
+    topology = _zgs((KITCHEN, _member(KITCHEN, PAIR)))
+    state = _gateway(network, known, topology, offline={KITCHEN_R}).snapshot()
+    assert list(state.rooms) == [KITCHEN]
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)
+
+
+def test_renames_go_one_at_a_time(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    left = network[IP[KITCHEN]]
+    read_left = left.deviceProperties.GetZoneAttributes
+    reading, go_on = threading.Event(), threading.Event()
+
+    def slow_first_read(args):
+        reading.set()
+        assert go_on.wait(5)
+        return read_left(args)
+
+    left.deviceProperties.GetZoneAttributes = slow_first_read
+    first = threading.Thread(target=gateway.rename_room, args=(KITCHEN, "Cafe"))
+    first.start()
+    assert reading.wait(5)
+    left.deviceProperties.GetZoneAttributes = read_left
+    second = threading.Thread(target=gateway.rename_room, args=(KITCHEN, "Study"))
+    second.start()
+    time.sleep(0.1)
+    try:
+        assert network[IP[KITCHEN_R]].calls == []  # the second waits: it reads nothing yet
+    finally:
+        go_on.set()
+    first.join(5)
+    second.join(5)
+    assert [args[0][1] for _, args in network[IP[KITCHEN_R]].sent] == ["Cafe", "Study"]
+    assert left.zone_name == network[IP[KITCHEN_R]].zone_name == "Study"
 
 
 # -- favorites, the queue, playing a URI (soco_library does the SoCo side) ---------------------

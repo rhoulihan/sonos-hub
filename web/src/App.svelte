@@ -40,7 +40,7 @@
   {:else if route.name === 'queue'}
     {#key route.coord}<Queue {live} coord={route.coord} />{/key}
   {:else if route.name === 'settings'}
-    <Settings />
+    <Settings {live} />
   {:else}
     <Rooms {live} />
   {/if}

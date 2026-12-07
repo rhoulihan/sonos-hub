@@ -38,6 +38,18 @@ def test_speaker_rows_carry_latest_name_and_model(store):
     ]
 
 
+def test_rename_speakers_sets_the_cached_name_of_those_known(store):
+    store.upsert_speaker("RINCON_A", "192.168.1.23", "Kitchen", "Play:5")
+    store.upsert_speaker("RINCON_B", "192.168.1.25", "Kitchen", "Play:5")
+    store.upsert_speaker("RINCON_C", "192.168.1.22", "Den", "Play:3")
+    store.rename_speakers(["RINCON_A", "RINCON_B", "RINCON_NEW"], "Cafe")
+    assert store.speaker_rows() == [
+        ("RINCON_A", "192.168.1.23", "Cafe", "Play:5"),
+        ("RINCON_B", "192.168.1.25", "Cafe", "Play:5"),
+        ("RINCON_C", "192.168.1.22", "Den", "Play:3"),
+    ]  # an unknown uuid is not added: nothing about it is known
+
+
 def test_station_crud(store):
     st = store.add_station("Example FM", "http://example.com/stream")
     assert store.stations() == [st]

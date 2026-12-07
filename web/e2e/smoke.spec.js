@@ -474,6 +474,23 @@ test.describe('settings', () => {
     await expect(button(page, 'Discover speakers')).toBeEnabled()
   })
 
+  test('rename a room: its card on Rooms shows the new name', async ({ page, hub }) => {
+    await settings(page).click()
+    const rooms = page.getByRole('list', { name: 'Rooms' })
+    await button(rooms, 'Rename Patio').click()
+    const field = rooms.getByLabel('New name for Patio')
+    await expect(field).toBeFocused()
+    await field.fill('Garden')
+    await button(rooms, 'Save').click()
+    await expect(page.getByText('Renamed Patio to Garden')).toBeVisible() // the toast
+    await expect(button(rooms, 'Rename Garden')).toBeFocused()
+    expect(await hub.room('Patio')).toBeUndefined()
+    expect((await hub.room('Garden')).online).toBe(true)
+
+    await page.getByRole('navigation').getByRole('link', { name: 'Rooms' }).click()
+    await expect(title(page, 'Garden')).toHaveText('Garden')
+  })
+
   test('Spotify: disconnect once confirmed, then connect again with the pasted address', async ({
     page,
     hub,
