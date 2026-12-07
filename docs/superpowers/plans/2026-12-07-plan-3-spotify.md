@@ -152,6 +152,33 @@ Renames the room **on the Sonos system itself**, so the new name shows in the S1
 - [ ] Silent live test: rename a room to its current name (no visible change), assert no error; skips unless env set. **Never** change a real name in automated tests.
 - [ ] Commit `feat: rename rooms`.
 
+### Tasks 7c–7f: Speaker settings (owner request, 2026-12-07: "add them all")
+
+Shared rules for 7c–7f: every setting is read from and written to the speakers themselves (no hub-side copy), so the S1 app stays in agreement; SoCo calls use explicit arguments; errors map as in Plan 1 (SpeakerUnreachable 503 / NotSupported 409 / SpeakerError 502 / UnknownRoom 404). A capability a model lacks (no line-in on Play:3) is **not shown**, decided by the speaker's reported capabilities, not by model-name lists. Snapshot stays lean: settings are fetched on demand when a sheet opens (`GET`), not on every refresh. FAKE mode models every setting. **Live tests never change a real setting**: read-only, or write the value just read.
+
+#### Task 7c: Room settings sheet
+- Protocol: `room_settings(uuid) -> RoomSettings` and `update_room_settings(uuid, changes: dict) -> None`. `RoomSettings`: `bass` (−10…10), `treble` (−10…10), `loudness` (bool), `balance` (−100 left … +100 right, via per-channel volume as SoCo's `balance`), `status_light` (bool), `buttons_locked` (bool), `line_in` (None, or `{name, level (1–10 or the device's range), autoplay_room_uuid|None, autoplay_volume|None (0–100), autoplay_include_linked: bool}`).
+- REST: `GET /api/rooms/{uuid}/settings`; `PATCH /api/rooms/{uuid}/settings` with any subset (pydantic ranges → 422).
+- UI: from Settings › Rooms, a **Room settings** sheet per room (next to Rename): sliders for bass/treble/balance (centre detent, "Reset" to flat), toggles for loudness/status light/touch-controls lock, and a Line-in section only when present. Sliders throttled like volume (150 ms, trailing send).
+- Tests: ranges/422, capability gating (no line_in for Play:3 in FAKE), stand-in arg checks for each SoCo call, vitest + e2e (FAKE).
+
+#### Task 7d: Playback modes and sleep timer on the group card
+- Protocol: `set_play_mode(coord, shuffle: bool, repeat: Literal["off","all","one"])`, `set_crossfade(coord, on: bool)`, `set_sleep_timer(coord, minutes: int|None)` (None cancels; 1–180); snapshot `Group` gains `shuffle`, `repeat`, `crossfade`, `sleep_remaining_s|None` (these are cheap AVTransport reads on the coordinator — include them in the snapshot).
+- REST: `POST /api/groups/{coord}/playmode {"shuffle","repeat"}`, `.../crossfade {"on"}`, `.../sleep {"minutes"|null}`.
+- UI: card row with shuffle / repeat (cycles off→all→one) / crossfade toggles and a sleep button (15/30/45/60/90 min, Cancel; shows time left). Radio/stream sources: shuffle/repeat disabled (409 otherwise).
+
+#### Task 7e: Stereo pairs
+- Protocol: `create_stereo_pair(left_uuid, right_uuid)` (same model, both ungrouped & online — else 409 with a reason), `separate_stereo_pair(uuid)`.
+- REST: `POST /api/pairs {"left","right"}`, `DELETE /api/pairs/{uuid}`.
+- UI: Settings › Rooms › **Pair…** on an unpaired room lists compatible rooms (same model, online); pick left/right; in-page confirm ("The two speakers will become one room, named after the left speaker"); paired rooms show **Separate** with confirm. Snapshot already folds pairs (Plan 1).
+- Tests: validation (model mismatch, offline, already paired, grouped), stand-in arg checks, FAKE pairing changes rooms; **no live test** (topology change).
+
+#### Task 7f: Sonos alarms
+- Protocol: `alarms() -> list[Alarm]`, `save_alarm(Alarm) -> int` (create/update), `delete_alarm(id)`. `Alarm`: `id|None, room_uuid, start "HH:MM", days (subset of MO..SU or "every day"), enabled, volume 0–100, include_linked, source: favorite id | station id | "queue"`, `duration "HH:MM"|None`. Via SoCo's `soco.alarms` (AlarmClock service) with the speaker as source of truth.
+- REST: `GET /api/alarms`, `POST /api/alarms`, `PUT /api/alarms/{id}`, `DELETE /api/alarms/{id}`.
+- UI: Settings › **Alarms**: list with on/off toggles; add/edit form (room, time, days, volume, source picker from Favorites/Radio, duration); delete with confirm. Note in the UI and README: Sonos alarms run on the speakers even when the hub is off (Plan 2's schedules can build on this).
+- Tests: round-trip via stand-in AlarmClock XML; validation; FAKE alarms; live test read-only (`alarms()` lists without error).
+
 ### Task 8: Deploy + acceptance with the owner
 
 - [ ] Deploy to the hub machine (README deploy steps); `.env` has the Client ID.
