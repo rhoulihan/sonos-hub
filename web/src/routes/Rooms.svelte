@@ -1,11 +1,15 @@
 <script>
-  // The main screen: a card per group, "All rooms", and a toast when a command fails.
+  // The main screen, a mixer: a rack of channel strips, one per group (CH 1, CH 2… in order), and
+  // "All rooms". The strip of the group the display shows (`shown`, its coordinator) has its
+  // select LED lit. Stacked on a phone; from 900 px, side by side.
+  import Key from '../kit/Key.svelte'
+  import Rack from '../kit/Rack.svelte'
   import { party } from '../lib/api.js'
   import { groupCards, roomsByName } from '../lib/groups.js'
   import { toast } from '../lib/toast.svelte.js'
   import RoomCard from './RoomCard.svelte'
 
-  let { live } = $props()
+  let { live, shown = null } = $props()
 
   const cards = $derived(groupCards(live.state))
   const rooms = $derived(roomsByName(live.state))
@@ -24,67 +28,62 @@
   }
 </script>
 
-<div class="header">
-  <h1 class="heading" tabindex="-1">Rooms</h1>
-  <button class="party" type="button" disabled={partying || rooms.length < 2} onclick={allRooms}>
-    All rooms
-  </button>
-</div>
-
-{#if !live.state}
-  <p class="note">Connecting to the hub…</p>
-{:else if cards.length === 0}
-  <p class="note">No speakers yet. Run Discover in <a href="#/settings">Settings</a>.</p>
-{:else}
-  <div class="cards">
-    {#each cards as card (card.key)}
-      <RoomCard {card} {rooms} onerror={toast.report} />
-    {/each}
+<Rack label="Channels">
+  <div class="header">
+    <h1 class="heading" tabindex="-1">Rooms</h1>
+    <Key disabled={partying || rooms.length < 2} onclick={allRooms}>All rooms</Key>
   </div>
-{/if}
+
+  {#if !live.state}
+    <p class="note">Connecting to the hub…</p>
+  {:else if cards.length === 0}
+    <p class="note">No speakers yet. Run Discover in <a href="#/settings">Settings</a>.</p>
+  {:else}
+    <div class="strips">
+      {#each cards as card, i (card.key)}
+        <RoomCard
+          {card}
+          {rooms}
+          channel={i + 1}
+          selected={Boolean(card.group) && card.key === shown}
+          onerror={toast.report}
+        />
+      {/each}
+    </div>
+  {/if}
+</Rack>
 
 <style>
   .header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 16px;
+    margin: 0 2px 12px;
   }
 
+  /* Silkscreened on the faceplate. */
   .heading {
     margin: 0;
-  }
-
-  .party {
-    min-height: 44px;
-    padding: 0 18px;
-    border: 1px solid var(--accent);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--accent);
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .party:disabled {
-    opacity: 0.5;
-    cursor: default;
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
   }
 
   .note {
+    margin: 0 2px 8px;
     color: var(--muted);
   }
 
-  .cards {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    grid-gap: 16px;
-    align-items: start;
-  }
-
-  @media (min-width: 700px) {
-    .cards {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  /* From 900 px, the console: the strips side by side, wrapping (each spaces itself with its
+     margins: Chrome 69 has no flex gap). */
+  @media (min-width: 900px) {
+    .strips {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      margin-right: -16px;
     }
   }
 </style>

@@ -3,10 +3,14 @@
   // corner, lit by `lit`. `pressed` (when given) is its aria-pressed, for keys that toggle;
   // `current` (when given) its aria-current, for a selector key on its own page ('page');
   // `label` (when given) its aria-label, a spoken name for a terse legend (DISP: 'Display mode').
+  // `href` (when given) makes it a link that looks the same, for a key that opens a page; given
+  // `disabled` too it is a disabled button, as a link can't be disabled. Any other attribute
+  // (aria-expanded, onkeydown) and an {@attach} go to the button or link.
   // No outer margin: the container spaces keys (a grid with `gap` is Chrome 69 safe). In a grid
   // cell or a flex column it stretches; otherwise it is as wide as its label.
   // The button stays a block: Chrome before 83 can't make a <button> a flex container. A button
-  // centres its content anyway; the inner .legend lines up an icon and text inside it.
+  // centres its content anyway; the inner .legend lines up an icon and text inside it. A link
+  // doesn't centre, so it is the flex container itself.
   // `led`: 'amber' | 'green' | 'red' | null; `size`: 'md' | 'sm'.
   import Led from './Led.svelte'
 
@@ -20,26 +24,42 @@
     onclick,
     title,
     size = 'md',
+    href = undefined,
     children,
+    ...rest
   } = $props()
 </script>
 
-<button
-  class="key"
-  class:sm={size === 'sm'}
-  type="button"
-  aria-pressed={pressed}
-  aria-current={current}
-  aria-label={label}
-  {disabled}
-  {onclick}
-  {title}
->
-  <span class="legend">{@render children?.()}</span>
-  {#if led}
-    <span class="lamp"><Led color={led} on={lit} /></span>
-  {/if}
-</button>
+<!-- No whitespace between the parts: the key's text is its legend alone. -->
+{#snippet face()}<span class="legend">{@render children?.()}</span>{#if led}<span class="lamp"
+      ><Led color={led} on={lit} /></span
+    >{/if}{/snippet}
+
+{#if href && !disabled}
+  <a
+    {...rest}
+    class="key link"
+    class:sm={size === 'sm'}
+    {href}
+    aria-current={current}
+    aria-label={label}
+    {onclick}
+    {title}>{@render face()}</a
+  >
+{:else}
+  <button
+    {...rest}
+    class="key"
+    class:sm={size === 'sm'}
+    type="button"
+    aria-pressed={pressed}
+    aria-current={current}
+    aria-label={label}
+    {disabled}
+    {onclick}
+    {title}>{@render face()}</button
+  >
+{/if}
 
 <style>
   /* The face is --panel-1 under a top sheen; the black drop under it is the key's travel. */
@@ -63,10 +83,18 @@
     letter-spacing: 0.12em;
     line-height: 1.1;
     text-align: center;
+    text-decoration: none;
     text-transform: uppercase;
     vertical-align: middle;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  /* A link: it centres its legend itself (a link may be a flex container in Chrome 69). */
+  .link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .key.sm {

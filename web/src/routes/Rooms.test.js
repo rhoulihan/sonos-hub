@@ -1,9 +1,11 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fakeLive } from '../../test/fake-live.svelte.js'
-import { deferred, home, track } from '../../test/home.js'
+import { deferred, group, home, track } from '../../test/home.js'
+import { reactive } from '../../test/reactive.svelte.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
+import { focus } from '../lib/focus.svelte.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
 import Rooms from './Rooms.svelte'
 
@@ -31,19 +33,40 @@ vi.mock('../lib/api.js', async (importOriginal) => {
 let target
 let component
 let live
+let view // the props App passes besides live: `shown`, the group the display shows
 
-function render(state) {
+function render(state, shown = null) {
   live = fakeLive(state)
-  component = mount(Rooms, { target, props: { live } })
+  view = reactive({ shown })
+  component = mount(Rooms, {
+    target,
+    props: {
+      live,
+      get shown() {
+        return view.shown
+      },
+    },
+  })
   flushSync()
 }
 
 const cards = () => [...target.querySelectorAll('article')]
-const card = (name) => cards().find((a) => a.querySelector('h2').textContent.startsWith(name))
+const heading = (strip) => strip.querySelector('h2').textContent
+/** The strip of the group `name` leads: its tape reads "CH <n> · <name>[ · <others>]". */
+const card = (name) =>
+  cards().find((a) => new RegExp(`^CH \\d+ · ${name}( · |$)`).test(heading(a)))
+/** The group sheet ("Group…") of the group `name` leads. */
+const sheet = (name) =>
+  [...target.querySelectorAll('dialog')].find(
+    (d) => d.querySelector('h2').textContent === `Group with ${name}`,
+  )
 const labelled = (root, label) => root.querySelector(`[aria-label="${label}"]`)
 const withText = (root, selector, text) =>
   [...root.querySelectorAll(selector)].find((e) => e.textContent.trim() === text)
 const toast = () => appToast.text // App.svelte shows it
+const lit = (led) => led.classList.contains('on')
+/** A key's LED. */
+const ledOf = (key) => key.querySelector('.led')
 
 function click(element) {
   element.click()
@@ -56,26 +79,52 @@ function slide(slider, value) {
   flushSync()
 }
 
+/** Open the group sheet of the group `name` leads, from its strip's Group… key. */
+function openSheet(name) {
+  click(withText(card(name), 'button', 'Group…'))
+  return sheet(name)
+}
+
 beforeEach(() => {
   target = document.createElement('div')
   document.body.append(target)
   vi.clearAllMocks()
   appToast.clear()
+  focus.reset()
+  // jsdom has no showModal(): open and close as a browser does, with its close event.
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  HTMLDialogElement.prototype.close = function () {
+    if (!this.open) return
+    this.open = false
+    this.dispatchEvent(new Event('close'))
+  }
 })
 
 afterEach(() => {
   unmount(component)
   target.remove()
+  focus.reset()
+  delete HTMLDialogElement.prototype.showModal
+  delete HTMLDialogElement.prototype.close
   vi.useRealTimers()
 })
 
 describe('cards', () => {
   test('one card per group, ordered by coordinator name, its rooms in the title', () => {
     render(home())
-    expect(cards().map((a) => a.querySelector('h2').textContent)).toEqual([
-      'Living Room + Den + Kitchen',
-      'Patio',
-    ])
+    expect(cards().map(heading)).toEqual(['CH 1 · Living Room · Den · Kitchen', 'CH 2 · Patio'])
+  })
+
+  test('the strip label: CH, its 1-based place on Rooms, then its rooms, the leader first', () => {
+    const state = home()
+    state.groups = [group('KIT', ['KIT', 'DEN']), group('LR', ['LR']), group('PAT', ['PAT'])]
+    render(state)
+    const tape = cards()[0].querySelector('.tape')
+    expect(tape.textContent).toBe('CH 1 · Kitchen · Den')
+    expect(tape.classList.contains('wrap')).toBe(true) // read whole: a long one wraps, not cut
+    expect(cards().map(heading)).toEqual(['CH 1 · Kitchen · Den', 'CH 2 · Living Room', 'CH 3 · Patio'])
   })
 
   test('nothing playing: a placeholder instead of the art, and Play', () => {
@@ -149,11 +198,12 @@ describe('offline', () => {
     expect(withText(living, 'button', 'Music').disabled).toBe(true) // they act on the coordinator
     expect(withText(living, 'button', 'Queue').disabled).toBe(true)
     expect(withText(living, 'button', 'Group…').disabled).toBe(false)
+    expect(withText(living, 'button', 'Mute').disabled).toBe(false) // it goes to each room
 
-    click(withText(living, 'button', 'Rooms'))
-    expect(labelled(living, 'Living Room volume').disabled).toBe(true)
-    expect(labelled(living, 'Den volume').disabled).toBe(false)
-    click(labelled(living, 'Mute Den'))
+    const rooms = openSheet('Living Room')
+    expect(labelled(rooms, 'Living Room volume').disabled).toBe(true)
+    expect(labelled(rooms, 'Den volume').disabled).toBe(false)
+    click(labelled(rooms, 'Mute Den'))
     expect(api.setMute).toHaveBeenCalledWith('DEN', true)
   })
 
@@ -170,16 +220,116 @@ describe('offline', () => {
     expect(card('Living Room').classList.contains('offline')).toBe(false)
   })
 
-  test("an offline member is marked in its card's room list, its controls off", () => {
+  test("an offline member is marked in its group's sheet, its controls off", () => {
     render(home({ rooms: { KIT: { online: false } } }))
-    const living = card('Living Room')
-    click(withText(living, 'button', 'Rooms'))
-    const kitchen = [...living.querySelectorAll('li')].find((li) => li.textContent.includes('Kitchen'))
+    const rooms = openSheet('Living Room')
+    const kitchen = [...rooms.querySelectorAll('li')].find((li) => li.textContent.includes('Kitchen'))
     expect(kitchen.textContent).toContain('Offline')
     expect(kitchen.classList.contains('offline')).toBe(true)
-    expect(labelled(living, 'Kitchen volume').disabled).toBe(true)
-    expect(labelled(living, 'Mute Kitchen').disabled).toBe(true)
-    expect(labelled(living, 'Den volume').disabled).toBe(false)
+    expect(labelled(rooms, 'Kitchen volume').disabled).toBe(true)
+    expect(labelled(rooms, 'Mute Kitchen').disabled).toBe(true)
+    expect(labelled(rooms, 'Den volume').disabled).toBe(false)
+  })
+})
+
+describe('the channel strip', () => {
+  const ladderLit = (strip) => strip.querySelectorAll('.seg.on').length
+  /** The strip's select LED: green, lit while the display shows its group. */
+  const select = (strip) => strip.querySelector('.sel .led')
+
+  test('the LED ladder shows the group volume setting, and follows the fader', () => {
+    render(home({ patio: { group_volume: 50 } }))
+    expect(ladderLit(card('Patio'))).toBe(6) // of 12
+    live.set(home({ patio: { group_volume: 100 } }))
+    flushSync()
+    expect(ladderLit(card('Patio'))).toBe(12)
+    slide(labelled(card('Patio'), 'Group volume, Patio'), 25)
+    expect(ladderLit(card('Patio'))).toBe(3) // under the finger, before the hub says a thing
+  })
+
+  test("the select LED is lit on the group the display shows, and says so", () => {
+    render(home(), 'PAT')
+    expect(select(card('Patio')).classList.contains('green')).toBe(true)
+    expect(lit(select(card('Patio')))).toBe(true)
+    expect(lit(select(card('Living Room')))).toBe(false)
+    expect(card('Patio').textContent).toContain('On the display')
+    expect(card('Living Room').textContent).not.toContain('On the display')
+
+    view.shown = 'LR'
+    flushSync()
+    expect(lit(select(card('Patio')))).toBe(false)
+    expect(lit(select(card('Living Room')))).toBe(true)
+
+    view.shown = null // nothing shown: the idle screens
+    flushSync()
+    expect(cards().map((strip) => lit(select(strip)))).toEqual([false, false])
+  })
+
+  test('the transport keys have LEDs: play lit while playing, mute while muted', () => {
+    render(home({ living: { transport: 'PLAYING' } }))
+    expect(lit(ledOf(labelled(card('Living Room'), 'Pause')))).toBe(true)
+    expect(ledOf(labelled(card('Living Room'), 'Pause')).classList.contains('green')).toBe(true)
+    expect(lit(ledOf(labelled(card('Patio'), 'Play')))).toBe(false)
+    const mute = withText(card('Patio'), 'button', 'Mute')
+    expect(mute.getAttribute('aria-pressed')).toBe('false')
+    expect(lit(ledOf(mute))).toBe(false)
+    live.set(home({ rooms: { PAT: { muted: true } } }))
+    flushSync()
+    expect(lit(ledOf(withText(card('Patio'), 'button', 'Mute')))).toBe(true)
+  })
+
+  test("MUTE mutes every room of the group that answers; lit only when they all are", () => {
+    render(home({ rooms: { DEN: { muted: true }, KIT: { online: false } } }))
+    const mute = () => withText(card('Living Room'), 'button', 'Mute')
+    expect(mute().getAttribute('aria-pressed')).toBe('false') // Living Room isn't muted
+    click(mute())
+    expect(api.setMute.mock.calls).toEqual([
+      ['LR', true],
+      ['DEN', true],
+    ]) // not Kitchen: offline
+    expect(mute().getAttribute('aria-pressed')).toBe('true') // at once
+
+    vi.clearAllMocks()
+    live.set(home({ rooms: { LR: { muted: true }, DEN: { muted: true }, KIT: { online: false } } }))
+    flushSync()
+    click(mute())
+    expect(api.setMute.mock.calls).toEqual([
+      ['LR', false],
+      ['DEN', false],
+    ])
+  })
+
+  test('a MUTE that fails goes back to the state and says why', async () => {
+    const request = deferred()
+    api.setMute.mockReturnValueOnce(request.promise)
+    render(home())
+    const mute = () => withText(card('Patio'), 'button', 'Mute')
+    click(mute())
+    expect(mute().getAttribute('aria-pressed')).toBe('true')
+    request.reject(new ApiError(503, 'unreachable', 'Patio'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    flushSync()
+    expect(mute().getAttribute('aria-pressed')).toBe('false')
+    expect(toast()).toBe("Patio isn't responding")
+  })
+
+  test('Group… opens its sheet, which puts its group on the display', () => {
+    render(home())
+    expect(sheet('Patio').open).toBe(false)
+    openSheet('Patio')
+    expect(sheet('Patio').open).toBe(true)
+    expect(focus.touched.coord).toBe('PAT')
+  })
+
+  test("the sheet has a fader and MUTE for each of the group's rooms, not for the others", () => {
+    render(home())
+    const rooms = openSheet('Living Room')
+    for (const name of ['Living Room', 'Den', 'Kitchen']) {
+      expect(labelled(rooms, `${name} volume`)).not.toBeNull()
+      expect(labelled(rooms, `Mute ${name}`)).not.toBeNull()
+    }
+    expect(labelled(rooms, 'Patio volume')).toBeNull()
+    expect(labelled(rooms, 'Mute Patio')).toBeNull()
   })
 })
 
@@ -198,20 +348,17 @@ describe('commands', () => {
 
   test('mute sends the opposite of the room state', () => {
     render(home({ rooms: { DEN: { muted: true } } }))
-    const living = card('Living Room')
-    click(withText(living, 'button', 'Rooms'))
-    expect(labelled(living, 'Mute Den').getAttribute('aria-pressed')).toBe('true')
-    click(labelled(living, 'Mute Kitchen'))
-    click(labelled(living, 'Mute Den'))
+    const rooms = openSheet('Living Room')
+    expect(labelled(rooms, 'Mute Den').getAttribute('aria-pressed')).toBe('true')
+    click(labelled(rooms, 'Mute Kitchen'))
+    click(labelled(rooms, 'Mute Den'))
     expect(api.setMute).toHaveBeenCalledWith('KIT', true)
     expect(api.setMute).toHaveBeenCalledWith('DEN', false)
   })
 
   test('a room slider sets that room', () => {
     render(home())
-    const living = card('Living Room')
-    click(withText(living, 'button', 'Rooms'))
-    slide(labelled(living, 'Den volume'), 45)
+    slide(labelled(openSheet('Living Room'), 'Den volume'), 45)
     expect(api.setRoomVolume).toHaveBeenCalledWith('DEN', 45)
   })
 
@@ -219,16 +366,19 @@ describe('commands', () => {
     let fail
     api.setRoomVolume.mockImplementation(() => new Promise((_, reject) => (fail = reject)))
     render(home())
-    const living = card('Living Room')
-    click(withText(living, 'button', 'Rooms'))
-    slide(labelled(living, 'Den volume'), 45)
-    click(withText(living, 'button', 'Rooms')) // the list closes: its sliders are destroyed
-    expect(labelled(living, 'Den volume')).toBeNull()
+    const rooms = openSheet('Living Room')
+    slide(labelled(rooms, 'Den volume'), 45)
+    const state = home()
+    state.groups = [group('DEN', ['DEN']), group('LR', ['LR', 'KIT']), group('PAT', ['PAT'])]
+    live.set(state) // Den left the group (from the Sonos app): its slider here is destroyed
+    flushSync()
+    expect(labelled(rooms, 'Den volume')).toBeNull()
     fail(new ApiError(503, 'unreachable', 'Den'))
     await new Promise((resolve) => setTimeout(resolve, 200))
     flushSync()
     expect(api.setRoomVolume).toHaveBeenCalledWith('DEN', 45)
     expect(toast()).toBe('')
+    expect(rooms.querySelector('[role=alert]').textContent).toBe('')
   })
 
   test('All rooms calls party', () => {
@@ -315,36 +465,36 @@ describe('play, pause and mute answer at once', () => {
     expect(labelled(card('Patio'), 'Play')).not.toBeNull()
   })
 
-  test('mute shows at once, and goes back if it fails', async () => {
+  test('mute shows at once, and goes back if it fails, saying why in the sheet', async () => {
     const request = deferred()
     api.setMute.mockReturnValueOnce(request.promise)
     render(home())
-    const living = card('Living Room')
-    click(withText(living, 'button', 'Rooms'))
-    click(labelled(living, 'Mute Den'))
+    const rooms = openSheet('Living Room')
+    click(labelled(rooms, 'Mute Den'))
     expect(api.setMute).toHaveBeenCalledWith('DEN', true)
-    expect(labelled(living, 'Mute Den').getAttribute('aria-pressed')).toBe('true')
-    expect(labelled(living, 'Mute Kitchen').getAttribute('aria-pressed')).toBe('false')
+    expect(labelled(rooms, 'Mute Den').getAttribute('aria-pressed')).toBe('true')
+    expect(labelled(rooms, 'Mute Kitchen').getAttribute('aria-pressed')).toBe('false')
     request.reject(new ApiError(503, 'unreachable', 'Den'))
     await settled()
-    expect(labelled(living, 'Mute Den').getAttribute('aria-pressed')).toBe('false')
-    expect(toast()).toBe("Den isn't responding")
+    expect(labelled(rooms, 'Mute Den').getAttribute('aria-pressed')).toBe('false')
+    // The modal sheet makes the display under it inert: the sheet says it.
+    expect(rooms.querySelector('[role=alert]').textContent).toBe("Den isn't responding")
+    expect(toast()).toBe('')
   })
 
   test('mute that succeeds: the state wins once it settles', async () => {
     const request = deferred()
     api.setMute.mockReturnValueOnce(request.promise)
     render(home())
-    const living = card('Living Room')
-    click(withText(living, 'button', 'Rooms'))
-    click(labelled(living, 'Mute Den'))
+    const rooms = openSheet('Living Room')
+    click(labelled(rooms, 'Mute Den'))
     live.set(home({ rooms: { DEN: { muted: true } } }))
     request.resolve(null)
     await settled()
-    expect(labelled(living, 'Mute Den').getAttribute('aria-pressed')).toBe('true')
+    expect(labelled(rooms, 'Mute Den').getAttribute('aria-pressed')).toBe('true')
     live.set(home()) // unmuted from the Sonos app
     flushSync()
-    expect(labelled(living, 'Mute Den').getAttribute('aria-pressed')).toBe('false')
+    expect(labelled(rooms, 'Mute Den').getAttribute('aria-pressed')).toBe('false')
   })
 })
 
@@ -412,6 +562,26 @@ describe('play modes and the sleep timer', () => {
     expect(pressed(patio, 'Crossfade')).toBe('false')
     expect(sleepButton(patio).getAttribute('aria-label')).toBe('Sleep timer')
     expect(sleepButton(patio).textContent.trim()).toBe('Sleep')
+  })
+
+  test('keys SHUF, RPT, XFADE and SLEEP, each lit when on; RPT green for all, amber for one', () => {
+    render(
+      home({ living: { shuffle: true, repeat: 'all', crossfade: true, sleep_remaining_s: 600 } }),
+    )
+    const keys = (root) => [...root.querySelector('.modes').querySelectorAll('button')]
+    const living = card('Living Room')
+    expect(keys(living).map((key) => key.textContent)).toEqual(['Shuf', 'Rpt', 'Xfade', '10 min'])
+    expect(keys(living).map((key) => lit(ledOf(key)))).toEqual([true, true, true, true])
+    expect(ledOf(labelled(living, 'Repeat all')).classList.contains('green')).toBe(true)
+    expect(ledOf(sleepButton(living)).classList.contains('amber')).toBe(true)
+    expect(keys(card('Patio')).map((key) => lit(ledOf(key)))).toEqual([false, false, false, false])
+
+    live.set(home({ living: { repeat: 'one' } }))
+    flushSync()
+    const one = labelled(card('Living Room'), 'Repeat one')
+    expect(one.textContent).toBe('Rpt 1') // not by colour alone
+    expect(lit(ledOf(one))).toBe(true)
+    expect(ledOf(one).classList.contains('amber')).toBe(true)
   })
 
   test('shuffle and crossfade toggle; repeat goes off, all, one, off; each keeps the other', async () => {

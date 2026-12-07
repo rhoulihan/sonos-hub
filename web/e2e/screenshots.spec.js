@@ -33,8 +33,9 @@ test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-07T12:00:00'))
 })
 
+/** The channel strip of the group led by `coordinator`: its tape reads "CH <n> · <rooms>". */
 const card = (page, coordinator) =>
-  page.getByRole('article', { name: new RegExp(`^${coordinator}( \\+|$)`) })
+  page.getByRole('article', { name: new RegExp(`^CH \\d+ · ${coordinator}( · |$)`) })
 
 /** The home in use: radio stations saved, music on two groups, the rooms at different volumes. */
 async function liven(hub) {
@@ -191,10 +192,9 @@ test.describe('phone', () => {
 test.describe('desktop', () => {
   test.use(DESKTOP)
 
-  test('rooms, two columns', async ({ page, hub }) => {
+  test('rooms, the console', async ({ page, hub }) => {
     await liven(hub)
     await rooms(page)
-    await card(page, 'Living Room').getByRole('button', { name: 'Rooms', exact: true }).click()
     await shoot(page, 'rooms-desktop.png')
   })
 })

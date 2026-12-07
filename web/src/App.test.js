@@ -77,6 +77,18 @@ test('the display comes first, pinned above the page', () => {
   )
 })
 
+test("the select LED lights on the strip of the group the display shows", () => {
+  render()
+  const selected = () =>
+    [...target.querySelectorAll('article')].map((strip) =>
+      strip.querySelector('.sel .led').classList.contains('on'),
+    )
+  expect(selected()).toEqual([false, false]) // nothing playing or touched: the idle screens
+  focus.touch('PAT')
+  flushSync()
+  expect(selected()).toEqual([false, true]) // Living Room + Den + Kitchen, then Patio
+})
+
 describe('the selector keys', () => {
   test('ROOMS, MUSIC, QUEUE and SETUP, in a nav', () => {
     render()

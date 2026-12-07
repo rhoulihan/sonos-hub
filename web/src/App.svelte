@@ -71,7 +71,7 @@
     {:else if route.name === 'settings'}
       <Settings {live} />
     {:else}
-      <Rooms {live} />
+      <Rooms {live} {shown} />
     {/if}
   </main>
 

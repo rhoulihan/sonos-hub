@@ -1,10 +1,12 @@
 <script>
   // A strip of cream masking tape with `text` written on it, stuck on slightly askew (−1.2°).
-  // The text keeps its case for screen readers; the tape shows it in capitals.
-  let { text } = $props()
+  // The text keeps its case for screen readers; the tape shows it in capitals. One line, cut short
+  // with an ellipsis; with `wrap`, a long text goes on to more lines instead (a channel strip's
+  // name, which must be read whole).
+  let { text, wrap = false } = $props()
 </script>
 
-<span class="tape">{text}</span>
+<span class="tape" class:wrap>{text}</span>
 
 <style>
   .tape {
@@ -23,5 +25,9 @@
     text-transform: uppercase;
     white-space: nowrap;
     transform: rotate(-1.2deg);
+  }
+
+  .tape.wrap {
+    white-space: normal;
   }
 </style>

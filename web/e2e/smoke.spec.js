@@ -3,11 +3,15 @@ import { test } from './hub.js'
 
 // The FAKE hub's placeholder home: Living Room + Den + Kitchen (led by Living Room), Patio alone.
 
-/** The card of the group led by `coordinator`. */
+/** The channel strip of the group led by `coordinator`: its tape reads "CH <n> · <rooms>". */
 const card = (page, coordinator) =>
-  page.getByRole('article', { name: new RegExp(`^${coordinator}( \\+|$)`) })
+  page.getByRole('article', { name: new RegExp(`^CH \\d+ · ${coordinator}( · |$)`) })
 const title = (page, coordinator) => card(page, coordinator).getByRole('heading')
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
+/** A room's key in a group sheet: pressed while the room is in the group. */
+const inGroup = (sheet, name) => expect(button(sheet, name)).toHaveAttribute('aria-pressed', 'true')
+const notInGroup = (sheet, name) =>
+  expect(button(sheet, name)).toHaveAttribute('aria-pressed', 'false')
 /** What the display says: a notice (status) or an error (alert), as a screen reader hears it. */
 const said = (page) => page.locator('.display').getByRole('status')
 const alerted = (page) => page.locator('.display').getByRole('alert')
@@ -21,26 +25,27 @@ test.describe('cards', () => {
   test('one card per group, ordered by coordinator room name', async ({ page }) => {
     await expect(page.getByRole('article')).toHaveCount(2)
     await expect(page.getByRole('article').getByRole('heading')).toHaveText([
-      'Living Room + Den + Kitchen',
-      'Patio',
+      'CH 1 · Living Room · Den · Kitchen',
+      'CH 2 · Patio',
     ])
     await expect(card(page, 'Patio')).toContainText('Nothing playing')
   })
 
-  test('one column on a phone, two from 700 px wide', async ({ page }) => {
+  test('strips stacked under 900 px; from 900 px, side by side, 300 px each', async ({ page }) => {
     const boxes = async () => [
       await page.getByRole('article').nth(0).boundingBox(),
       await page.getByRole('article').nth(1).boundingBox(),
     ]
-    await page.setViewportSize({ width: 699, height: 900 })
+    await page.setViewportSize({ width: 899, height: 900 })
     let [first, second] = await boxes()
     expect(second.x).toBe(first.x)
     expect(second.y).toBeGreaterThanOrEqual(first.y + first.height)
 
-    await page.setViewportSize({ width: 700, height: 900 })
+    await page.setViewportSize({ width: 900, height: 900 })
     ;[first, second] = await boxes()
     expect(second.y).toBe(first.y)
-    expect(second.x).toBeGreaterThanOrEqual(first.x + first.width)
+    expect([first.width, second.width]).toEqual([300, 300])
+    expect(second.x).toBeGreaterThan(first.x + first.width) // a margin between them
   })
 
   test('Music and Queue open the group pages', async ({ page, hub }) => {
@@ -58,9 +63,10 @@ test.describe('grouping', () => {
   test('Group… then Kitchen: Kitchen joins Patio within 2 s', async ({ page, hub }) => {
     await button(card(page, 'Patio'), 'Group…').click()
     const sheet = page.getByRole('dialog')
-    await sheet.getByRole('checkbox', { name: 'Kitchen' }).check()
-    await expect(title(page, 'Patio')).toHaveText('Patio + Kitchen', { timeout: 2000 })
-    await expect(title(page, 'Living Room')).toHaveText('Living Room + Den')
+    await button(sheet, 'Kitchen').click()
+    await expect(title(page, 'Patio')).toHaveText('CH 2 · Patio · Kitchen', { timeout: 2000 })
+    await expect(title(page, 'Living Room')).toHaveText('CH 1 · Living Room · Den')
+    await inGroup(sheet, 'Kitchen')
     expect((await hub.groupOf('Kitchen')).room_uuids).toContain((await hub.room('Patio')).uuid)
 
     await button(sheet, 'Done').click()
@@ -69,12 +75,12 @@ test.describe('grouping', () => {
 
   test('unchecking a room takes it out of the group', async ({ page }) => {
     await button(card(page, 'Living Room'), 'Group…').click()
-    await page.getByRole('dialog').getByRole('checkbox', { name: 'Den' }).uncheck()
+    await button(page.getByRole('dialog'), 'Den').click()
     await expect(page.getByRole('article')).toHaveCount(3)
     await expect(page.getByRole('article').getByRole('heading')).toHaveText([
-      'Den',
-      'Living Room + Kitchen',
-      'Patio',
+      'CH 1 · Den',
+      'CH 2 · Living Room · Kitchen',
+      'CH 3 · Patio',
     ])
   })
 
@@ -83,43 +89,41 @@ test.describe('grouping', () => {
   }) => {
     await button(card(page, 'Living Room'), 'Group…').click()
     const sheet = page.getByRole('dialog')
-    await sheet.getByRole('checkbox', { name: 'Living Room' }).click()
+    await button(sheet, 'Living Room').click()
     await expect(page.getByRole('article').getByRole('heading')).toHaveText([
-      'Den + Kitchen',
-      'Living Room',
-      'Patio',
+      'CH 1 · Den · Kitchen',
+      'CH 2 · Living Room',
+      'CH 3 · Patio',
     ])
     await expect(sheet).toBeVisible()
     expect(await sheet.evaluate((dialog) => dialog.matches(':modal'))).toBe(true)
-    await expect(sheet.getByRole('checkbox', { name: 'Living Room' })).toBeChecked()
-    await expect(sheet.getByRole('checkbox', { name: 'Living Room' })).toBeDisabled()
-    await expect(sheet.getByRole('checkbox', { name: 'Den' })).not.toBeChecked()
-    await expect(sheet.getByRole('checkbox', { name: 'Kitchen' })).not.toBeChecked()
+    await inGroup(sheet, 'Living Room')
+    await expect(button(sheet, 'Living Room')).toBeDisabled()
+    await notInGroup(sheet, 'Den')
+    await notInGroup(sheet, 'Kitchen')
   })
 
   test('quick taps are applied in order: the last one wins', async ({ page }) => {
     await button(card(page, 'Patio'), 'Group…').click()
     const sheet = page.getByRole('dialog')
-    await sheet.getByRole('checkbox', { name: 'Kitchen' }).click()
-    await sheet.getByRole('checkbox', { name: 'Den' }).click()
-    await sheet.getByRole('checkbox', { name: 'Kitchen' }).click() // waits while its join runs
+    await button(sheet, 'Kitchen').click()
+    await button(sheet, 'Den').click()
+    await button(sheet, 'Kitchen').click() // waits while its join runs
     await expect(page.getByRole('article').getByRole('heading')).toHaveText([
-      'Kitchen',
-      'Living Room',
-      'Patio + Den',
+      'CH 1 · Kitchen',
+      'CH 2 · Living Room',
+      'CH 3 · Patio · Den',
     ])
-    await expect(sheet.getByRole('checkbox', { name: 'Kitchen' })).not.toBeChecked()
-    await expect(sheet.getByRole('checkbox', { name: 'Den' })).toBeChecked()
+    await notInGroup(sheet, 'Kitchen')
+    await inGroup(sheet, 'Den')
   })
 
-  test('the sheet checks the rooms in this group and only those', async ({ page }) => {
+  test('the sheet presses the rooms in this group and only those', async ({ page }) => {
     await button(card(page, 'Patio'), 'Group…').click()
     const sheet = page.getByRole('dialog')
-    await expect(sheet.getByRole('checkbox', { name: 'Patio' })).toBeChecked()
-    await expect(sheet.getByRole('checkbox', { name: 'Patio' })).toBeDisabled() // alone: stays
-    for (const other of ['Den', 'Kitchen', 'Living Room']) {
-      await expect(sheet.getByRole('checkbox', { name: other })).not.toBeChecked()
-    }
+    await inGroup(sheet, 'Patio')
+    await expect(button(sheet, 'Patio')).toBeDisabled() // alone: stays
+    for (const other of ['Den', 'Kitchen', 'Living Room']) await notInGroup(sheet, other)
     await page.keyboard.press('Escape')
     await expect(sheet).toBeHidden()
   })
@@ -128,7 +132,7 @@ test.describe('grouping', () => {
     await button(page, 'All rooms').click()
     await expect(page.getByRole('article')).toHaveCount(1)
     await expect(page.getByRole('article').getByRole('heading')).toHaveText(
-      'Living Room + Den + Kitchen + Patio',
+      'CH 1 · Living Room · Den · Kitchen · Patio',
     )
   })
 })
@@ -204,7 +208,8 @@ test.describe('transport and volume', () => {
 
   test('dragging a slider sends the value it is released at', async ({ page, hub }) => {
     const slider = card(page, 'Patio').getByRole('slider', { name: 'Group volume, Patio' })
-    await slider.scrollIntoViewIfNeeded() // below the pinned display on a phone
+    // Mid-screen: clear of the display pinned on top and the keys along the bottom on a phone.
+    await slider.evaluate((element) => element.scrollIntoView({ block: 'center' }))
     const box = await slider.boundingBox()
     const y = box.y + box.height / 2
     await page.mouse.move(box.x + box.width * 0.2, y)
@@ -217,19 +222,40 @@ test.describe('transport and volume', () => {
     await expect(slider).toHaveValue(String(released))
   })
 
-  test('a room slider and mute act on that room', async ({ page, hub }) => {
-    const living = card(page, 'Living Room')
-    await button(living, 'Rooms').click()
-    await living.getByRole('slider', { name: 'Kitchen volume' }).fill('55')
+  test("a room's fader and MUTE in the group sheet act on that room", async ({ page, hub }) => {
+    await button(card(page, 'Living Room'), 'Group…').click()
+    const sheet = page.getByRole('dialog')
+    await sheet.getByRole('slider', { name: 'Kitchen volume' }).fill('55')
     await expect.poll(async () => (await hub.room('Kitchen')).volume).toBe(55)
     expect((await hub.room('Den')).volume).toBe(20)
 
-    const mute = living.getByRole('button', { name: 'Mute Den' })
+    const mute = button(sheet, 'Mute Den')
     await mute.click()
     await expect(mute).toHaveAttribute('aria-pressed', 'true')
     expect((await hub.room('Den')).muted).toBe(true)
     await mute.click()
     await expect(mute).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  test("a strip's MUTE mutes every room in its group, and unmutes them", async ({ page, hub }) => {
+    const mute = button(card(page, 'Living Room'), 'Mute')
+    await mute.click()
+    await expect(mute).toHaveAttribute('aria-pressed', 'true')
+    for (const name of ['Living Room', 'Den', 'Kitchen']) {
+      await expect.poll(async () => (await hub.room(name)).muted).toBe(true)
+    }
+    expect((await hub.room('Patio')).muted).toBe(false)
+    await mute.click()
+    await expect(mute).toHaveAttribute('aria-pressed', 'false')
+    await expect.poll(async () => (await hub.room('Den')).muted).toBe(false)
+  })
+
+  test('the ladder lights with the group volume', async ({ page }) => {
+    const patio = card(page, 'Patio')
+    const lit = patio.locator('.seg.on')
+    await expect(lit).toHaveCount(2) // 20 of 100: 2 of 12
+    await patio.getByRole('slider', { name: 'Group volume, Patio' }).fill('100')
+    await expect(lit).toHaveCount(12)
   })
 })
 
@@ -253,15 +279,23 @@ test.describe('errors', () => {
     await expect(page.getByRole('alert')).toHaveText("Can't reach the hub")
   })
 
-  test('a join that fails leaves the box unchecked and says why', async ({ page }) => {
+  test('a join that fails leaves the room out and says why, in the sheet', async ({ page }) => {
     await page.route('**/api/rooms/*/join', (route) => route.fulfill(unreachable('Kitchen')))
     await button(card(page, 'Patio'), 'Group…').click()
     const sheet = page.getByRole('dialog')
-    const kitchen = sheet.getByRole('checkbox', { name: 'Kitchen' })
-    await kitchen.click()
-    await expect(sheet).toContainText("Kitchen isn't responding")
-    await expect(kitchen).not.toBeChecked()
-    await expect(title(page, 'Patio')).toHaveText('Patio')
+    await button(sheet, 'Kitchen').click()
+    await expect(sheet.getByRole('alert')).toHaveText("Kitchen isn't responding")
+    await notInGroup(sheet, 'Kitchen')
+    await expect(title(page, 'Patio')).toHaveText('CH 2 · Patio')
+  })
+
+  test("a room's fader that fails says why in the sheet, over the display", async ({ page }) => {
+    await page.route('**/api/rooms/*/volume', (route) => route.fulfill(unreachable('Den')))
+    await button(card(page, 'Living Room'), 'Group…').click()
+    const sheet = page.getByRole('dialog')
+    await sheet.getByRole('slider', { name: 'Den volume' }).fill('55')
+    await expect(sheet.getByRole('alert')).toHaveText("Den isn't responding")
+    await expect(alerted(page)).toHaveText('') // the display, inert under the sheet, isn't used
   })
 })
 
@@ -313,6 +347,22 @@ test.describe('the display', () => {
     await expect(page.getByRole('heading', { name: 'Music' })).toBeFocused()
     await expect(page.getByText('Plays on Patio')).toBeVisible()
     await expect(button(nav(page), 'Music')).toHaveAttribute('aria-current', 'page')
+  })
+
+  test("a strip's group sheet puts its group on the display: its select LED lights", async ({
+    page,
+    hub,
+  }) => {
+    const patio = await hub.room('Patio')
+    const selected = (coordinator) => card(page, coordinator).locator('.sel .led.on')
+    await expect(selected('Patio')).toHaveCount(0) // nothing playing or controlled
+    await button(card(page, 'Patio'), 'Group…').click()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toBeHidden()
+    await expect(selected('Patio')).toHaveCount(1)
+    await expect(selected('Living Room')).toHaveCount(0)
+    await button(nav(page), 'Music').click()
+    await expect(page).toHaveURL(new RegExp(`#/pick/${patio.uuid}$`))
   })
 
   test("what the display shows is always in its mirror; a pinned group's news is said", async ({
@@ -628,7 +678,7 @@ test.describe('settings', () => {
     expect((await hub.room('Garden')).online).toBe(true)
 
     await button(page.getByRole('navigation'), 'Rooms').click()
-    await expect(title(page, 'Garden')).toHaveText('Garden')
+    await expect(title(page, 'Garden')).toHaveText('CH 1 · Garden')
   })
 
   test('pair two rooms into one stereo pair, then separate them again', async ({ page, hub }) => {

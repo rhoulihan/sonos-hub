@@ -1,4 +1,5 @@
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte'
+import { createAttachmentKey } from 'svelte/attachments'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { reactive } from '../../test/reactive.svelte.js'
 import Fader from './Fader.svelte'
@@ -112,6 +113,54 @@ describe('Key', () => {
     expect(button().title).toBe('Shuffle')
     expect(button().classList.contains('sm')).toBe(true)
   })
+
+  test('href: a link that looks the same, its legend and LED inside', () => {
+    render(Key, {
+      href: '#/pick/LR',
+      led: 'amber',
+      current: 'page',
+      label: 'Music for Living Room',
+      children: snippet('<span>MUSIC</span>'),
+    })
+    const link = target.querySelector('a')
+    expect(button()).toBeNull()
+    expect(link.classList.contains('key')).toBe(true)
+    expect(link.getAttribute('href')).toBe('#/pick/LR')
+    expect(link.getAttribute('aria-current')).toBe('page')
+    expect(link.getAttribute('aria-label')).toBe('Music for Living Room')
+    expect(link.querySelector('.legend').textContent).toBe('MUSIC')
+    expect(link.querySelector('.led')).not.toBeNull()
+  })
+
+  test('href but disabled: a disabled button (a link cannot be disabled)', () => {
+    render(Key, { href: '#/queue/LR', disabled: true, children: snippet('<span>QUEUE</span>') })
+    expect(target.querySelector('a')).toBeNull()
+    expect(button().disabled).toBe(true)
+  })
+
+  test('its text is the legend alone, so a name can be matched exactly', () => {
+    render(Key, { led: 'amber', children: snippet('<span>15 min</span>') })
+    expect(button().textContent).toBe('15 min')
+    unmount(component)
+    render(Key, { href: '#/', children: snippet('<span>Back to Rooms</span>') })
+    expect(target.querySelector('a').textContent).toBe('Back to Rooms')
+  })
+
+  test('other attributes and an {@attach} go to the button', () => {
+    const onkeydown = vi.fn()
+    let attached = null
+    render(Key, {
+      'aria-expanded': true,
+      onkeydown,
+      [createAttachmentKey()]: (node) => {
+        attached = node
+      },
+    })
+    expect(button().getAttribute('aria-expanded')).toBe('true')
+    button().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(onkeydown).toHaveBeenCalledOnce()
+    expect(attached).toBe(button())
+  })
 })
 
 describe('Led', () => {
@@ -168,6 +217,12 @@ describe('TapeLabel', () => {
   test('shows its text', () => {
     render(TapeLabel, { text: 'CH 1 · Kitchen · Den' })
     expect(target.querySelector('.tape').textContent).toBe('CH 1 · Kitchen · Den')
+    expect(target.querySelector('.tape').classList.contains('wrap')).toBe(false)
+  })
+
+  test('wrap: a long name goes on to a second line rather than being cut', () => {
+    render(TapeLabel, { text: 'CH 1 · Living Room · Den · Kitchen · Patio', wrap: true })
+    expect(target.querySelector('.tape').classList.contains('wrap')).toBe(true)
   })
 })
 
