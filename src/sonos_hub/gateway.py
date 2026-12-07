@@ -49,14 +49,16 @@ class NotSupported(Exception):
 def check_spotify(uris: list[str], mode: str) -> None:
     """ValueError for an unknown play mode; NotSupported unless `uris` lists one or more Spotify
     track, album or playlist URIs (spotify:<kind>:<id>). Web links, artists, podcasts and other
-    services are not played."""
+    services are not played. The error names a URI by its number only: a playlist's is private."""
     if mode not in get_args(PlayMode):
         raise ValueError(f"unknown play mode: {mode!r}")
     if not uris:
         raise NotSupported("no Spotify URI to play")
-    for uri in uris:
+    for number, uri in enumerate(uris, 1):
         if not _SPOTIFY_URI.fullmatch(uri):
-            raise NotSupported(f"not a Spotify track, album or playlist: {uri!r}")
+            raise NotSupported(
+                f"item {number} of {len(uris)} is not a Spotify track, album or playlist"
+            )
 
 
 @runtime_checkable
@@ -107,8 +109,9 @@ class SonosGateway(Protocol):
     def remove_from_queue(self, coord: str, index: int) -> None: ...
     def move_in_queue(self, coord: str, index: int, new_index: int) -> None: ...
     def clear_queue(self, coord: str) -> None: ...
-    def play_spotify(self, coord: str, uris: list[str], mode: PlayMode) -> None:
-        """Queue Spotify `uris` on the group in order: a playlist or album becomes its tracks.
+    def play_spotify(self, coord: str, uris: list[str], mode: PlayMode) -> int:
+        """Queue Spotify `uris` on the group in order (a playlist or album becomes its tracks);
+        the number of them that went in.
 
         `replace` swaps them in for the queue, then plays it from the top; `next` inserts them
         after the current track while the group plays its queue, else at the front of the queue;
@@ -116,7 +119,8 @@ class SonosGateway(Protocol):
 
         URIs check_spotify refuses raise NotSupported with nothing sent. Of several URIs, one the
         speaker refuses is skipped; NotSupported only if it adds none (or refuses the only one).
-        A `replace` that fails so takes back anything the speaker added: the old queue stays.
+        A call that fails so takes back anything the speaker added after all: the queue stays as
+        it was.
         """
 
     def subscribe(self, on_change: Callable[[], None]) -> None: ...

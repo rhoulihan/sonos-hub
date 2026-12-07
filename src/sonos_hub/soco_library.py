@@ -229,36 +229,36 @@ def _art(zone: SoCo, item: DidlObject) -> str | None:
 # -- Spotify -----------------------------------------------------------------------------------
 
 
-def play_spotify(zone: SoCo, coordinator_uuid: str, uris: list[str], mode: PlayMode) -> None:
-    """SonosGateway.play_spotify, with Sonos's ShareLink adding each URI to the queue.
+def play_spotify(zone: SoCo, coordinator_uuid: str, uris: list[str], mode: PlayMode) -> int:
+    """SonosGateway.play_spotify, with Sonos's ShareLink adding each URI to the queue; the number
+    of URIs that went in.
 
     `replace` appends the URIs after the old queue, and only once one is in removes the old
-    entries (in one action) and plays from the top; if none goes in, it takes back whatever the
-    speaker added after all, so the old queue is left as it was. `next` inserts each at the same
-    place, the last first, so they keep their order.
+    entries (in one action) and plays from the top. `next` inserts each at the same place, the
+    last first, so they keep their order. If none goes in, whatever the speaker added after all
+    (an add answered without where it went) is taken back by the queue's growth, in one action,
+    so the queue is left as it was.
     """
     check_spotify(uris, mode)
     share = ShareLinkPlugin(zone)
+    old = _queue_length(zone)
+    position = _next_position(zone) if mode == "next" else 0
+    try:
+        added = _add_each(share, uris, position, as_next=mode == "next")
+    except NotSupported:
+        if (grown := _queue_length(zone) - old) > 0:
+            remove_range(zone, position or old + 1, grown)
+        raise
     if mode == "replace":
-        old = _queue_length(zone)
-        try:
-            _add_each(share, uris, 0, as_next=False)
-        except NotSupported:
-            if (added := _queue_length(zone) - old) > 0:
-                remove_range(zone, old + 1, added)
-            raise
         if old:
             remove_range(zone, 1, old)
         _play_queue_at(zone, coordinator_uuid, 1)
-    elif mode == "next":
-        _add_each(share, uris, _next_position(zone), as_next=True)
-    else:
-        _add_each(share, uris, 0, as_next=False)
+    return added
 
 
-def _add_each(share: ShareLinkPlugin, uris: list[str], position: int, as_next: bool) -> None:
+def _add_each(share: ShareLinkPlugin, uris: list[str], position: int, as_next: bool) -> int:
     """Add `uris` at queue position `position` (1-based; 0 is the end), keeping their order: at a
-    position, the last goes in first.
+    position, the last goes in first; the number added.
 
     One URI the speaker won't add raises NotSupported. Of several, one it won't add is skipped,
     logged by its number in `uris`; NotSupported if none is added.
@@ -278,23 +278,25 @@ def _add_each(share: ShareLinkPlugin, uris: list[str], position: int, as_next: b
             added += 1
     if not added:
         raise NotSupported(f"the speaker added none of {len(uris)} Spotify items")
+    return added
 
 
 def _add_share_link(share: ShareLinkPlugin, uri: str, position: int, as_next: bool) -> int:
     """Add `uri` at queue position `position` (1-based; 0 is the end) and return the position
-    its first track went to."""
+    its first track went to. An error names the URI's kind only: a playlist's id is private."""
+    kind = uri.split(":")[1]  # check_spotify has passed it: spotify:<kind>:<id>
     try:
         first = share.add_share_link_to_queue(
             uri, position=position, as_next=as_next, timeout=(config.REQUEST_TIMEOUT, ADD_TIMEOUT)
         )
     except SoCoUPnPException as e:
-        raise NotSupported(f"the speaker refused {uri}") from e
+        raise NotSupported(f"the speaker refused a Spotify {kind}") from e
     # ShareLink reads FirstTrackNumberEnqueued as int(reply[...]): a reply without one (SoCo's
     # True for no arguments, or no or an empty value) fails there.
     except (TypeError, KeyError, ValueError) as e:
-        raise NotSupported(f"the speaker did not say where {uri} went") from e
+        raise NotSupported(f"the speaker did not say where a Spotify {kind} went") from e
     if first < 1:
-        raise NotSupported(f"the speaker did not say where {uri} went")
+        raise NotSupported(f"the speaker did not say where a Spotify {kind} went")
     return first
 
 

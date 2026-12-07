@@ -462,7 +462,7 @@ def test_play_spotify_skips_a_uri_the_fake_speaker_refuses_among_several(mode, t
     patio = _uuid(g, "Patio")
     g.queues[patio] = _queue("A")
     g.spotify_refused.add(MIX)
-    g.play_spotify(patio, [MIX, SONG, third], mode)
+    assert g.play_spotify(patio, [MIX, SONG, third], mode) == 2  # the URIs that went in
     assert _titles(g, patio) == titles
     assert g.calls == [("play_spotify", patio, [MIX, SONG, third], mode)]
     if mode == "replace":

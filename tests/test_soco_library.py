@@ -511,7 +511,7 @@ def _adds(zone: Coordinator) -> list[tuple[str, int, int]]:
 
 def test_each_uri_is_added_as_sonos_sharelink_adds_it():
     zone = _spotify_zone()
-    soco_library.play_spotify(zone, COORD, [MIX, SONG], "end")
+    assert soco_library.play_spotify(zone, COORD, [MIX, SONG], "end") == 2  # URIs that went in
     reference = Coordinator()
     for uri in (MIX, SONG):
         ShareLinkPlugin(reference).add_share_link_to_queue(uri)
@@ -594,9 +594,10 @@ def test_what_is_not_a_spotify_track_album_or_playlist_is_not_supported_and_send
     uris, mode
 ):
     zone = _spotify_zone(queue="AB")
-    with pytest.raises(NotSupported):
+    with pytest.raises(NotSupported) as exc:
         soco_library.play_spotify(zone, COORD, uris, mode)
     assert zone.sent == [] and zone.queue == ["A", "B"]
+    assert not any(uri in str(exc.value) for uri in uris if uri)  # a playlist's id is private
 
 
 def test_an_unknown_play_mode_sends_nothing():
@@ -621,9 +622,10 @@ def test_uris_the_speaker_all_refuses_are_not_supported_and_the_queue_is_untouch
     zone = _spotify_zone(queue="AB")
     zone.source, zone.track_number = QUEUE_SOURCE, 1
     zone.refuse = {ENQUEUED[u] for u in refused}
-    with caplog.at_level(logging.INFO), pytest.raises(NotSupported):
+    with caplog.at_level(logging.INFO), pytest.raises(NotSupported) as exc:
         soco_library.play_spotify(zone, COORD, uris, mode)
     assert zone.queue == ["A", "B"]
+    assert "EXAMPLE" not in str(exc.value) and "EXAMPLE" not in caplog.text  # no URI told
     assert set(_actions(zone)) <= READS_AND_ADDS  # nothing was added, so nothing to take back
     # One URI is refused outright; of several, each is skipped in turn until none is left.
     skipped = [f"skipped Spotify item {n} of 2: the speaker did not add it" for n in (1, 2)]
@@ -643,7 +645,7 @@ def test_of_several_uris_one_the_speaker_refuses_is_skipped_and_logged(mode, ord
     zone.source, zone.track_number = QUEUE_SOURCE, 1
     zone.refuse = {ENQUEUED[SONG]}
     with caplog.at_level(logging.INFO):
-        soco_library.play_spotify(zone, COORD, [MIX, SONG, ALBUM], mode)
+        assert soco_library.play_spotify(zone, COORD, [MIX, SONG, ALBUM], mode) == 2
     assert zone.queue == order
     assert _skips(caplog) == ["skipped Spotify item 2 of 3: the speaker did not add it"]
     if mode == "replace":
@@ -652,14 +654,24 @@ def test_of_several_uris_one_the_speaker_refuses_is_skipped_and_logged(mode, ord
         assert set(_actions(zone)) <= READS_AND_ADDS
 
 
-def test_a_failed_replace_takes_back_what_the_speaker_added_in_one_call():
+# Where each mode puts what it adds to the queue AB, with entry A playing (1-based).
+ADDED_AT = {"replace": 3, "next": 2, "end": 3}
+
+
+@pytest.mark.parametrize("mode", ["replace", "next", "end"])
+def test_a_failed_add_takes_back_what_the_speaker_added_in_one_call(mode):
     zone = _spotify_zone(queue="AB")
+    zone.source, zone.track_number = QUEUE_SOURCE, 1
     zone.add_reply = {}  # each URI went in, but no reply says where
     with pytest.raises(NotSupported):
-        soco_library.play_spotify(zone, COORD, [MIX, SONG], "replace")
+        soco_library.play_spotify(zone, COORD, [MIX, SONG], mode)
     assert zone.queue == ["A", "B"]
-    assert _actions(zone) == ["AddURIToQueue", "AddURIToQueue", "RemoveTrackRangeFromQueue"]
-    assert zone.sent[-1] == _remove_range(3, 3)
+    assert [a for a in _actions(zone) if not a.startswith("Get")] == [
+        "AddURIToQueue",
+        "AddURIToQueue",
+        "RemoveTrackRangeFromQueue",
+    ]
+    assert zone.sent[-1] == _remove_range(ADDED_AT[mode], 3)
 
 
 @pytest.mark.parametrize("mode", ["replace", "next", "end"])
@@ -668,12 +680,16 @@ def test_a_failed_replace_takes_back_what_the_speaker_added_in_one_call():
     [True, {}, {"FirstTrackNumberEnqueued": ""}, {"FirstTrackNumberEnqueued": "0"}],
     ids=["no-arguments", "no-number", "empty", "zero"],  # True: SoCo's reply without arguments
 )
-def test_an_add_answered_without_where_it_went_is_not_supported(reply, mode):
+def test_an_add_answered_without_where_it_went_is_not_supported_and_taken_back(reply, mode):
     zone = _spotify_zone(queue="AB")
+    zone.source, zone.track_number = QUEUE_SOURCE, 1
     zone.add_reply = reply
-    with pytest.raises(NotSupported):
+    with pytest.raises(NotSupported) as exc:
         soco_library.play_spotify(zone, COORD, [SONG], mode)
+    assert zone.queue == ["A", "B"]
+    assert zone.sent[-1] == _remove_range(ADDED_AT[mode], 1)
     assert not {"SetAVTransportURI", "Seek", "Play"} & set(_actions(zone))
+    assert "EXAMPLE" not in str(exc.value)
 
 
 def test_an_add_gives_the_speaker_longer_to_answer_but_not_to_connect(monkeypatch):

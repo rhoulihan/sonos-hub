@@ -881,6 +881,13 @@ def test_group_music_for_an_unknown_room_contacts_nobody(network, monkeypatch):
     assert calls == []
 
 
+def test_play_spotify_tells_how_many_uris_went_in(network, monkeypatch):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    monkeypatch.setattr(soco_library, "play_spotify", lambda zone, coord, uris, mode: 1)
+    assert gateway.play_spotify(DEN, [SONG, SONG], "end") == 1
+
+
 @pytest.mark.parametrize("uris", [["spotify:episode:EXAMPLEEPISODE"], []])
 def test_spotify_that_sharelink_cant_add_contacts_nobody(network, monkeypatch, uris):
     # Not even the coordinator: a refusal would count as its answer, and end a down window.

@@ -206,8 +206,9 @@ class FakeGateway:
             leader = self._leader(coord)
             del self._queue_items(leader, index)[index]
             group = self._group_of(leader)
+            # Removing the entry playing leaves the next one playing: at the same index.
             if group.queue_index is not None and index < group.queue_index:
-                group.queue_index -= 1  # removing the entry playing leaves the next one playing
+                group.queue_index -= 1
 
     def move_in_queue(self, coord: str, index: int, new_index: int) -> None:
         with self._mutation("move_in_queue", coord, index, new_index):
@@ -229,7 +230,7 @@ class FakeGateway:
             self.queues[leader] = []
             self._group_of(leader).queue_index = None
 
-    def play_spotify(self, coord: str, uris: list[str], mode: PlayMode) -> None:
+    def play_spotify(self, coord: str, uris: list[str], mode: PlayMode) -> int:
         with self._mutation("play_spotify", coord, list(uris), mode):
             check_spotify(uris, mode)
             leader = self._leader(coord)
@@ -249,6 +250,7 @@ class FakeGateway:
                 self.queues.setdefault(leader, [])[at:at] = items
             else:
                 self.queues.setdefault(leader, []).extend(items)
+        return len(items)
 
     # -- events ------------------------------------------------------------
 

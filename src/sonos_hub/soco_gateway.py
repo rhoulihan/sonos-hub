@@ -356,10 +356,10 @@ class SocoGateway:
     def clear_queue(self, coord: str) -> None:
         self._to_group(coord, lambda zone, _: soco_library.clear_queue(zone))
 
-    def play_spotify(self, coord: str, uris: list[str], mode: PlayMode) -> None:
+    def play_spotify(self, coord: str, uris: list[str], mode: PlayMode) -> int:
         # Checked before the coordinator is contacted: _send takes a NotSupported for its answer.
         check_spotify(uris, mode)
-        self._to_group(coord, lambda zone, c: soco_library.play_spotify(zone, c, uris, mode))
+        return self._to_group(coord, lambda zone, c: soco_library.play_spotify(zone, c, uris, mode))
 
     def _to_group[T](self, uuid: str, command: Callable[[SoCo, str], T]) -> T:
         """`command(SoCo(coordinator ip), coordinator uuid)` for room `uuid`'s group.
