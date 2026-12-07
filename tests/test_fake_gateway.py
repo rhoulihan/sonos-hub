@@ -5,7 +5,7 @@ import pytest
 
 from sonos_hub import gateway as gateway_module
 from sonos_hub.discovery import SpeakerInfo
-from sonos_hub.fake_gateway import FakeGateway
+from sonos_hub.fake_gateway import PLACEHOLDER_LENGTH_S, FakeGateway
 from sonos_hub.gateway import (
     CannotPair,
     InvalidAlarm,
@@ -584,7 +584,7 @@ def test_play_spotify_skips_a_uri_the_fake_speaker_refuses_among_several(mode, t
 
 
 class Clock:
-    """A monotonic clock for the sleep timer that moves only when told."""
+    """The fake's wall clock (epoch seconds) that moves only when told."""
 
     def __init__(self) -> None:
         self.now = 1000.0
@@ -1089,3 +1089,83 @@ def test_with_every_room_offline_the_alarms_name_the_first_room_asked():
         assert e.value.room_name == "Living Room"
     g.offline = {LIVING}
     assert len(g.alarms().alarms) == 2  # any room will do
+
+
+# -- position, length and the queue's place ----------------------------------------------------
+
+
+def _timing(g: FakeGateway, coord: str) -> tuple:
+    group = _group(g, coord)
+    return group.position_s, group.duration_s, group.position_at, group.queue_position
+
+
+def test_a_group_that_has_played_nothing_has_no_position():
+    g = FakeGateway()
+    assert {_timing(g, grp.coordinator_uuid) for grp in g.snapshot().groups} == {(None,) * 4}
+
+
+def test_the_position_runs_with_the_clock_while_playing_and_stands_while_paused():
+    clock = Clock()
+    g = FakeGateway(clock=clock)
+    patio = _uuid(g, "Patio")
+    g.play_uri(patio, "http://example.com/song.mp3", "Song", False)
+    assert _timing(g, patio) == (0, PLACEHOLDER_LENGTH_S, 1000.0, None)
+    clock.now += 30.6
+    assert _timing(g, patio) == (30, PLACEHOLDER_LENGTH_S, 1030.6, None)
+    g.pause(patio)
+    clock.now += 100
+    assert _timing(g, patio)[:3] == (30, PLACEHOLDER_LENGTH_S, 1130.6)  # read now, still 30
+    g.play(patio)
+    clock.now += 5
+    assert _timing(g, patio)[0] == 35
+
+
+def test_a_track_runs_round_to_its_start_again():
+    clock = Clock()
+    g = FakeGateway(clock=clock)
+    patio = _uuid(g, "Patio")
+    g.play_uri(patio, "http://example.com/song.mp3", "Song", False)
+    clock.now += PLACEHOLDER_LENGTH_S + 7
+    assert _timing(g, patio)[0] == 7
+
+
+def test_a_stream_runs_on_with_no_length_and_no_place_in_the_queue():
+    clock = Clock()
+    g = FakeGateway(clock=clock)
+    patio = _uuid(g, "Patio")
+    g.play_uri(patio, "http://example.com/stream", "Example FM", True)
+    clock.now += 4000
+    assert _timing(g, patio) == (4000, None, 5000.0, None)
+
+
+def test_a_queue_entry_has_its_length_and_its_place_from_one():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    g.queues[patio] = [QueueItem(0, "A", None, None, 125), QueueItem(1, "B", None, None)]
+    g.play_from_queue(patio, 0)
+    assert _timing(g, patio)[1::2] == (125, 1)
+    g.play_from_queue(patio, 1)  # one the speaker gave no length: a placeholder's
+    assert _timing(g, patio)[1::2] == (PLACEHOLDER_LENGTH_S, 2)
+    g.remove_from_queue(patio, 0)
+    assert _timing(g, patio)[3] == 1  # the same entry, one place up
+    g.clear_queue(patio)
+    assert _timing(g, patio)[3] is None
+
+
+def test_spotify_entries_have_placeholder_lengths():
+    g = _spotify_fake()
+    patio = _uuid(g, "Patio")
+    g.play_spotify(patio, [MIX, SONG], "replace")
+    assert [q.duration_s for q in g.queue(patio)] == [PLACEHOLDER_LENGTH_S] * 2
+    assert _timing(g, patio)[1::2] == (PLACEHOLDER_LENGTH_S, 1)
+
+
+def test_a_sleep_timer_that_runs_out_stops_the_position_where_it_ran_out():
+    clock = Clock()
+    g = FakeGateway(clock=clock, wake=lambda delay, call: None)
+    patio = _uuid(g, "Patio")
+    g.play_uri(patio, "http://example.com/stream", "Example FM", True)
+    g.set_sleep_timer(patio, 1)
+    clock.now += 90  # read 30 s after it ran out
+    assert _timing(g, patio)[0] == 60
+    assert _group(g, patio).transport == "PAUSED_PLAYBACK"

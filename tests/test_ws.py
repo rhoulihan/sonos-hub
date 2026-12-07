@@ -24,6 +24,12 @@ def eventually(condition: Callable[[], bool], timeout: float = 2) -> bool:
     return True
 
 
+def _without_now(message: dict) -> dict:
+    """A state message without its `now` (the hub's clock when it was sent), checked present."""
+    assert isinstance(message.pop("now"), float)
+    return message
+
+
 # -- the brief's test --------------------------------------------------------------------------
 
 
@@ -40,7 +46,21 @@ def test_ws_sends_snapshot_on_connect_and_after_command(client, ids):
 
 def test_ws_first_message_is_the_full_state(client, fake):
     with client.websocket_connect("/ws") as ws:
-        assert ws.receive_json() == {"type": "state", "state": fake.snapshot().to_dict()}
+        message = _without_now(ws.receive_json())
+        assert message == {"type": "state", "state": fake.snapshot().to_dict()}
+
+
+def test_every_state_message_carries_the_hubs_clock_when_it_was_sent(client, ids):
+    """So a client can age a reading by the hub's clock, not its own: the first, read before the
+    client came, and each change."""
+    before = time.time()
+    with client.websocket_connect("/ws") as ws:
+        first = ws.receive_json()
+        assert before <= first["now"] <= time.time()
+        before = time.time()
+        client.post(f"/api/rooms/{ids['Patio']}/mute", json={"muted": True})
+        pushed = ws.receive_json()
+        assert pushed["type"] == "state" and before <= pushed["now"] <= time.time()
 
 
 def test_ws_pushes_a_change_reported_by_the_gateway(client, ids, fake):
@@ -185,7 +205,8 @@ def test_a_socket_opened_before_the_first_reading_gets_it_when_it_comes(
         c.websocket_connect("/ws") as ws,
     ):
         slow_first_reading.set()
-        assert ws.receive_json() == {"type": "state", "state": fake.snapshot().to_dict()}
+        message = _without_now(ws.receive_json())
+        assert message == {"type": "state", "state": fake.snapshot().to_dict()}
 
 
 def test_a_house_with_no_speakers_is_still_sent(settings, fake, store, monkeypatch):
@@ -194,7 +215,8 @@ def test_a_house_with_no_speakers_is_still_sent(settings, fake, store, monkeypat
         TestClient(create_app(gateway=fake, store=store, settings=settings)) as c,
         c.websocket_connect("/ws") as ws,
     ):
-        assert ws.receive_json() == {"type": "state", "state": {"rooms": {}, "groups": []}}
+        message = _without_now(ws.receive_json())
+        assert message == {"type": "state", "state": {"rooms": {}, "groups": []}}
 
 
 def test_shutdown_closes_the_gateway_and_the_store(settings, fake, store, monkeypatch):

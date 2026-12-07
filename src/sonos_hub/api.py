@@ -13,6 +13,7 @@ from dataclasses import asdict
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import FastAPI, Path, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -33,7 +34,8 @@ from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from sonos_hub import __version__, discovery
+from sonos_hub import __version__, art_proxy, discovery
+from sonos_hub.art_proxy import ArtNotAllowed, ArtProxy, ArtUnavailable
 from sonos_hub.config import Settings
 from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.gateway import (
@@ -81,6 +83,14 @@ _LOG = logging.getLogger(__name__)
 DiscoverSpeakers = Callable[[str], list[SpeakerInfo]]  # subnet -> the speakers found on it
 
 WS_PING_S = 20  # /ws sends {"type": "ping"} after this many seconds without a message
+ART_URL_MAX = 2000  # characters in GET /api/art's `u`
+# GET /api/art's headers: the browser may keep the image as long as the hub does, and never runs
+# it as a page of the hub's (an SVG logo opened on its own could otherwise run its scripts).
+_ART_HEADERS = {
+    "Cache-Control": f"max-age={art_proxy.CACHE_S}",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+}
 
 
 class _Body(BaseModel):
@@ -434,12 +444,16 @@ def create_app(
     discover_speakers: DiscoverSpeakers | None = None,
     spotify_auth: SpotifySignIn | None = None,
     spotify_library: SpotifyReader | None = None,
+    art_http: httpx.Client | None = None,
 ) -> FastAPI:
     """The hub's API and SPA. `discover_speakers` runs POST /api/discover's search; by default
     sonos_hub.discovery.discover (multicast, then a subnet scan).
 
     `spotify_auth` and `spotify_library` are given together or not at all. By default they are
     the real ones, for settings.spotify_client_id, on an HTTP client of their own that is closed
+    at shutdown.
+
+    `art_http` is the client GET /api/art fetches with; by default art_proxy.http_client(), closed
     at shutdown.
     """
     if (spotify_auth is None) != (spotify_library is None):
@@ -450,6 +464,8 @@ def create_app(
         spotify_auth = SpotifyAuth(store, settings.spotify_client_id, spotify_http)
         spotify_library = SpotifyLibrary(spotify_auth, spotify_http)
     auth, library = spotify_auth, spotify_library
+    own_art_http = art_http is None
+    art_client = art_proxy.http_client() if art_http is None else art_http
     # Liked Songs are queued after their 204, one add at a time, until done, a newer request
     # changes the group's source, queue or rooms, the group changes some other way, or the hub
     # shuts down. Such requests and each add hold the group's lock, so no liked song lands after
@@ -473,10 +489,14 @@ def create_app(
             await run_in_threadpool(gateway.close)
             if spotify_http is not None:
                 await run_in_threadpool(spotify_http.close)
+            if own_art_http:
+                await run_in_threadpool(art_client.close)
             store.close()
 
     app = FastAPI(title="Sonos Hub", version=__version__, lifespan=lifespan)
-    app.add_middleware(HostOriginGuard, allowed_hosts=settings.allowed_hosts)
+    app.add_middleware(
+        HostOriginGuard, allowed_hosts=settings.allowed_hosts, origin_checked_paths=("/api/art",)
+    )
     app.state.gateway = gateway
     app.state.store = store
     app.state.settings = settings
@@ -588,6 +608,30 @@ def create_app(
         finally:
             hub().unsubscribe(queue)
             push.cancel()
+
+    # -- art -----------------------------------------------------------------
+
+    art = ArtProxy(
+        art_client,
+        lambda: {room.ip for room in hub().state.rooms.values()},
+        lambda: art_proxy.station_hosts(s.logo_url for s in store.stations()),
+    )
+
+    @app.get("/api/art", response_model=None)
+    def art_pass_through(
+        u: Annotated[str, Query(min_length=1, max_length=ART_URL_MAX)],
+    ) -> Response:
+        """The image at `u`, fetched by the hub so the display's canvas may read it: a known
+        speaker's art, Spotify's, or from a saved station logo's host (see art_proxy). 403
+        art_not_allowed for any other URL; 502 art_unavailable if it can't be had. A plain
+        `def`: the fetch may take TIMEOUT_S, in the threadpool."""
+        try:
+            body, content_type = art.fetch(u)
+        except ArtNotAllowed:
+            return JSONResponse({"error": "art_not_allowed"}, status_code=403)
+        except ArtUnavailable:
+            return JSONResponse({"error": "art_unavailable"}, status_code=502)
+        return Response(body, media_type=content_type, headers=_ART_HEADERS)
 
     # -- discovery ---------------------------------------------------------
 
@@ -1044,11 +1088,14 @@ async def _push(
     websocket: WebSocket, first: dict[str, Any] | None, queue: asyncio.Queue[dict[str, Any]]
 ) -> None:
     """Send `first` (if any), then every message from `queue`, until the client is gone; a ping
-    whenever nothing has been sent for WS_PING_S."""
+    whenever nothing has been sent for WS_PING_S. A state message goes with `now`, the hub's
+    clock as it is sent, so the client can tell how old its reading is (Group.position_at)."""
     with contextlib.suppress(WebSocketDisconnect):
         message = first
         while True:
             if message is not None:
+                if message["type"] == "state":
+                    message = message | {"now": time.time()}  # the queued one is every client's
                 await websocket.send_json(message)
             try:
                 message = await asyncio.wait_for(queue.get(), WS_PING_S)

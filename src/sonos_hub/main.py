@@ -5,6 +5,7 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI
 
+from sonos_hub import art_proxy
 from sonos_hub.api import create_app
 from sonos_hub.config import Settings
 from sonos_hub.fake_gateway import FakeGateway
@@ -25,9 +26,10 @@ def build_gateway(settings: Settings, store: Store) -> SonosGateway:
 
 
 def build_app(settings: Settings) -> FastAPI:
-    """The hub. In FAKE mode it is the placeholder home in memory, Discover and Spotify included:
-    FAKE mode never touches the network. Otherwise create_app makes the real Spotify sign-in and
-    library, for settings.spotify_client_id."""
+    """The hub. In FAKE mode it is the placeholder home in memory, Discover and Spotify included,
+    and its art pass-through has no network: FAKE mode never touches the network. Otherwise
+    create_app makes the real Spotify sign-in and library, for settings.spotify_client_id, and
+    the art pass-through's client."""
     Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
     store = Store(settings.db_path)
     gateway = build_gateway(settings, store)
@@ -43,6 +45,7 @@ def build_app(settings: Settings) -> FastAPI:
         discover_speakers=gateway.discover,
         spotify_auth=auth,
         spotify_library=library,
+        art_http=art_proxy.offline_client(),
     )
 
 

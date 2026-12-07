@@ -81,6 +81,10 @@ _ALARMS = [
 ]
 
 
+# The length of a track the fake plays that has none of its own: anything but a stream.
+PLACEHOLDER_LENGTH_S = 215
+
+
 def _clamp(volume: int) -> int:
     return max(0, min(100, volume))
 
@@ -103,6 +107,9 @@ class _Group:
     repeat: Repeat = "off"
     crossfade: bool = False
     sleep_ends: float | None = None  # when its sleep timer runs out, by the fake's clock
+    duration_s: int | None = None  # the track's length; None for a stream
+    position: float | None = None  # seconds into the track at `since`; None: nothing started
+    since: float = 0.0  # when `position` was taken, by the fake's clock
 
 
 class FakeGateway:
@@ -125,6 +132,11 @@ class FakeGateway:
     sleep timer runs by `clock`; once it has run out, the group is paused and the listeners told,
     as a speaker's event would: `wake(delay, call)` has `call()` made when it is due.
 
+    `clock` is the wall clock (epoch seconds): a group's position runs by it while it plays, from
+    0 when something starts, and stands while it doesn't; each reading is stamped with it. A
+    track is PLACEHOLDER_LENGTH_S long, or its queue entry's length, and runs round to its start
+    again; a stream has no length. Spotify entries are queued with the placeholder length.
+
     Two rooms paired become one, the left one: the right one's speaker is kept in `_partners`,
     under the left one's uuid, until the pair is separated, and is no room meanwhile.
 
@@ -137,7 +149,7 @@ class FakeGateway:
     def __init__(
         self,
         seed: str = "home",
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = time.time,
         wake: Callable[[float, Callable[[], None]], None] = _wake_after,
     ) -> None:
         if seed != "home":
@@ -219,11 +231,11 @@ class FakeGateway:
 
     def play(self, coord: str) -> None:
         with self._mutation("play", coord, rooms=(coord,)):
-            self._group_of(coord).transport = "PLAYING"
+            self._set_transport(self._group_of(coord), "PLAYING", self._clock())
 
     def pause(self, coord: str) -> None:
         with self._mutation("pause", coord, rooms=(coord,)):
-            self._group_of(coord).transport = "PAUSED_PLAYBACK"
+            self._set_transport(self._group_of(coord), "PAUSED_PLAYBACK", self._clock())
 
     def next(self, coord: str) -> None:
         with self._mutation("next", coord, rooms=(coord,)):
@@ -372,7 +384,7 @@ class FakeGateway:
             leader = self._leader(coord)
             item = self._queue_items(leader, index)[index]
             track = Track(title=item.title, artist=item.artist, art_url=item.art_url)
-            self._start(leader, track, queue_index=index)
+            self._start(leader, track, queue_index=index, duration_s=item.duration_s)
 
     def remove_from_queue(self, coord: str, index: int) -> None:
         with self._mutation("remove_from_queue", coord, index):
@@ -408,7 +420,7 @@ class FakeGateway:
             check_spotify(uris, mode)
             leader = self._leader(coord)
             items = [
-                QueueItem(0, self.spotify_titles.get(uri, uri), None, None)
+                QueueItem(0, self.spotify_titles.get(uri, uri), None, None, PLACEHOLDER_LENGTH_S)
                 for uri in uris
                 if uri not in self.spotify_refused
             ]
@@ -416,7 +428,8 @@ class FakeGateway:
                 raise NotSupported("the fake speaker added none of the Spotify items")
             if mode == "replace":
                 self.queues[leader] = items
-                self._start(leader, Track(title=items[0].title), queue_index=0)
+                track = Track(title=items[0].title)
+                self._start(leader, track, queue_index=0, duration_s=items[0].duration_s)
             elif mode == "next":
                 playing = self._group_of(leader).queue_index
                 at = 0 if playing is None else playing + 1
@@ -533,9 +546,9 @@ class FakeGateway:
         ran_out = False
         for g in self._groups:
             if g.sleep_ends is not None and g.sleep_ends <= now:
-                g.sleep_ends, ran_out = None, True
                 if g.transport == "PLAYING":
-                    g.transport = "PAUSED_PLAYBACK"
+                    self._set_transport(g, "PAUSED_PLAYBACK", g.sleep_ends)
+                g.sleep_ends, ran_out = None, True
         return ran_out
 
     def _state(self) -> SystemState:
@@ -553,10 +566,31 @@ class FakeGateway:
                 repeat=g.repeat,
                 crossfade=g.crossfade,
                 sleep_remaining_s=None if g.sleep_ends is None else math.ceil(g.sleep_ends - now),
+                **self._timing(g, now),
             )
             for g in self._groups
         )
         return SystemState(rooms=rooms, groups=groups)
+
+    @staticmethod
+    def _position(g: _Group, now: float) -> float | None:
+        """How far into its track group `g` is at `now`; None if it has started nothing."""
+        if g.position is None:
+            return None
+        position = g.position + (now - g.since if g.transport == "PLAYING" else 0)
+        return position % g.duration_s if g.duration_s else position
+
+    def _timing(self, g: _Group, now: float) -> dict[str, Any]:
+        """Group's position_s, position_at, duration_s and queue_position, read at `now`."""
+        position = self._position(g, now)
+        timing = {"queue_position": None if g.queue_index is None else g.queue_index + 1}
+        if position is not None:
+            timing |= {"position_s": int(position), "position_at": now, "duration_s": g.duration_s}
+        return timing
+
+    def _set_transport(self, g: _Group, transport: Transport, at: float) -> None:
+        """Group `g` plays, or stops playing, from `at`: its position so far is kept."""
+        g.position, g.since, g.transport = self._position(g, at), at, transport
 
     def _check(self, *uuids: str) -> None:
         for uuid in uuids:
@@ -596,7 +630,17 @@ class FakeGateway:
             group.coordinator = group.members[0]
             self.queues[group.coordinator] = queue
 
-    def _start(self, coord: str, track: Track, queue_index: int | None = None) -> None:
-        """Play `track`: entry `queue_index` of the group's queue, or (None) another source."""
+    def _start(
+        self,
+        coord: str,
+        track: Track,
+        queue_index: int | None = None,
+        duration_s: int | None = None,
+    ) -> None:
+        """Play `track` from its start: entry `queue_index` of the group's queue, or (None)
+        another source. It is `duration_s` long, else PLACEHOLDER_LENGTH_S; a stream has none."""
         group = self._group_of(coord)
         group.track, group.transport, group.queue_index = track, "PLAYING", queue_index
+        stream = track.station is not None
+        group.duration_s = None if stream else (duration_s or PLACEHOLDER_LENGTH_S)
+        group.position, group.since = 0.0, self._clock()

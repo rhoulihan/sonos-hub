@@ -7,6 +7,7 @@ already sends these to the coordinator, so the check buys nothing.
 """
 
 import logging
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from xml.sax.saxutils import escape
@@ -34,6 +35,17 @@ ADD_TIMEOUT = 120
 
 _INSTANCE = ("InstanceID", 0)
 _PLAY_ARGS = [_INSTANCE, ("Speed", 1)]  # what SoCo's play() sends
+# UPnP's H+:MM:SS[.F+], as positions, track lengths and the sleep timer's time left come.
+_HMS = re.compile(r"(\d+):([0-5]\d):([0-5]\d)(?:\.\d+)?", re.ASCII)
+
+
+def parse_hms(text: object) -> int | None:
+    """Whole seconds of a speaker's "H:MM:SS"; None for "", "NOT_IMPLEMENTED" or anything else."""
+    match = _HMS.fullmatch(text) if isinstance(text, str) else None
+    if match is None:
+        return None
+    hours, minutes, seconds = (int(part) for part in match.groups())
+    return hours * 3600 + minutes * 60 + seconds
 
 
 class QueueStillChanging(Exception):
@@ -190,7 +202,13 @@ def queue(zone: SoCo) -> list[QueueItem]:
         if not page or len(items) >= int(reply["TotalMatches"]):
             break
     return [
-        QueueItem(index, item.title, getattr(item, "creator", None) or None, _art(zone, item))
+        QueueItem(
+            index,
+            item.title,
+            getattr(item, "creator", None) or None,
+            _art(zone, item),
+            _duration(item),
+        )
         for index, item in enumerate(items)
     ]
 
@@ -274,6 +292,12 @@ def _browse_queue(zone: SoCo, start: int, count: int) -> dict:
 def _art(zone: SoCo, item: DidlObject) -> str | None:
     url = getattr(item, "album_art_uri", None)
     return zone.music_library.build_album_art_full_uri(url) if url else None
+
+
+def _duration(item: DidlObject) -> int | None:
+    """An entry's length, from its first resource; None without one, or of none (a stream)."""
+    resources = getattr(item, "resources", None)
+    return (parse_hms(resources[0].duration) or None) if resources else None
 
 
 # -- Spotify -----------------------------------------------------------------------------------

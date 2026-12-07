@@ -11,12 +11,19 @@ from sonos_hub.model import SystemState
 _LOG = logging.getLogger(__name__)
 
 QUEUE_SIZE = 8  # messages a slow subscriber may lag behind; each one is a full snapshot
+# How far a playing group's position may stray from where the clients reckon it is, by the
+# reading they were last sent, before they are sent the new one.
+DRIFT_S = 2
+_POSITION = ("position_s", "position_at")
 
 type Message = dict[str, Any]
 
 
 class StateHub:
     """Holds the latest snapshot and broadcasts `{"type": "state", "state": ...}` when it changes.
+
+    A change that is only each group's position moving as expected is not broadcast: clients
+    run a playing group's position on from the reading they have (see moved_as_expected).
 
     The gateway's change notifications (UPnP events, on any thread) are debounced into one refresh;
     a reconcile every `reconcile_s` catches whatever no event reported, and is the only reading
@@ -36,7 +43,7 @@ class StateHub:
         self._debounce_s = debounce_s
         self._reconcile_s = reconcile_s
         self._state = SystemState(rooms={}, groups=())
-        self._state_dict = self._state.to_dict()
+        self._sent = self._state.to_dict()  # the reading last broadcast, as the clients have it
         self._ready = False  # whether a reading has been made
         self._queues: set[asyncio.Queue[Message]] = set()
         self._reading = asyncio.Lock()
@@ -112,11 +119,13 @@ class StateHub:
             self._publish(state)
 
     def _publish(self, state: SystemState) -> None:
+        """Keep the reading, and broadcast it unless the clients' last one still holds."""
         state_dict = state.to_dict()
-        if self._ready and state_dict == self._state_dict:
+        self._state = state
+        if self._ready and moved_as_expected(self._sent, state_dict):
             return
         self._ready = True
-        self._state, self._state_dict = state, state_dict
+        self._sent = state_dict
         message: Message = {"type": "state", "state": state_dict}
         for queue in self._queues:
             if queue.full():  # a slow subscriber only needs the latest snapshot
@@ -158,3 +167,28 @@ class StateHub:
 
     def unsubscribe(self, queue: asyncio.Queue[Message]) -> None:
         self._queues.discard(queue)
+
+
+def moved_as_expected(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """Whether state `new` is `old` (both SystemState.to_dict()) but for its groups' positions,
+    each where `old` has it run to: a playing group's within DRIFT_S of its old position plus the
+    time between the readings, any other's the same."""
+    old_groups, new_groups = old["groups"], new["groups"]
+    if len(old_groups) != len(new_groups):
+        return False
+    if _without(old, ("groups",)) != _without(new, ("groups",)):
+        return False
+    return all(_group_moved(a, b) for a, b in zip(old_groups, new_groups, strict=True))
+
+
+def _group_moved(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    if _without(old, _POSITION) != _without(new, _POSITION):
+        return False
+    (was, was_at), (now, now_at) = ([g[k] for k in _POSITION] for g in (old, new))
+    if new["transport"] != "PLAYING" or None in (was, was_at, now, now_at):
+        return was == now
+    return abs(now - (was + (now_at - was_at))) <= DRIFT_S
+
+
+def _without(d: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    return {k: v for k, v in d.items() if k not in keys}

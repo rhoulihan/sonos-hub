@@ -114,8 +114,8 @@ class RawSpeaker:
 
 @dataclass(frozen=True)
 class RawGroup:
-    """One zone group, with SoCo's transport/track/media dicts read from its coordinator, and its
-    play modes (each None if unread)."""
+    """One zone group, with SoCo's transport/track/media dicts read from its coordinator, its
+    play modes (each None if unread), and when its track was read (epoch seconds; None if not)."""
 
     coordinator_uuid: str
     member_uuids: list[str]
@@ -127,6 +127,7 @@ class RawGroup:
     repeat: Repeat | None = None
     crossfade: bool | None = None
     sleep_remaining_s: int | None = None
+    read_at: float | None = None
 
 
 def build_state(speakers: list[RawSpeaker], groups: list[RawGroup]) -> SystemState:
@@ -168,6 +169,7 @@ def build_state(speakers: list[RawSpeaker], groups: list[RawGroup]) -> SystemSta
                     g.repeat,
                     g.crossfade,
                     g.sleep_remaining_s,
+                    **_timing(g.track_info, g.media_info, g.read_at),
                 )
             )
     grouped = {u for g in groups for u in g.member_uuids}
@@ -214,10 +216,33 @@ def _track(track_info: dict, media_info: dict) -> Track:
 
 def _station(media_info: dict) -> str | None:
     """A stream's name. SoCo's channel is set for any titled source, so ignore it for the queue."""
-    uri = media_info.get("uri") or ""
-    if not uri or uri.startswith("x-rincon-queue:"):
+    if not media_info.get("uri") or _plays_the_queue(media_info):
         return None
     return media_info.get("channel") or None
+
+
+def _plays_the_queue(media_info: dict) -> bool:
+    return (media_info.get("uri") or "").startswith("x-rincon-queue:")
+
+
+def _timing(track_info: dict, media_info: dict, read_at: float | None) -> dict[str, Any]:
+    """A group's position_s and position_at, duration_s and queue_position (Group's fields).
+
+    The length and the queue entry count only while the queue is the source: a stream's length
+    reads 0:00:00, so None, and its track number is no place in the queue.
+    """
+    position = soco_library.parse_hms(track_info.get("position"))
+    duration, entry = None, 0
+    if _plays_the_queue(media_info):
+        duration = soco_library.parse_hms(track_info.get("duration"))
+        number = track_info.get("playlist_position") or ""
+        entry = int(number) if number.isascii() and number.isdigit() else 0
+    return {
+        "position_s": position,
+        "position_at": read_at if position is not None else None,
+        "duration_s": duration or None,
+        "queue_position": entry or None,
+    }
 
 
 # -- topology ----------------------------------------------------------------
@@ -868,7 +893,7 @@ class _Reading:
         leader = next((m for m in group.members if m.uuid == group.coordinator_uuid), None)
         name, ip = (leader.name, leader.ip) if leader else (group.coordinator_uuid, None)
         reading = self._attempt(name, ip, _read_group, group.coordinator_uuid)
-        transport, track_info, media_info, volume = reading or _idle()
+        transport, track_info, media_info, volume, read_at = reading or (*_idle(), None)
         # Reads of their own, so one the speaker refuses or garbles leaves only its own unknown.
         shuffle, repeat = self._attempt(name, ip, _read_play_mode) or (None, None)
         crossfade = self._attempt(name, ip, _read_crossfade)
@@ -885,6 +910,7 @@ class _Reading:
             repeat,
             crossfade,
             sleep_remaining_s,
+            read_at,
         )
 
     def _speaker(self, m: TopologyMember) -> RawSpeaker:
@@ -1010,14 +1036,19 @@ def _read_topology(zone: SoCo) -> list[TopologyGroup]:
         raise SoCoException(f"malformed zone group state: {e!r}") from e
 
 
-def _read_group(zone: SoCo, coordinator_uuid: str) -> tuple[str, dict, dict, int]:
-    """Transport state, track, media and group volume, read from a group coordinator."""
+def _read_group(zone: SoCo, coordinator_uuid: str) -> tuple[str, dict, dict, int, float]:
+    """Transport state, track, media and group volume, read from a group coordinator, and when
+    the track (with its position) was read, by the hub's wall clock."""
+    transport = zone.get_current_transport_info()["current_transport_state"]
+    track_info = zone.get_current_track_info()
+    read_at = time.time()
     return (
-        zone.get_current_transport_info()["current_transport_state"],
-        zone.get_current_track_info(),
+        transport,
+        track_info,
         zone.get_current_media_info(),
         # ZoneGroup.volume asks only the coordinator, so SoCo doesn't poll its own topology.
         ZoneGroup(coordinator_uuid, zone).volume,
+        read_at,
     )
 
 
@@ -1039,11 +1070,10 @@ def _read_sleep_timer(zone: SoCo) -> int | None:
     left = _field(reply, "RemainingSleepTimerDuration")  # "H:MM:SS", or "" for none
     if not left:
         return None
-    parts = left.split(":")
-    if len(parts) != 3 or not all(part.isascii() and part.isdigit() for part in parts):
+    seconds = soco_library.parse_hms(left)
+    if seconds is None:
         raise SoCoException(f"sleep timer is not H:MM:SS: {left!r}")
-    hours, minutes, seconds = (int(part) for part in parts)
-    return hours * 3600 + minutes * 60 + seconds
+    return seconds
 
 
 def _zone_attributes(zone: SoCo) -> ZoneAttributes:

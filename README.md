@@ -367,6 +367,7 @@ Chrome 69). The legacy build can't fix modern CSS, so component styles use singl
 src/sonos_hub/
   api.py            REST routes, /ws WebSocket, error mapping, SPA serving
   guard.py          Host allowlist + Origin check
+  art_proxy.py      the art pass-through: speaker, Spotify and station-logo images for the display
   state_hub.py      the live model: coalesced refresh, reconcile, push to screens
   gateway.py        the SonosGateway contract and its errors
   soco_gateway.py   the real gateway (SoCo): snapshot, commands, offline back-off
