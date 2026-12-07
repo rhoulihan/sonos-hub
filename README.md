@@ -3,8 +3,9 @@
 **A fast, self-hosted web remote for Sonos S1 systems.** One small Docker container on your home
 network replaces the day-to-day use of the Sonos S1 app: every phone, PC and TV browser gets a live
 view of every room, with play/pause, volume, grouping, Favorites, radio, your Spotify library, the
-queue, room settings and alarms. No cloud, no accounts; Spotify is optional and needs only a Client
-ID of your own.
+queue, room settings and alarms, all on a black studio rack with an amber dot-matrix display. No
+cloud, no accounts: Spotify is optional and needs only a Client ID of your own, and the display's
+song-tempo lookup on Deezer needs no key and can be turned off.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
@@ -12,7 +13,7 @@ ID of your own.
 ![Status: plans 1 and 3 of 5](https://img.shields.io/badge/status-plans%201%20and%203%20of%205-orange)
 
 <p align="center">
-  <img src="docs/images/rooms-phone.png" alt="The Rooms screen on a phone: two group cards with now-playing, transport buttons and volume sliders" width="320">
+  <img src="docs/images/rooms-phone.png" alt="The Rooms screen on a phone: the amber dot-matrix display shows what plays, over channel strips with an LED volume ladder, a fader and transport keys" width="320">
 </p>
 
 ---
@@ -22,6 +23,7 @@ ID of your own.
 - [Why](#why)
 - [What it does](#what-it-does)
 - [Screenshots](#screenshots)
+- [The display](#the-display)
 - [How it works](#how-it-works)
 - [Quick start (Docker)](#quick-start-docker)
 - [Settings](#settings)
@@ -50,23 +52,32 @@ web app in front of it.
 
 **Today (plans 1 and 3):**
 
+- **A studio rack.** Each group is a channel strip, with a fader and an LED ladder for its volume and
+  keys with LEDs; room settings are knobs and bat-handle toggles. An amber dot-matrix display at the
+  top of every screen shows what's playing, the hub's messages and short entries. See
+  [The display](#the-display).
 - **Live rooms and groups.** Every open screen updates within about half a second of any change — made
   in this app, in the Sonos app, or on the speaker itself.
-- **Control.** Play/pause, previous/next, group volume, per-room volume and mute. Buttons answer the
+- **Control.** Play/pause, previous/next, group volume, per-room volume and mute. Keys answer the
   moment you tap, and the hub re-reads the speakers right after every command.
 - **Play modes.** Shuffle, repeat (off, all, or the current track), crossfade and a sleep timer (15
-  to 90 minutes) on every group's card. A radio stream has no shuffle or repeat.
-- **Grouping.** A per-group sheet with a checkbox for every room, plus **All rooms** in one tap.
+  to 90 minutes) on every group's strip. A radio stream has no shuffle or repeat.
+- **Grouping.** A per-group sheet with a key for every room, lit while it's in the group, plus **All
+  rooms** in one tap.
 - **Music.** Your Sonos Favorites, your own list of internet radio stations (http or https), and the
   queue — play from any track, reorder, remove, clear.
 - **Spotify.** Browse your recently played lists, playlists, saved albums and Liked Songs, or search
   Spotify, and play on any group — now, next, or at the end of the queue. The speakers stream it
   themselves with the Spotify account linked in the Sonos app; no audio passes through the hub. See
   [Spotify](#spotify).
-- **Rooms.** Rename a room on the speakers themselves, so the Sonos app shows the new name too. Pair
-  two speakers of the same model into a stereo pair, and separate them again.
-- **Room settings.** Bass, treble, loudness, balance, the status light, the touch-control lock, and a
-  line-in's name and level — read from and written to the speaker, so the Sonos app agrees.
+- **Rooms.** Rename a room (typed into the display) on the speakers themselves, so the Sonos app
+  shows the new name too. Pair two speakers of the same model into a stereo pair, and separate them
+  again.
+- **Room settings.** Bass, treble and balance (knobs: drag up or down, or use the arrow keys),
+  loudness, the status light, the touch-control lock, and a line-in's name and level — read from and
+  written to the speaker, so the Sonos app agrees.
+- **Spectrum bars on the beat.** The display's bars pulse at the tempo of the song playing, which the
+  hub looks up on Deezer; a **TAP** key locks them to the beat. See [The display](#the-display).
 - **Alarms.** Your Sonos alarms — add, change, turn on or off, delete: room, time, days, volume, music
   (a Favorite, a radio station, the room's queue or the Sonos chime) and how long it plays. The
   speakers keep them, so they go off even when the hub is off.
@@ -94,19 +105,78 @@ four-room home, so you can try the app without any speakers.
 
 | Rooms | Grouping | Music | Queue |
 |---|---|---|---|
-| <img src="docs/images/rooms-phone.png" alt="Rooms: group cards with now playing, play/pause, shuffle, repeat, crossfade, sleep, volume and Rooms, Group, Music and Queue buttons" width="200"> | <img src="docs/images/group-sheet.png" alt="Group sheet" width="200"> | <img src="docs/images/picker.png" alt="Music picker" width="200"> | <img src="docs/images/queue.png" alt="Queue: numbered tracks with play-from-here, move and remove buttons" width="200"> |
+| <img src="docs/images/rooms-phone.png" alt="Rooms: the display over channel strips, each with now playing, an LED ladder and fader for the volume, transport and MUTE keys, SHUF, RPT, XFADE and SLEEP, and Group, Music and Queue" width="200"> | <img src="docs/images/group-sheet.png" alt="Group sheet: a key for each room, lit while it plays in the group, each with its own fader and MUTE" width="200"> | <img src="docs/images/picker.png" alt="Music: SPOTIFY, FAVES and RADIO source keys over the saved stations; the display names the source and the rooms it plays to" width="200"> | <img src="docs/images/queue.png" alt="Queue as a track index: numbered tracks with their lengths, CLEAR and EDIT; the display counts the tracks" width="200"> |
 
 | Spotify | Room settings | Rooms in Settings | Alarms |
 |---|---|---|---|
-| <img src="docs/images/spotify-picker.png" alt="Music picker's Spotify tab: Recent, Playlists, Albums, Liked and Search, with tiles for a playlist, Liked Songs and an album" width="200"> | <img src="docs/images/room-settings.png" alt="Room settings sheet: bass, treble and balance sliders, loudness, status light, touch-control lock and the line-in" width="200"> | <img src="docs/images/settings-rooms.png" alt="Settings, Rooms: each room with Rename, Settings and Pair buttons" width="200"> | <img src="docs/images/alarms.png" alt="Settings, Alarms: two alarms with on/off switches, Edit and Delete, and Add alarm" width="200"> |
+| <img src="docs/images/spotify-picker.png" alt="Music's Spotify source: RECENT, LISTS, ALBUMS, LIKED and SEARCH keys over rows for a playlist, Liked Songs, an album and songs, each with a ⋯ key" width="200"> | <img src="docs/images/room-settings.png" alt="Channel setup for one room: bass, treble and balance knobs, loudness, light and lock toggles, and the line-in's level fader and name" width="200"> | <img src="docs/images/settings-rooms.png" alt="Settings, Rooms: each room on a tape label with Rename, Settings and Pair keys" width="200"> | <img src="docs/images/alarms.png" alt="Settings, Alarms: two alarms with on/off toggles, Edit and Delete, and Add alarm" width="200"> |
 
 | Settings and Discover | On a wider screen |
 |---|---|
-| <img src="docs/images/settings-discover.png" alt="Settings with Discover results" width="200"> | <img src="docs/images/rooms-desktop.png" alt="Rooms in two columns on a desktop browser" width="560"> |
+| <img src="docs/images/settings-discover.png" alt="Settings with Discover's results: four speakers, each with its model and address" width="200"> | <img src="docs/images/rooms-desktop.png" alt="The console on a desktop browser: the display across the top, channel strips side by side and the selector keys in a column at the right" width="560"> |
+
+## The display
+
+The amber dot-matrix display at the top of every screen is the app's voice: what's playing, the
+hub's messages, and short entries such as a room's new name. Nothing lives only in its dots: a screen
+reader can read what it shows, and the page always has the full title too.
+
+<p align="center">
+  <img src="docs/images/display-now-playing.png" alt="The display, now playing: a note in dots, LIVING ROOM + DEN + KITCHEN, MORNING JAZZ · EXAMPLE ARTIST, 1:23 of 3:35 over a progress bar, and the DISP and TAP keys under it" width="720">
+</p>
+
+**Modes.** While it shows a group, **DISP** (or a tap on the dots) cycles three modes, and each
+device remembers its choice:
+
+- **Now playing** (above): the cover art in dots (a note or a radio when there's none), the rooms,
+  the title, artist and album, scrolling when they don't fit, and the time with a progress bar.
+- **Spectrum** (below): bars that pulse on the song's beat. They stop when it pauses, drop at a new
+  song and scale with the group's volume.
+- **Clock:** the time and the date.
+
+<p align="center">
+  <img src="docs/images/display-spectrum.png" alt="The display in spectrum mode: a row of amber bars, taller at the bass end" width="720">
+</p>
+
+**Idle.** When nothing plays, tape reels, a clock and a roll call of the rooms take turns, 3 minutes
+each.
+
+<p align="center">
+  <img src="docs/images/display-clock.png" alt="The display idle, showing its clock: 21:30 and MON 07 DEC in large dots" width="720">
+</p>
+
+**Which group it shows.** The one you last controlled: its strip's **SEL** light is lit, and the
+**Music** and **Queue** selector keys open that group. Three minutes after you last touched one,
+and always on a TV (it has no touch screen), the display takes the playing groups in turn, 20 seconds
+each. Music, Queue and a group's sheet show their own group.
+
+**Messages** appear on the display, wrapped over its four lines, a page every 3 seconds when they're
+long. A notice clears after about 4 seconds; an error stays until you tap the dots or press
+**DISP**, or a newer message takes its place. Several wait their turn.
+
+**Short entries** (renaming a room, a Spotify search, pasting the Spotify address) are typed into the
+display, with **CANCEL** and **SAVE** (**ENTER** for a search) under it. It's a real text box, so a
+phone's keyboard, paste and screen readers work as usual.
+
+**TAP locks the beat.** The bars run at the song's tempo, but on their own they can't land on the
+beat: Deezer gives no beat position, and the speakers report where a song is only to the second. Tap
+**TAP** on the beat 4 or more times: the bars lock to your taps on every screen, the TV too, until the
+song changes or you jump to another point in it. The hub keeps your tempo for the song, so taps also
+cover songs Deezer doesn't know.
+
+**Tempo and privacy.** To find a song's tempo, the hub sends the title and artist of the song playing
+to [Deezer](https://www.deezer.com/)'s public API, which needs no account or key. The answer, or that
+Deezer had none, is kept in `data/hub.db`, so a song is asked about once (one Deezer didn't know, again
+after 30 days). **Settings › Display › TEMPO LOOKUP** turns it off: the hub stops asking, and the bars
+fall back to a generic animation.
+
+**Easy on the device.** The display repaints at most 20 times a second (10 on a TV), only when its
+dots change, and not at all while the page is hidden. With your system's reduce-motion setting on,
+text stops scrolling and animations hold still.
 
 ## How it works
 
-![Architecture: browsers talk to the hub's guarded REST API and WebSocket; the StateHub keeps one live model of the house through the SonosGateway; speakers answer SOAP on port 1400 and push UPnP events to port 1401; the REST API reads your Spotify library from Spotify's Web API over HTTPS](docs/images/architecture.svg)
+![Architecture: browsers talk to the hub's guarded REST API and WebSocket; the StateHub keeps one live model of the house through the SonosGateway; speakers answer SOAP on port 1400 and push UPnP events to port 1401; the hub goes online over HTTPS only for Spotify (optional), song tempos from Deezer, and cover art and station logos for the display](docs/images/architecture.svg)
 
 The hub is one Python process:
 
@@ -122,8 +192,14 @@ The hub is one Python process:
   play, the hub hands the group's coordinator a Spotify link through Sonos's ShareLink; the speaker
   adds it to its queue and streams it with the Spotify account linked in the Sonos app. No audio
   passes through the hub.
-- **SQLite** remembers speakers (by Sonos ID), your radio stations, the Spotify sign-in, and the
-  name a stereo pair's right speaker had before it was paired.
+- **Song tempos** (unless you turn them off): when a group's song changes, the hub looks up its tempo
+  on Deezer in the background and sends it with the group, so every screen's spectrum bars pulse at
+  it. A beat tapped on **TAP** goes to the hub too, which passes it to every screen.
+- **Art for the display.** A browser won't let a page read the pixels of an image from another
+  address, so the display's cover art comes through the hub's art pass-through, `/api/art`. It
+  fetches only from your speakers, Spotify's image servers and your stations' logos.
+- **SQLite** remembers speakers (by Sonos ID), your radio stations, the Spotify sign-in, the name a
+  stereo pair's right speaker had before it was paired, song tempos, and the hub's own settings.
 
 ### A tap, end to end
 
@@ -192,6 +268,9 @@ All settings are environment variables, read from `.env` (see `.env.example`). A
 | `SONOS_HUB_DB_PATH` | `/data/hub.db` | SQLite file. Only change it when running outside Docker. |
 | `SONOS_HUB_STATIC_DIR` | `web/dist` | Built web app. Only change it when running outside Docker. |
 
+The display's tempo lookup is set in the app instead, in **Settings › Display › TEMPO LOOKUP** (on at
+first), and kept in `data/hub.db`.
+
 ## Spotify
 
 Sonos Hub browses your Spotify library through Spotify's Web API, and the speakers play it through
@@ -205,22 +284,22 @@ developer app of your own for the hub to sign in with; it has a Client ID but no
 2. **Give the hub the Client ID.** Copy it from the app's settings into the hub machine's `.env`
    as `SONOS_HUB_SPOTIFY_CLIENT_ID=<your Client ID>`, then run `docker compose up -d`, which
    recreates the container so it reads it. The Client ID belongs in `.env` only, never in git.
-3. **Connect.** In **Settings › Spotify**, choose **Connect**, then **Open Spotify** and approve.
-   Your browser then shows an error page at `127.0.0.1` — that's expected. Copy the whole address
-   from its address bar, paste it into **Address from the error page**, and choose **Finish
-   connecting**. It works from any phone or PC on your network; finish within 10 minutes of
-   choosing Connect.
+3. **Connect.** In **Settings › Spotify**, choose **Connect**: the steps open on the page, and a
+   **PASTE ADDRESS** box opens in the display. Choose **Open Spotify** and approve. Your browser
+   then shows an error page at `127.0.0.1` — that's expected. Copy the whole address from its
+   address bar, paste it into the display's box, and choose **SAVE**. It works from any phone or PC
+   on your network; finish within 10 minutes of choosing Connect.
 
 <p align="center">
-  <img src="docs/images/spotify-connect.png" alt="Settings, Spotify: connected as Demo User until June 1, 2027, with the three steps to connect, Open Spotify, the box for the address from the error page, and Finish connecting" width="320">
+  <img src="docs/images/spotify-connect.png" alt="Settings, Spotify: connected as Demo User, reconnect by June 1, 2027, with Reconnect and Disconnect and the three steps to connect with Open Spotify; the display above shows its PASTE ADDRESS box with CANCEL and SAVE" width="320">
 </p>
 
-Then the Music picker's **Spotify** tab lists **Recent** (the playlists, albums, Liked Songs and songs
-you played lately, from the hub or any Spotify app, newest first), **Playlists**, **Albums** and **Liked**
-(50 at a time, with **Load more**), and **Search** (from 2 characters). A tap plays a tile on the
-group in place of its queue; a tile's **⋯** button offers **Play next** and **Add to queue**. **Play
-Liked Songs** plays your newest 100 liked songs that can play: the first at once, the rest queued
-behind it.
+Then **Music**'s **Spotify** source lists **Recent** (the playlists, albums, Liked Songs and songs
+you played lately, from the hub or any Spotify app, newest first), **Lists** (your playlists),
+**Albums** and **Liked** (50 at a time, with **Load more**), and **Search** (typed into the display,
+from 2 characters). A tap on a row plays it on the group in place of its queue; a row's **⋯** key
+offers **Play now**, **Play next** and **Add to queue**. **Play Liked Songs** plays your newest 100
+liked songs that can play: the first at once, the rest queued behind it.
 
 **Reconnect every 6 months.** Spotify ends the hub's sign-in 6 months after you connect, and using it
 doesn't extend that. Settings › Spotify shows the day ("reconnect by June 1, 2027") and says
@@ -315,6 +394,13 @@ and it is never logged. But anyone who can open the hub can browse your Spotify 
 playlists, saved albums, Liked Songs and what you played lately — play it on your speakers, and
 disconnect it.
 
+**What goes online.** Besides Spotify, the hub asks the internet for two things: the tempo of each
+song that plays, from Deezer (its title and artist go there; see
+[Tempo and privacy](#the-display), and **Settings › Display › TEMPO LOOKUP** to turn it off), and
+cover art and station logos for the display. Its art pass-through fetches only images, and only from
+your speakers, Spotify's image servers and the hosts of your saved stations' logos (never another
+address on your network), so it is no open proxy.
+
 **Never port-forward the hub to the internet.**
 
 ## Develop and test
@@ -344,6 +430,7 @@ uv run pytest                          # unit + API tests (no network)
 uv run pytest -m live                  # real speakers, silent; reads SONOS_HUB_* from .env
 uv run ruff check . && uv run ruff format --check .
 (cd web && npm test)                   # vitest
+(cd web && npm run check:tv)           # build; the TV's bundle has nothing newer than ES2019
 (cd web && npx playwright install chromium && npm run e2e)   # Playwright against demo-mode hubs
 (cd web && npm run screenshots)        # this README's screenshots, from a demo-mode hub
 ```
@@ -360,6 +447,7 @@ uv run ruff check . && uv run ruff format --check .
 **Old browsers.** The web app is built with `@vitejs/plugin-legacy` for older TV browsers (about
 Chrome 69). The legacy build can't fix modern CSS, so component styles use single-class selectors —
 `web/test/chrome69-css.test.js` fails `npm test` otherwise — and avoid newer CSS like flexbox `gap`.
+`npm run check:tv` checks that the built JavaScript is plain ES2019, which Chrome 69 can run.
 
 ## Project layout
 
@@ -380,14 +468,18 @@ src/sonos_hub/
   spotify_errors.py the Spotify errors the API turns into codes
   fake_spotify.py   the placeholder Spotify library for demo mode
   discovery.py      multicast + subnet-scan discovery
-  store.py          SQLite: known speakers, radio stations, the Spotify sign-in, pair names
+  tempo.py          song tempos: Deezer lookups, their cache, and beats tapped on TAP
+  store.py          SQLite: speakers, stations, the Spotify sign-in, pair names, tempos, settings
   config.py         settings from SONOS_HUB_* environment variables
   model.py          rooms, groups, tracks, favorites, stations
   main.py           wiring and the sonos-hub entry point
   log_limit.py      keeps repeated speaker warnings from flooding the log
 web/src/
-  routes/           Rooms, Picker, Queue, Settings and their parts
-  lib/              API client, live WebSocket store, toast, formatting
+  routes/           the display, Rooms, Picker (Music), Queue, Settings and their parts
+  kit/              the rack's parts: keys, LEDs, faders, knobs, toggles, panels, tape labels
+  lib/              API client, live WebSocket store, the display's messages and forms, formatting
+  lib/dots/         the dot-matrix engine: font, text, dithering, frames, beat, canvas painter
+web/public/fonts/   Barlow Condensed and VT323, with their SIL OFL licences
 web/test/           test helpers and the old-browser CSS guard
 web/e2e/            Playwright tests (each test starts its own demo-mode hub)
 tests/              pytest suites; tests/live/ for real speakers
@@ -399,6 +491,10 @@ docs/               design spec, plans, and the images in this README
 - **S1 only.** The S2 app and firmware use a different, cloud-tied control path. Tested with Play:3,
   Play:5 (gen 1) and Connect:Amp on the final S1 software.
 - **No sign-in.** Anyone on your network can use it (see [Security model](#security-model)).
+- **The bars follow the song's tempo, not its sound.** The speakers don't share the audio they play,
+  so the spectrum is an animation locked to the song's tempo (from Deezer, or from your taps on
+  **TAP**), not a meter. A song with no known tempo gets a generic animation. The LED ladder by each
+  fader shows the volume setting, not a level.
 - **Plays only what Sonos can play.** Favorites, radio streams, the queue, and Spotify tracks,
   albums and playlists — not podcasts, and not an artist as such.
 - **Line-in autoplay isn't offered yet.** A speaker's line-in can start playing on its own when
@@ -417,7 +513,11 @@ docs/               design spec, plans, and the images in this README
 ## Credits and license
 
 Built on [SoCo](https://github.com/SoCo/SoCo), [FastAPI](https://fastapi.tiangolo.com/),
-[Svelte](https://svelte.dev/) and [Vite](https://vite.dev/). Not affiliated with or endorsed by Sonos,
-Inc.; "Sonos" is a trademark of Sonos, Inc.
+[Svelte](https://svelte.dev/) and [Vite](https://vite.dev/). Song tempos come from
+[Deezer](https://www.deezer.com/)'s public API. The fonts
+[Barlow Condensed](https://fonts.google.com/specimen/Barlow+Condensed) and
+[VT323](https://fonts.google.com/specimen/VT323) are bundled under the SIL Open Font License (see
+`web/public/fonts`). Not affiliated with or endorsed by Sonos, Inc. or Deezer; "Sonos" is a trademark
+of Sonos, Inc.
 
 [MIT](LICENSE)

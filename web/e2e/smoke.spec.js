@@ -59,6 +59,75 @@ test.describe('cards', () => {
   })
 })
 
+test.describe('the console and the phone', () => {
+  const box = (locator) => locator.boundingBox()
+  /** The display's width in dots, from its canvas's shape: it is always 32 dots tall. */
+  const dots = (page) =>
+    page.locator('.display canvas').evaluate((c) => Math.round((32 * c.width) / c.height))
+  /** How far the page is wider than the screen (0: nothing to scroll sideways). */
+  const sideways = (page) =>
+    page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  const strips = async (page) => [
+    await box(page.getByRole('article').nth(0)),
+    await box(page.getByRole('article').nth(1)),
+  ]
+  const selectorKeys = async (page) =>
+    Promise.all((await page.getByRole('navigation').getByRole('button').all()).map(box))
+
+  test('a 360 px phone: the display on top, 128 dots wide; strips stacked; keys along the bottom', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 780 })
+    await expect.poll(() => dots(page)).toBe(128)
+    const screen = await box(page.locator('.display'))
+    expect([screen.x, screen.y, screen.width]).toEqual([0, 0, 360])
+
+    const [first, second] = await strips(page)
+    expect(second.x).toBe(first.x)
+    expect(second.y).toBeGreaterThanOrEqual(first.y + first.height)
+
+    const keys = await selectorKeys(page)
+    expect(keys).toHaveLength(4)
+    for (const key of keys) {
+      expect(key.y).toBe(keys[0].y) // one row
+      expect(key.y + key.height).toBeLessThanOrEqual(780)
+      expect(key.y + key.height).toBeGreaterThan(780 - 16) // at the bottom
+    }
+    // Every key on the page is a touch target, and nothing makes the page scroll sideways.
+    for (const key of await page.locator('main button:visible').all()) {
+      const { width, height } = await box(key)
+      const name = (await key.getAttribute('aria-label')) ?? (await key.textContent()).trim()
+      expect(Math.min(width, height), `the ${name} key`).toBeGreaterThanOrEqual(44)
+    }
+    expect(await sideways(page)).toBe(0)
+  })
+
+  test('the console at 1280 px: the display across the top, 256 dots wide; strips side by side; keys at the right', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await expect.poll(() => dots(page)).toBe(256)
+    const screen = await box(page.locator('.display'))
+    expect([screen.x, screen.y]).toEqual([0, 0])
+    expect(screen.width).toBeGreaterThan(1100)
+
+    const [first, second] = await strips(page)
+    expect(first.y).toBeGreaterThanOrEqual(screen.y + screen.height)
+    expect(second.y).toBe(first.y)
+    expect(second.x).toBeGreaterThan(first.x + first.width)
+
+    const keys = await selectorKeys(page)
+    expect(keys).toHaveLength(4)
+    for (const [i, key] of keys.entries()) {
+      expect(key.x).toBe(keys[0].x) // one column
+      expect(key.x).toBeGreaterThanOrEqual(screen.x + screen.width) // beside the display
+      if (i) expect(key.y).toBeGreaterThan(keys[i - 1].y)
+    }
+    expect(keys[0].y).toBeLessThan(screen.y + screen.height)
+    expect(await sideways(page)).toBe(0)
+  })
+})
+
 test.describe('grouping', () => {
   test('Group… then Kitchen: Kitchen joins Patio within 2 s', async ({ page, hub }) => {
     await button(card(page, 'Patio'), 'Group…').click()
@@ -317,6 +386,39 @@ test.describe('the display', () => {
     await expect(display(page)).toHaveAttribute('data-mode', 'now')
   })
 
+  test('a tap on the dots is DISP while a group shows; on the idle screens it does nothing', async ({
+    page,
+    hub,
+  }) => {
+    const dots = page.locator('.display .screen')
+    await expect(display(page)).toHaveAttribute('data-layer', 'idle') // nothing playing
+    await dots.click()
+    await expect(display(page)).toHaveAttribute('data-mode', 'now')
+
+    const patio = await hub.room('Patio')
+    await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
+    await expect(display(page)).toHaveAttribute('data-layer', 'group')
+    await dots.click()
+    await expect(display(page)).toHaveAttribute('data-mode', 'spectrum')
+  })
+
+  test('a message takes the display, an error until a tap on the dots puts it away', async ({
+    page,
+  }) => {
+    await page.route('**/api/groups/*/play', (route) =>
+      route.fulfill({ status: 503, json: { error: 'unreachable', room: 'Patio' } }),
+    )
+    await button(card(page, 'Patio'), 'Play').click()
+    await expect(display(page)).toHaveAttribute('data-layer', 'message')
+    await expect(page.locator('.display .mirror')).toHaveText("Patio isn't responding")
+    await expect(alerted(page)).toHaveText("Patio isn't responding")
+
+    await page.locator('.display .screen').click()
+    // Back to the group just controlled: Patio, with nothing playing.
+    await expect(display(page)).toHaveAttribute('data-layer', 'group')
+    await expect(page.locator('.display .mirror')).toHaveText('Nothing playing in Patio')
+  })
+
   test('pinned on top as the page scrolls; keys at the bottom, at the side from 900 px', async ({
     page,
   }) => {
@@ -387,16 +489,26 @@ test.describe('the display', () => {
     await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
     const tap = button(page, 'Tap tempo')
     await expect(tap).toBeEnabled()
-    await tap.evaluate(async (key) => {
+    const beats = []
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && request.url().endsWith('/beat')) beats.push(request)
+    })
+    // Four taps 400 ms apart; what the display says just before the fourth.
+    const afterThree = await tap.evaluate(async (key) => {
+      let said = ''
       for (let i = 0; i < 4; i++) {
         if (i) await new Promise((resolve) => setTimeout(resolve, 400))
+        if (i === 3) said = document.querySelector('.display .mirror').textContent
         key.click()
       }
+      return said
     })
+    expect(afterThree).toBe('TAP TEMPO: ···') // three taps: counted, not yet a tempo
     await expect.poll(async () => (await hub.groupOf('Patio')).tempo_source).toBe('tap')
     const { bpm } = await hub.groupOf('Patio')
     expect(bpm).toBeGreaterThanOrEqual(145) // 400 ms apart, as the page's timers keep it
     expect(bpm).toBeLessThanOrEqual(155)
+    expect(beats).toHaveLength(1) // sent by the fourth tap only
   })
 })
 

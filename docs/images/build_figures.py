@@ -382,8 +382,8 @@ def fig_architecture():
     f.text(
         24,
         54,
-        "One container on your LAN: browsers talk to it, it talks to the speakers. "
-        "Only Spotify browsing (optional) goes out.",
+        "One container on your LAN, between browsers and speakers. "
+        "It goes online only for Spotify, song tempos and cover art.",
         10.5,
         MUTE,
     )
@@ -396,10 +396,21 @@ def fig_architecture():
         f.box(x, 88, 84, 28, SLATE, PANEL, rx=5, sw=1.2, label=name)
         f.text(x + 42, 106, name, 11, SLATE, 600, "middle")
 
-    # Spotify's Web API, on the internet: only when a Client ID is set
-    f.box(24, 76, 172, 52, SLATE, accent=SLATE, label="Spotify")
-    f.text(40, 98, "Spotify Web API", 12, INK, 700)
-    f.text(40, 114, "optional · browse, search", 10, MUTE)
+    # What the hub asks online: Spotify's Web API (only when a Client ID is set), song tempos from
+    # Deezer (unless Settings turns it off), and the display's art (Spotify's images, station logos)
+    f.box(24, 76, 172, 74, SLATE, accent=SLATE, label="online")
+    f.text(40, 96, "Online services", 12, INK, 700)
+    f.lines(
+        40,
+        112,
+        [
+            ("Spotify · optional", 10, MUTE, None),
+            ("Deezer · song tempos", 10, MUTE, None),
+            ("cover art, station logos", 10, MUTE, None),
+        ],
+        "start",
+        leading=14,
+    )
 
     # The container
     f.box(24, 160, 764, 376, RED, rx=10, sw=1.8, container=True, label="container")
@@ -501,8 +512,8 @@ def fig_architecture():
     f.arrow(650, 180, 650, 128, GREEN, label="guard→browser")
     f.text(658, 150, "live state", 9.5, GREEN)
 
-    f.path([(236, 256), (216, 256), (216, 102), (196, 102)], BLUE, label="REST→Spotify")
-    f.text(206, 150, "HTTPS", 9.5, BLUE, None, "end")
+    f.path([(236, 256), (216, 256), (216, 102), (196, 102)], BLUE, label="REST→online")
+    f.text(206, 226, "HTTPS", 9.5, BLUE, None, "end")
     f.arrow(350, 308, 350, 340, BLUE, label="REST→seam")
     f.text(358, 328, "commands", 9, BLUE)
     f.path([(464, 274), (500, 274), (500, 356), (536, 356)], BLUE, label="refresh")

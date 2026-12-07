@@ -4,6 +4,8 @@ import { test } from './hub.js'
 
 // The README's screenshots, from a FAKE-mode hub: the placeholder home, made to look in use through
 // the public API only. `npm run screenshots` writes them to docs/images (`npm run e2e` skips this).
+// The display is shot as reduced motion shows it, in still frames (scrolling lines at their start,
+// the spectrum's bars still), so the shots are the same on every run.
 
 const images = fileURLToPath(new URL('../../docs/images/', import.meta.url))
 const PHONE = {
@@ -13,6 +15,9 @@ const PHONE = {
   hasTouch: true,
 }
 const DESKTOP = { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }
+// The display alone, as wide as a desktop browser's console makes it: 256 dots, so every line fits.
+// Its clock reads UTC, so the idle clock shows the same time wherever the shots are taken.
+const DISPLAY = { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, timezoneId: 'UTC' }
 
 const STATIONS = ['Example FM', 'Example Jazz', 'Example Classical', 'Example News']
 // The FAKE hub's queues start empty and the public API cannot fill one, so the first GET of the
@@ -32,6 +37,8 @@ const QUEUE = [
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-07T12:00:00'))
 })
+
+test.use({ reducedMotion: 'reduce' })
 
 /** The channel strip of the group led by `coordinator`: its tape reads "CH <n> · <rooms>". */
 const card = (page, coordinator) =>
@@ -55,17 +62,28 @@ async function liven(hub) {
   return rooms
 }
 
-async function shoot(page, name) {
-  await page.evaluate(() => document.fonts.ready)
-  await page.screenshot({ path: images + name, animations: 'disabled', caret: 'hide' })
+/** Ten animation frames: time for the display, which paints at most 20 times a second. */
+function settle(page) {
+  return page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        let n = 0
+        const next = () => (++n < 10 ? requestAnimationFrame(next) : resolve())
+        requestAnimationFrame(next)
+      }),
+  )
 }
 
-/** Scroll `locator` (a section's heading) to just below the top of the page. */
+async function shoot(page, name, locator = page) {
+  await page.evaluate(() => document.fonts.ready)
+  await settle(page)
+  await locator.screenshot({ path: images + name, animations: 'disabled', caret: 'hide' })
+}
+
+/** Scroll `locator` (a section's heading) to the top of the page, just under the display. */
 async function scrollToTop(locator) {
-  await locator.evaluate((element) => {
-    element.scrollIntoView({ block: 'start' })
-    window.scrollBy(0, -16)
-  })
+  // The page's scroll-padding keeps it clear of the display, which is pinned on top.
+  await locator.evaluate((element) => element.scrollIntoView({ block: 'start' }))
 }
 
 async function openSettings(page) {
@@ -196,5 +214,57 @@ test.describe('desktop', () => {
     await liven(hub)
     await rooms(page)
     await shoot(page, 'rooms-desktop.png')
+  })
+})
+
+test.describe('the display', () => {
+  test.use(DISPLAY)
+
+  const display = (page) => page.locator('.display')
+  const mirror = (page) => page.locator('.display .mirror')
+
+  /** Living Room's group on the display, controlled last, 1 min 23 s into its song. */
+  async function nowPlaying(page, hub) {
+    await page.clock.setFixedTime(new Date('2026-12-07T20:15:00Z'))
+    await liven(hub)
+    // FAKE mode's tempo for the placeholder song, before the clock moves on: a later push would
+    // start the song's time again.
+    await expect.poll(async () => (await hub.groupOf('Living Room')).bpm).toBe(120)
+    await rooms(page)
+    // Its group sheet, opened and closed: the group is controlled last, so the display shows it.
+    await card(page, 'Living Room').getByRole('button', { name: 'Group…', exact: true }).click()
+    await page.keyboard.press('Escape')
+    await expect(mirror(page)).toHaveText(
+      'Now playing: Morning Jazz by Example Artist in Living Room + Den + Kitchen',
+    )
+    await page.clock.setFixedTime(new Date('2026-12-07T20:16:23Z'))
+  }
+
+  test('now playing', async ({ page, hub }) => {
+    await nowPlaying(page, hub)
+    await expect(display(page)).toHaveAttribute('data-mode', 'now')
+    await shoot(page, 'display-now-playing.png', display(page))
+  })
+
+  test('spectrum', async ({ page, hub }) => {
+    await nowPlaying(page, hub)
+    // The bars scale with the group's volume: turned up, for taller bars.
+    const volume = card(page, 'Living Room').getByRole('slider', { name: /^Group volume/ })
+    await volume.fill('70')
+    await expect.poll(async () => (await hub.groupOf('Living Room')).group_volume).toBe(70)
+    await page.getByRole('button', { name: 'Display mode', exact: true }).click()
+    await expect(display(page)).toHaveAttribute('data-mode', 'spectrum')
+    await page.evaluate(() => document.activeElement.blur())
+    await shoot(page, 'display-spectrum.png', display(page))
+  })
+
+  test('idle: the clock', async ({ page }) => {
+    // Nothing playing: the idle screens take 3 minutes each, and this one is the clock's.
+    await page.clock.setFixedTime(new Date('2026-12-07T21:30:00Z'))
+    await page.goto('/')
+    await page.addStyleTag({ content: ":root { font-family: 'Segoe UI', system-ui, sans-serif }" })
+    await expect(page.getByRole('article')).toHaveCount(2)
+    await expect(display(page)).toHaveAttribute('data-layer', 'idle')
+    await shoot(page, 'display-clock.png', display(page))
   })
 })
