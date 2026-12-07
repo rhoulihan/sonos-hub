@@ -807,14 +807,15 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "pydantic-settings" },
+    { name = "requests" },
     { name = "soco" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -822,14 +823,15 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.165.2" },
+    { name = "httpx", specifier = ">=0.29.0" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
+    { name = "requests", specifier = ">=2.32" },
     { name = "soco", specifier = ">=0.32,<0.33" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.55.0" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx", specifier = ">=0.29.0" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = ">=0.17.6" },
 ]

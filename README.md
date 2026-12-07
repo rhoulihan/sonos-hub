@@ -2,13 +2,14 @@
 
 **A fast, self-hosted web remote for Sonos S1 systems.** One small Docker container on your home
 network replaces the day-to-day use of the Sonos S1 app: every phone, PC and TV browser gets a live
-view of every room, with play/pause, volume, grouping, Favorites, radio and the queue. No cloud, no
-accounts, no API keys.
+view of every room, with play/pause, volume, grouping, Favorites, radio, your Spotify library, the
+queue, room settings and alarms. No cloud, no accounts; Spotify is optional and needs only a Client
+ID of your own.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 ![Sonos S1](https://img.shields.io/badge/Sonos-S1-black)
-![Status: Plan 1 of 5](https://img.shields.io/badge/status-plan%201%20of%205-orange)
+![Status: plans 1 and 3 of 5](https://img.shields.io/badge/status-plans%201%20and%203%20of%205-orange)
 
 <p align="center">
   <img src="docs/images/rooms-phone.png" alt="The Rooms screen on a phone: two group cards with now-playing, transport buttons and volume sliders" width="320">
@@ -24,6 +25,7 @@ accounts, no API keys.
 - [How it works](#how-it-works)
 - [Quick start (Docker)](#quick-start-docker)
 - [Settings](#settings)
+- [Spotify](#spotify)
 - [A friendly address](#a-friendly-address)
 - [Deploy to a hub machine](#deploy-to-a-hub-machine)
 - [Security model](#security-model)
@@ -46,15 +48,28 @@ web app in front of it.
 
 ## What it does
 
-**Today (Plan 1):**
+**Today (plans 1 and 3):**
 
 - **Live rooms and groups.** Every open screen updates within about half a second of any change — made
   in this app, in the Sonos app, or on the speaker itself.
 - **Control.** Play/pause, previous/next, group volume, per-room volume and mute. Buttons answer the
   moment you tap, and the hub re-reads the speakers right after every command.
+- **Play modes.** Shuffle, repeat (off, all, or the current track), crossfade and a sleep timer (15
+  to 90 minutes) on every group's card. A radio stream has no shuffle or repeat.
 - **Grouping.** A per-group sheet with a checkbox for every room, plus **All rooms** in one tap.
 - **Music.** Your Sonos Favorites, your own list of internet radio stations (http or https), and the
   queue — play from any track, reorder, remove, clear.
+- **Spotify.** Browse your recently played lists, playlists, saved albums and Liked Songs, or search
+  Spotify, and play on any group — now, next, or at the end of the queue. The speakers stream it
+  themselves with the Spotify account linked in the Sonos app; no audio passes through the hub. See
+  [Spotify](#spotify).
+- **Rooms.** Rename a room on the speakers themselves, so the Sonos app shows the new name too. Pair
+  two speakers of the same model into a stereo pair, and separate them again.
+- **Room settings.** Bass, treble, loudness, balance, the status light, the touch-control lock, and a
+  line-in's name and level — read from and written to the speaker, so the Sonos app agrees.
+- **Alarms.** Your Sonos alarms — add, change, turn on or off, delete: room, time, days, volume, music
+  (a Favorite, a radio station, the room's queue or the Sonos chime) and how long it plays. The
+  speakers keep them, so they go off even when the hub is off.
 - **Discover on demand.** Finds speakers by multicast, falls back to scanning your subnet, and
   remembers them by their Sonos ID, so a speaker that changes IP address is still the same room.
   Stereo pairs show as one room.
@@ -68,7 +83,7 @@ web app in front of it.
 | Plan | Adds |
 |---|---|
 | 2 | Schedules (e.g. a room on at 10:00 and off at sunset, quiet hours at night) and resuming what was playing after a restart |
-| 3 | Your Spotify library — playlists, Liked Songs, saved albums, recently played and search — playing directly on the speakers |
+| 3 | **Done:** your Spotify library on the speakers, renaming rooms, room settings, play modes and the sleep timer, stereo pairs, and Sonos alarms |
 | 4 | **PC channels:** stream any app's audio from a Windows PC to any room, several channels per PC |
 | 5 | A big-screen dashboard for a smart-TV browser |
 
@@ -79,7 +94,11 @@ four-room home, so you can try the app without any speakers.
 
 | Rooms | Grouping | Music | Queue |
 |---|---|---|---|
-| <img src="docs/images/rooms-phone.png" alt="Rooms: group cards with now playing, play/pause, volume and Group, Music and Queue buttons" width="200"> | <img src="docs/images/group-sheet.png" alt="Group sheet" width="200"> | <img src="docs/images/picker.png" alt="Music picker" width="200"> | <img src="docs/images/queue.png" alt="Queue: numbered tracks with play-from-here, move and remove buttons" width="200"> |
+| <img src="docs/images/rooms-phone.png" alt="Rooms: group cards with now playing, play/pause, shuffle, repeat, crossfade, sleep, volume and Rooms, Group, Music and Queue buttons" width="200"> | <img src="docs/images/group-sheet.png" alt="Group sheet" width="200"> | <img src="docs/images/picker.png" alt="Music picker" width="200"> | <img src="docs/images/queue.png" alt="Queue: numbered tracks with play-from-here, move and remove buttons" width="200"> |
+
+| Spotify | Room settings | Rooms in Settings | Alarms |
+|---|---|---|---|
+| <img src="docs/images/spotify-picker.png" alt="Music picker's Spotify tab: Recent, Playlists, Albums, Liked and Search, with tiles for a playlist, Liked Songs and an album" width="200"> | <img src="docs/images/room-settings.png" alt="Room settings sheet: bass, treble and balance sliders, loudness, status light, touch-control lock and the line-in" width="200"> | <img src="docs/images/settings-rooms.png" alt="Settings, Rooms: each room with Rename, Settings and Pair buttons" width="200"> | <img src="docs/images/alarms.png" alt="Settings, Alarms: two alarms with on/off switches, Edit and Delete, and Add alarm" width="200"> |
 
 | Settings and Discover | On a wider screen |
 |---|---|
@@ -87,7 +106,7 @@ four-room home, so you can try the app without any speakers.
 
 ## How it works
 
-![Architecture: browsers talk to the hub's guarded REST API and WebSocket; the StateHub keeps one live model of the house through the SonosGateway; speakers answer SOAP on port 1400 and push UPnP events to port 1401](docs/images/architecture.svg)
+![Architecture: browsers talk to the hub's guarded REST API and WebSocket; the StateHub keeps one live model of the house through the SonosGateway; speakers answer SOAP on port 1400 and push UPnP events to port 1401; the REST API reads your Spotify library from Spotify's Web API over HTTPS](docs/images/architecture.svg)
 
 The hub is one Python process:
 
@@ -99,7 +118,12 @@ The hub is one Python process:
   of events collapse into one reading, and only real changes are sent out.
 - **The API** takes commands over REST and pushes the whole house to every browser over one
   WebSocket. Browsers never ask speakers anything; they just render what the hub sends.
-- **SQLite** remembers speakers (by Sonos ID) and your radio stations.
+- **Spotify** (optional) is read through Spotify's Web API, as you, for browsing and search only. To
+  play, the hub hands the group's coordinator a Spotify link through Sonos's ShareLink; the speaker
+  adds it to its queue and streams it with the Spotify account linked in the Sonos app. No audio
+  passes through the hub.
+- **SQLite** remembers speakers (by Sonos ID), your radio stations, the Spotify sign-in, and the
+  name a stereo pair's right speaker had before it was paired.
 
 ### A tap, end to end
 
@@ -163,9 +187,61 @@ All settings are environment variables, read from `.env` (see `.env.example`). A
 | `SONOS_HUB_EVENT_PORT` | `1401` | Port speakers send their change events to. |
 | `SONOS_HUB_ALLOWED_HOSTS` | *(none)* | Host names the hub answers to besides IP addresses and `localhost`, comma-separated, e.g. `sonos`. |
 | `SONOS_HUB_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. |
+| `SONOS_HUB_SPOTIFY_CLIENT_ID` | *(none)* | The Client ID of your Spotify developer app; empty leaves Spotify off. See [Spotify](#spotify). |
 | `SONOS_HUB_FAKE` | `false` | Demo mode: a simulated four-room home, no network access. |
 | `SONOS_HUB_DB_PATH` | `/data/hub.db` | SQLite file. Only change it when running outside Docker. |
 | `SONOS_HUB_STATIC_DIR` | `web/dist` | Built web app. Only change it when running outside Docker. |
+
+## Spotify
+
+Sonos Hub browses your Spotify library through Spotify's Web API, and the speakers play it through
+the Spotify account already linked in the Sonos S1 app (link it there first). Spotify needs a
+developer app of your own for the hub to sign in with; it has a Client ID but no secret.
+
+1. **Create the app.** On [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard),
+   signed in with a Spotify **Premium** account, choose **Create app**. Any name and description
+   will do. Add the redirect URI exactly `http://127.0.0.1:8888/callback`, tick **Web API**, and
+   save. Nothing needs to run at that address: Spotify only allows plain http for `127.0.0.1`.
+2. **Give the hub the Client ID.** Copy it from the app's settings into the hub machine's `.env`
+   as `SONOS_HUB_SPOTIFY_CLIENT_ID=<your Client ID>`, then run `docker compose up -d`, which
+   recreates the container so it reads it. The Client ID belongs in `.env` only, never in git.
+3. **Connect.** In **Settings › Spotify**, choose **Connect**, then **Open Spotify** and approve.
+   Your browser then shows an error page at `127.0.0.1` — that's expected. Copy the whole address
+   from its address bar, paste it into **Address from the error page**, and choose **Finish
+   connecting**. It works from any phone or PC on your network; finish within 10 minutes of
+   choosing Connect.
+
+<p align="center">
+  <img src="docs/images/spotify-connect.png" alt="Settings, Spotify: connected as Demo User until June 1, 2027, with the three steps to connect, Open Spotify, the box for the address from the error page, and Finish connecting" width="320">
+</p>
+
+Then the Music picker's **Spotify** tab lists **Recent** (the playlists, albums, Liked Songs and songs
+you played lately, from the hub or any Spotify app, newest first), **Playlists**, **Albums** and **Liked**
+(50 at a time, with **Load more**), and **Search** (from 2 characters). A tap plays a tile on the
+group in place of its queue; a tile's **⋯** button offers **Play next** and **Add to queue**. **Play
+Liked Songs** plays your newest 100 liked songs that can play: the first at once, the rest queued
+behind it.
+
+**Reconnect every 6 months.** Spotify ends the hub's sign-in 6 months after you connect, and using it
+doesn't extend that. Settings › Spotify shows the day ("reconnect by June 1, 2027") and says
+**Reconnect soon** in the last 14 days; **Reconnect** runs the same three steps. **Disconnect**
+makes the hub forget the sign-in; to withdraw the app's access at Spotify too, remove it from your
+Spotify account's apps page.
+
+**Development Mode.** A new Spotify app runs in Development Mode, which is all the hub needs, with
+these limits:
+
+- The app's owner must keep a Premium subscription, or the app stops working.
+- At most 5 Spotify accounts may use the app; other than the owner's, each must be added to the
+  app's user list first.
+- A search returns at most 10 tracks, 10 albums and 10 playlists.
+- Spotify won't list the songs of playlists you don't own or collaborate on. The hub never needs
+  them: the speakers expand a playlist themselves, so playlists you follow play fine.
+
+**Long playlists.** A speaker can take a while to add a long playlist or album, so the hub gives it
+up to 2 minutes. If it is still at it after that, the hub says so ("Den is still adding — it may
+take a moment") and doesn't mark the speaker offline. The speaker usually finishes, but the hub
+starts nothing: after a tap, your old queue is still there, with the new music after it.
 
 ## A friendly address
 
@@ -233,6 +309,12 @@ device on your LAN, or use DNS rebinding to pose as it. So the hub:
   is refused with `403 forbidden_origin`, and such a WebSocket handshake is rejected. Requests with no
   `Origin` at all — `curl`, scripts — are allowed.
 
+**Spotify.** Once connected, the hub keeps your Spotify sign-in (a refresh token, not your
+password) in `data/hub.db`, which only the hub's own user can read. No API route returns the token
+and it is never logged. But anyone who can open the hub can browse your Spotify library —
+playlists, saved albums, Liked Songs and what you played lately — play it on your speakers, and
+disconnect it.
+
 **Never port-forward the hub to the internet.**
 
 ## Develop and test
@@ -263,6 +345,7 @@ uv run pytest -m live                  # real speakers, silent; reads SONOS_HUB_
 uv run ruff check . && uv run ruff format --check .
 (cd web && npm test)                   # vitest
 (cd web && npx playwright install chromium && npm run e2e)   # Playwright against demo-mode hubs
+(cd web && npm run screenshots)        # this README's screenshots, from a demo-mode hub
 ```
 
 **Test suites:**
@@ -270,7 +353,7 @@ uv run ruff check . && uv run ruff format --check .
 | Suite | Covers |
 |---|---|
 | `uv run pytest` | The backend, against a simulated home and SoCo stand-ins; nothing touches the network. |
-| `uv run pytest -m live` | Your real speakers, read-only or writing back the value already there, so nothing plays. Skips unless `SONOS_HUB_SUBNET` and `SONOS_HUB_LIVE_ROOMS` are set in `.env`. |
+| `uv run pytest -m live` | Your real speakers, read-only or writing back the value already there, so nothing plays. Skips unless `SONOS_HUB_SUBNET` and `SONOS_HUB_LIVE_ROOMS` are set in `.env`. With `SONOS_HUB_SPOTIFY_LIVE=1` it also adds Spotify music to a stopped group's queue and removes exactly what it added. |
 | `npm test` (vitest) | Components and state logic in the web app. |
 | `npm run e2e` (Playwright) | The real built app against a real demo-mode hub per test. |
 
@@ -288,10 +371,15 @@ src/sonos_hub/
   gateway.py        the SonosGateway contract and its errors
   soco_gateway.py   the real gateway (SoCo): snapshot, commands, offline back-off
   soco_events.py    UPnP event subscriptions that heal themselves
-  soco_library.py   Favorites, radio and queue on top of SoCo
+  soco_library.py   Favorites, radio, the queue and Spotify (ShareLink) on top of SoCo
+  soco_alarms.py    Sonos alarms on top of SoCo
   fake_gateway.py   the simulated home for demo mode and tests
+  spotify_auth.py   Spotify sign-in (PKCE with a pasted address) and token refresh
+  spotify_library.py  Spotify's Web API: recent, playlists, albums, liked songs, search
+  spotify_errors.py the Spotify errors the API turns into codes
+  fake_spotify.py   the placeholder Spotify library for demo mode
   discovery.py      multicast + subnet-scan discovery
-  store.py          SQLite: known speakers and radio stations
+  store.py          SQLite: known speakers, radio stations, the Spotify sign-in, pair names
   config.py         settings from SONOS_HUB_* environment variables
   model.py          rooms, groups, tracks, favorites, stations
   main.py           wiring and the sonos-hub entry point
@@ -310,10 +398,20 @@ docs/               design spec, plans, and the images in this README
 - **S1 only.** The S2 app and firmware use a different, cloud-tied control path. Tested with Play:3,
   Play:5 (gen 1) and Connect:Amp on the final S1 software.
 - **No sign-in.** Anyone on your network can use it (see [Security model](#security-model)).
-- **Plays only what Sonos can play.** Favorites, radio streams and the queue today; your Spotify
-  library arrives with Plan 3.
-- **Hand-checked, not automated:** the automated tests never make a sound, so playing Favorites, http
-  and https radio, and queue edits on real speakers are checked by hand.
+- **Plays only what Sonos can play.** Favorites, radio streams, the queue, and Spotify tracks,
+  albums and playlists — not podcasts, and not an artist as such.
+- **Line-in autoplay isn't offered yet.** A speaker's line-in can start playing on its own when
+  something is plugged in; the hub leaves that setting alone until it has been checked against the
+  Sonos app.
+- **Adding Spotify music can be cut short.** If the network fails while the hub is adding music, what
+  went in before the failure stays in the queue; your old queue is kept, and nothing starts.
+- **Not yet checked on real speakers:**
+  - alarms on days you pick yourself (Weekdays, Weekends and Every day are the usual ones), and
+    alarms that play an https station;
+  - the names rooms get when a stereo pair is made or separated;
+  - room settings and the sleep timer read back in the Sonos app.
+- **Hand-checked, not automated:** the automated tests never make a sound. Spotify, http and
+  https radio, and renaming rooms were checked by hand on real speakers.
 
 ## Credits and license
 

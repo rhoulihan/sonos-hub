@@ -27,6 +27,12 @@ const QUEUE = [
   ['Nocturne Op. 9', 'Frédéric Chopin'],
 ].map(([title, artist], index) => ({ index, title, artist, art_url: null }))
 
+// The page's clock, fixed: with the FAKE hub's fixed Spotify sign-in, Settings reads the same
+// "reconnect by" day, never "Reconnect soon", on whatever day the shots are taken.
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-07T12:00:00'))
+})
+
 const card = (page, coordinator) =>
   page.getByRole('article', { name: new RegExp(`^${coordinator}( \\+|$)`) })
 
@@ -51,6 +57,18 @@ async function liven(hub) {
 async function shoot(page, name) {
   await page.evaluate(() => document.fonts.ready)
   await page.screenshot({ path: images + name, animations: 'disabled', caret: 'hide' })
+}
+
+/** Scroll `locator` (a section's heading) to just below the top of the page. */
+async function scrollToTop(locator) {
+  await locator.evaluate((element) => {
+    element.scrollIntoView({ block: 'start' })
+    window.scrollBy(0, -16)
+  })
+}
+
+async function openSettings(page) {
+  await page.getByRole('navigation').getByRole('link', { name: 'Settings' }).click()
 }
 
 async function rooms(page) {
@@ -89,6 +107,17 @@ test.describe('phone', () => {
     await shoot(page, 'picker.png')
   })
 
+  test('spotify picker', async ({ page, hub }) => {
+    await liven(hub)
+    await rooms(page)
+    await card(page, 'Living Room').getByRole('link', { name: 'Music' }).click()
+    await page.getByRole('tab', { name: 'Spotify' }).click()
+    // The FAKE hub's placeholder library: no art, so each tile shows its glyph.
+    const recent = page.getByRole('tabpanel', { name: 'Recent' })
+    await expect(recent.getByRole('listitem')).toHaveCount(6)
+    await shoot(page, 'spotify-picker.png')
+  })
+
   test('queue', async ({ page, hub }) => {
     const { 'Living Room': living } = await liven(hub)
     let served = false
@@ -108,10 +137,54 @@ test.describe('phone', () => {
   test('settings, after Discover', async ({ page, hub }) => {
     await liven(hub)
     await rooms(page)
-    await page.getByRole('navigation').getByRole('link', { name: 'Settings' }).click()
+    await openSettings(page)
     await page.getByRole('button', { name: 'Discover speakers', exact: true }).click()
     await expect(page.getByText('Found 4 speakers')).toBeVisible()
     await shoot(page, 'settings-discover.png')
+  })
+
+  test('settings, rooms', async ({ page, hub }) => {
+    await liven(hub)
+    await rooms(page)
+    await openSettings(page)
+    await expect(page.getByRole('list', { name: 'Rooms' }).getByRole('listitem')).toHaveCount(4)
+    await scrollToTop(page.getByRole('heading', { name: 'Rooms', exact: true }))
+    await shoot(page, 'settings-rooms.png')
+  })
+
+  test('room settings', async ({ page, hub }) => {
+    await liven(hub)
+    await rooms(page)
+    await openSettings(page)
+    await page.getByRole('button', { name: 'Settings for Patio', exact: true }).click()
+    // Patio is the FAKE home's Connect:Amp, so its sheet has a line-in too.
+    const sheet = page.getByRole('dialog', { name: 'Patio settings' })
+    await expect(sheet.getByRole('slider', { name: 'Bass' })).toHaveValue('0')
+    await expect(sheet.getByRole('slider', { name: 'Source level' })).toBeVisible()
+    await shoot(page, 'room-settings.png')
+  })
+
+  test('alarms', async ({ page, hub }) => {
+    await liven(hub)
+    await rooms(page)
+    await openSettings(page)
+    // The FAKE hub's placeholder alarms.
+    await expect(page.getByRole('list', { name: 'Alarms' }).getByRole('listitem')).toHaveCount(2)
+    await scrollToTop(page.getByRole('heading', { name: 'Alarms', exact: true }))
+    await shoot(page, 'alarms.png')
+  })
+
+  test('spotify connect', async ({ page, hub }) => {
+    await liven(hub)
+    await rooms(page)
+    await openSettings(page)
+    const heading = page.getByRole('heading', { name: 'Spotify', exact: true })
+    const spotify = page.locator('section', { has: heading })
+    await expect(spotify).toContainText('Connected as Demo User')
+    await spotify.getByRole('button', { name: 'Reconnect', exact: true }).click()
+    await expect(spotify.getByRole('link', { name: 'Open Spotify' })).toBeVisible()
+    await scrollToTop(heading)
+    await shoot(page, 'spotify-connect.png')
   })
 })
 

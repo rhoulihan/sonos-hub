@@ -1,13 +1,19 @@
 <script>
-  // Discover speakers, and the hub's radio stations: add, edit and delete them.
+  // Discover speakers, set up rooms, the household's Sonos alarms, connect Spotify, and the hub's
+  // radio stations: add, edit and delete them. `live` is the hub's live state, for the rooms.
   import { onMount } from 'svelte'
   import * as api from '../lib/api.js'
   import { errorText, invalidFields, plural } from '../lib/format.js'
   import { trackMounted } from '../lib/mounted.js'
   import { toast } from '../lib/toast.svelte.js'
+  import Alarms from './Alarms.svelte'
   import Art from './Art.svelte'
   import Confirm from './Confirm.svelte'
   import LoadError from './LoadError.svelte'
+  import RoomNames from './RoomNames.svelte'
+  import SpotifyConnect from './SpotifyConnect.svelte'
+
+  let { live } = $props()
 
   // A reply that ends after the page has gone is only reported: nothing is read or focused.
   const mounted = trackMounted()
@@ -161,6 +167,20 @@
       {/each}
     </ul>
   {/if}
+</section>
+
+<section class="section">
+  <h2 class="subheading">Rooms</h2>
+  <RoomNames {live} />
+</section>
+
+<section class="section">
+  <Alarms {live} />
+</section>
+
+<section class="section">
+  <h2 class="subheading">Spotify</h2>
+  <SpotifyConnect />
 </section>
 
 <section class="section">

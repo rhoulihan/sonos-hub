@@ -46,3 +46,14 @@ def test_each_room_and_kind_is_limited_on_its_own(caplog):
     warnings.warning("Den", "subscribe", "c", error=error)
     warnings.warning("Patio", "subscribe", "a", error=error)
     assert _logged(caplog) == [("a", True), ("b", True), ("c", True)]
+
+
+def test_a_warning_without_an_error_has_no_traceback(caplog):
+    clock = Clock()
+    warnings = LimitedWarnings(LOG, clock)
+    warnings.warning("alarm 4", "unreadable", "alarm %s left out", "4")
+    warnings.warning("alarm 4", "unreadable", "alarm %s left out", "4")
+    assert _logged(caplog) == [("alarm 4 left out", False)]
+    clock.now += REPEAT_S
+    warnings.warning("alarm 4", "unreadable", "alarm %s left out", "4")
+    assert _logged(caplog) == [("alarm 4 left out", False)]

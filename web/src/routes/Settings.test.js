@@ -1,6 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { deferred } from '../../test/home.js'
+import { fakeLive } from '../../test/fake-live.svelte.js'
+import { deferred, home } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
@@ -13,6 +14,8 @@ vi.mock('../lib/api.js', async (importOriginal) => ({
   addStation: vi.fn(),
   updateStation: vi.fn(),
   deleteStation: vi.fn(),
+  getSpotifyStatus: vi.fn(),
+  getAlarms: vi.fn(),
 }))
 
 const speaker = (name, model, ip) => ({ uuid: `RINCON_${name}`, name, model, ip })
@@ -28,7 +31,7 @@ let target
 let component
 
 async function render() {
-  component = mount(Settings, { target })
+  component = mount(Settings, { target, props: { live: fakeLive(home()) } })
   await settle()
 }
 
@@ -68,6 +71,13 @@ beforeEach(() => {
   api.addStation.mockReset().mockImplementation(async (s) => ({ id: 3, ...s }))
   api.updateStation.mockReset().mockImplementation(async (id, s) => ({ id, ...s }))
   api.deleteStation.mockReset().mockResolvedValue(null)
+  api.getAlarms.mockReset().mockResolvedValue({ alarms: [], unreadable: 0 }) // see Alarms.test.js
+  api.getSpotifyStatus.mockReset().mockResolvedValue({
+    configured: true,
+    connected: false,
+    display_name: null,
+    expires_on: null,
+  })
 })
 
 /** Leave the page, as navigating away does. */
@@ -80,6 +90,13 @@ afterEach(() => {
   if (component) unmount(component)
   target.remove()
   vi.restoreAllMocks()
+})
+
+test('its sections, Alarms among them, read from the speakers', async () => {
+  await render()
+  const headings = [...target.querySelectorAll('section > h2')].map((h) => h.textContent.trim())
+  expect(headings).toEqual(['Speakers', 'Rooms', 'Alarms', 'Spotify', 'Radio stations'])
+  expect(api.getAlarms).toHaveBeenCalledOnce()
 })
 
 describe('discover', () => {
@@ -150,6 +167,21 @@ describe('discover', () => {
     expect(toast()).toBe('Discovery is already running')
     expect(button('Discover speakers').getAttribute('aria-disabled')).toBe('false')
   })
+})
+
+test('a Rooms section lists the rooms to rename (RoomNames.test.js has the rest)', async () => {
+  await render()
+  const heading = [...target.querySelectorAll('h2')].find((h) => h.textContent.trim() === 'Rooms')
+  const section = heading.closest('section')
+  expect(section.querySelectorAll('li').length).toBe(4)
+  expect(labelled('Rename Living Room')).not.toBeNull()
+})
+
+test('a Spotify section shows the sign-in (SpotifyConnect.test.js has the rest)', async () => {
+  await render()
+  const heading = [...target.querySelectorAll('h2')].find((h) => h.textContent.trim() === 'Spotify')
+  expect(heading.closest('section').textContent).toContain('Not connected')
+  expect(api.getSpotifyStatus).toHaveBeenCalledOnce()
 })
 
 describe('stations', () => {

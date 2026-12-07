@@ -7,8 +7,8 @@ let target
 let component
 let props
 
-function render(src) {
-  props = reactive({ src })
+function render(src, glyph) {
+  props = reactive({ src, glyph })
   component = mount(Art, { target, props })
   flushSync()
 }
@@ -75,4 +75,21 @@ test('new art after one that failed is tried', () => {
   props.src = 'http://example.com/b.jpg'
   flushSync()
   expect(img().getAttribute('src')).toBe('http://example.com/b.jpg')
+})
+
+test('a glyph of its own for a song or album (the default), a station, and Liked Songs', () => {
+  const drawn = [undefined, 'note', 'radio', 'heart'].map((glyph) => {
+    render(null, glyph)
+    const svg = placeholder().innerHTML
+    unmount(component)
+    return svg
+  })
+  render(null) // for afterEach to unmount
+  expect(drawn[0]).toBe(drawn[1])
+  expect(new Set(drawn).size).toBe(3)
+})
+
+test("art from Spotify or a station's site is fetched without telling it the hub's address", () => {
+  render('https://i.scdn.co/image/example')
+  expect(img().getAttribute('referrerpolicy')).toBe('no-referrer')
 })

@@ -12,6 +12,7 @@ export const room = (uuid, name, extra = {}) => ({
   muted: false,
   online: true,
   member_uuids: [uuid],
+  stereo_pair: false,
   ...extra,
 })
 
@@ -31,6 +32,10 @@ export const group = (coordinator_uuid, room_uuids, extra = {}) => ({
   transport: 'STOPPED',
   track: track(),
   group_volume: 20,
+  shuffle: false,
+  repeat: 'off',
+  crossfade: false,
+  sleep_remaining_s: null,
   ...extra,
 })
 

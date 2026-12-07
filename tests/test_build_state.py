@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from sonos_hub.model import Room, Track
@@ -80,6 +82,32 @@ def test_room_and_group_fields():
     (group,) = st.groups
     assert (group.coordinator_uuid, group.room_uuids) == ("LR", ("LR", "D"))
     assert (group.transport, group.group_volume) == ("PAUSED_PLAYBACK", 24)
+    assert (group.shuffle, group.repeat, group.crossfade, group.sleep_remaining_s) == (None,) * 4
+
+
+def test_a_groups_play_modes_are_its_coordinators():
+    st = build_state(
+        [RawSpeaker("P", "3", "Patio", "Connect:Amp", 10, False, True, True)],
+        [RawGroup("P", ["P"], "PLAYING", {}, {}, 10, True, "one", False, 1500)],
+    )
+    group = st.groups[0]
+    assert (group.shuffle, group.repeat, group.crossfade, group.sleep_remaining_s) == (
+        True,
+        "one",
+        False,
+        1500,
+    )
+    assert st.to_dict()["groups"][0] | {"track": None} == {
+        "coordinator_uuid": "P",
+        "room_uuids": ["P"],
+        "transport": "PLAYING",
+        "track": None,
+        "group_volume": 10,
+        "shuffle": True,
+        "repeat": "one",
+        "crossfade": False,
+        "sleep_remaining_s": 1500,
+    }
 
 
 def test_track_fields_map_and_every_empty_string_is_none():
@@ -136,3 +164,61 @@ def test_invisible_speaker_in_no_group_joins_the_same_named_room():
     st = build_state(sp, [RawGroup("L", ["L"], "STOPPED", {}, {}, 20)])
     assert list(st.rooms) == ["L"] and st.rooms["L"].member_uuids == ("L", "R")
     assert st.groups[0].room_uuids == ("L",)
+
+
+# -- stereo pairs by their channel map ----------------------------------------------------------
+
+KL, KR, P = "RINCON_000E58A1B2C501400", "RINCON_000E58A1B2C701400", "RINCON_000E58A1B2C601400"
+PAIR = (KL, KR)  # what the pair's ChannelMapSet names: "<KL>:LF,LF;<KR>:RF,RF"
+
+
+def _kitchen_pair(right_name: str = "Kitchen") -> list[RawSpeaker]:
+    return [
+        RawSpeaker(KL, "2", "Kitchen", "Play:5", 20, False, True, True, PAIR),
+        RawSpeaker(KR, "3", right_name, "Play:5", 20, False, False, True, PAIR),
+    ]
+
+
+def test_a_stereo_partner_joins_the_room_its_channel_map_names_whatever_its_name():
+    st = build_state(_kitchen_pair("Cafe"), [RawGroup(KL, [KL, KR], "STOPPED", {}, {}, 20)])
+    assert list(st.rooms) == [KL] and st.rooms[KL].member_uuids == (KL, KR)
+
+
+@pytest.mark.parametrize("order", [[KL, P, KR], [P, KL, KR], [KR, P, KL]])
+def test_a_room_named_like_a_stereo_pair_never_takes_its_partner(order):
+    # Patio renamed "Kitchen" and grouped with the Kitchen pair: two rooms of one name.
+    patio = RawSpeaker(P, "4", "Kitchen", "Connect:Amp", 20, False, True, True)
+    st = build_state([*_kitchen_pair(), patio], [RawGroup(KL, order, "STOPPED", {}, {}, 20)])
+    assert st.rooms[KL].member_uuids == (KL, KR)
+    assert st.rooms[P].member_uuids == (P,)
+
+
+def test_a_stereo_half_in_no_group_joins_the_room_its_channel_map_names():
+    left = _kitchen_pair()[0]
+    right = RawSpeaker(KR, "3", "Cafe", "Play:5", 0, False, False, False)  # cached: an old name
+    st = build_state([left, right], [RawGroup(KL, [KL], "STOPPED", {}, {}, 20)])
+    assert list(st.rooms) == [KL] and st.rooms[KL].member_uuids == (KL, KR)
+
+
+def test_a_room_is_a_stereo_pair_when_its_channel_map_says_so():
+    # Its speakers' ChannelMapSet gives one the left channel and the other the right.
+    pair = [replace(s, stereo_pair=True) for s in _kitchen_pair()]
+    patio = RawSpeaker(P, "4", "Patio", "Connect:Amp", 20, False, True, True)
+    groups = [
+        RawGroup(KL, [KL, KR], "STOPPED", {}, {}, 20),
+        RawGroup(P, [P], "STOPPED", {}, {}, 20),
+    ]
+    st = build_state([*pair, patio], groups)
+    assert (st.rooms[KL].stereo_pair, st.rooms[P].stereo_pair) == (True, False)
+    assert st.to_dict()["rooms"][KL]["stereo_pair"] is True
+
+
+def test_speakers_folded_in_by_name_or_by_a_map_without_left_and_right_are_no_stereo_pair():
+    # A home theatre's satellites go by their name; a Sub bonded to a speaker is in its channel
+    # map, but as the subwoofer ("<uuid>:LF,RF;<sub>:SW,SW"): neither is a stereo pair.
+    sub = [
+        RawSpeaker(KL, "2", "Kitchen", "Play:5", 20, False, True, True, PAIR),
+        RawSpeaker(KR, "3", "Kitchen", "Sub", 20, False, False, True, PAIR),
+    ]
+    st = build_state(sub, [RawGroup(KL, [KL, KR], "STOPPED", {}, {}, 20)])
+    assert st.rooms[KL].member_uuids == (KL, KR) and st.rooms[KL].stereo_pair is False

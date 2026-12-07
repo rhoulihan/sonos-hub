@@ -8,6 +8,7 @@
   import { groupTitle } from '../lib/groups.js'
   import Art from './Art.svelte'
   import GroupSheet from './GroupSheet.svelte'
+  import PlayModes from './PlayModes.svelte'
   import VolumeSlider from './VolumeSlider.svelte'
 
   let { card, rooms, onerror } = $props()
@@ -120,6 +121,8 @@
         </svg>
       </button>
     </div>
+
+    <PlayModes {coord} {group} disabled={!reachable} {onerror} />
 
     <VolumeSlider
       value={group.group_volume}

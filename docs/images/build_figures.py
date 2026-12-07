@@ -382,8 +382,8 @@ def fig_architecture():
     f.text(
         24,
         54,
-        "One container on a machine on your LAN: browsers talk to it, it talks to the speakers. "
-        "Nothing leaves the LAN.",
+        "One container on your LAN: browsers talk to it, it talks to the speakers. "
+        "Only Spotify browsing (optional) goes out.",
         10.5,
         MUTE,
     )
@@ -395,6 +395,11 @@ def fig_architecture():
     for x, name in ((452, "Phone"), (552, "PC"), (652, "TV")):
         f.box(x, 88, 84, 28, SLATE, PANEL, rx=5, sw=1.2, label=name)
         f.text(x + 42, 106, name, 11, SLATE, 600, "middle")
+
+    # Spotify's Web API, on the internet: only when a Client ID is set
+    f.box(24, 76, 172, 52, SLATE, accent=SLATE, label="Spotify")
+    f.text(40, 98, "Spotify Web API", 12, INK, 700)
+    f.text(40, 114, "optional · browse, search", 10, MUTE)
 
     # The container
     f.box(24, 160, 764, 376, RED, rx=10, sw=1.8, container=True, label="container")
@@ -421,7 +426,7 @@ def fig_architecture():
         [
             ("REST  /api/*", 12, INK, 700),
             ("commands · favorites · stations", 10, MUTE, None),
-            ("queue · Discover", 10, MUTE, None),
+            ("queue · alarms · Spotify · Discover", 10, MUTE, None),
         ],
         leading=16,
     )
@@ -471,14 +476,20 @@ def fig_architecture():
     f.lines(124, 270, [("SQLite", 12, INK, 700), ("/data/hub.db", 9.5, MUTE, None)], leading=16)
     f.lines(
         124,
-        330,
+        318,
         [("speakers, by UUID", 10, INK, None), ("saved by Discover", 9, MUTE, None)],
         leading=14,
     )
     f.lines(
         124,
-        378,
+        356,
         [("radio stations", 10, INK, None), ("added in Settings", 9, MUTE, None)],
+        leading=14,
+    )
+    f.lines(
+        124,
+        394,
+        [("Spotify sign-in", 10, INK, None), ("owner-only file", 9, MUTE, None)],
         leading=14,
     )
 
@@ -490,6 +501,8 @@ def fig_architecture():
     f.arrow(650, 180, 650, 128, GREEN, label="guard→browser")
     f.text(658, 150, "live state", 9.5, GREEN)
 
+    f.path([(236, 256), (216, 256), (216, 102), (196, 102)], BLUE, label="REST→Spotify")
+    f.text(206, 150, "HTTPS", 9.5, BLUE, None, "end")
     f.arrow(350, 308, 350, 340, BLUE, label="REST→seam")
     f.text(358, 328, "commands", 9, BLUE)
     f.path([(464, 274), (500, 274), (500, 356), (536, 356)], BLUE, label="refresh")

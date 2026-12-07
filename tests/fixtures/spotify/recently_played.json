@@ -1,0 +1,820 @@
+{
+  "items": [
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+              },
+              "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+              "id": "demoartist000000000001",
+              "name": "Demo Artist",
+              "type": "artist",
+              "uri": "spotify:artist:demoartist000000000001"
+            }
+          ],
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/examplealbum0000000001"
+          },
+          "href": "https://api.spotify.com/v1/albums/examplealbum0000000001",
+          "id": "examplealbum0000000001",
+          "images": [
+            {
+              "height": 640,
+              "url": "https://images.example.com/example-album-640.jpg",
+              "width": 640
+            },
+            {
+              "height": 300,
+              "url": "https://images.example.com/example-album-300.jpg",
+              "width": 300
+            },
+            {
+              "height": 64,
+              "url": "https://images.example.com/example-album-64.jpg",
+              "width": 64
+            }
+          ],
+          "name": "Example Album",
+          "release_date": "2024-03-01",
+          "release_date_precision": "day",
+          "total_tracks": 10,
+          "type": "album",
+          "uri": "spotify:album:examplealbum0000000001"
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+            },
+            "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+            "id": "demoartist000000000001",
+            "name": "Demo Artist",
+            "type": "artist",
+            "uri": "spotify:artist:demoartist000000000001"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 181000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/demotrack0000000000001"
+        },
+        "href": "https://api.spotify.com/v1/tracks/demotrack0000000000001",
+        "id": "demotrack0000000000001",
+        "is_local": false,
+        "name": "Example Song One",
+        "track_number": 1,
+        "type": "track",
+        "uri": "spotify:track:demotrack0000000000001"
+      },
+      "played_at": "2026-12-06T20:15:00.000Z",
+      "context": {
+        "type": "playlist",
+        "href": "https://api.spotify.com/v1/playlists/examplemix000000000001",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/playlist/examplemix000000000001"
+        },
+        "uri": "spotify:playlist:examplemix000000000001"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+              },
+              "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+              "id": "demoartist000000000001",
+              "name": "Demo Artist",
+              "type": "artist",
+              "uri": "spotify:artist:demoartist000000000001"
+            }
+          ],
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/examplealbum0000000001"
+          },
+          "href": "https://api.spotify.com/v1/albums/examplealbum0000000001",
+          "id": "examplealbum0000000001",
+          "images": [
+            {
+              "height": 640,
+              "url": "https://images.example.com/example-album-640.jpg",
+              "width": 640
+            },
+            {
+              "height": 300,
+              "url": "https://images.example.com/example-album-300.jpg",
+              "width": 300
+            },
+            {
+              "height": 64,
+              "url": "https://images.example.com/example-album-64.jpg",
+              "width": 64
+            }
+          ],
+          "name": "Example Album",
+          "release_date": "2024-03-01",
+          "release_date_precision": "day",
+          "total_tracks": 10,
+          "type": "album",
+          "uri": "spotify:album:examplealbum0000000001"
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+            },
+            "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+            "id": "demoartist000000000001",
+            "name": "Demo Artist",
+            "type": "artist",
+            "uri": "spotify:artist:demoartist000000000001"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 182000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/demotrack0000000000002"
+        },
+        "href": "https://api.spotify.com/v1/tracks/demotrack0000000000002",
+        "id": "demotrack0000000000002",
+        "is_local": false,
+        "name": "Example Song Two",
+        "track_number": 2,
+        "type": "track",
+        "uri": "spotify:track:demotrack0000000000002"
+      },
+      "played_at": "2026-12-06T19:15:00.000Z",
+      "context": {
+        "type": "playlist",
+        "href": "https://api.spotify.com/v1/playlists/examplemix000000000001",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/playlist/examplemix000000000001"
+        },
+        "uri": "spotify:playlist:examplemix000000000001"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+              },
+              "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+              "id": "demoartist000000000001",
+              "name": "Demo Artist",
+              "type": "artist",
+              "uri": "spotify:artist:demoartist000000000001"
+            }
+          ],
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/examplealbum0000000001"
+          },
+          "href": "https://api.spotify.com/v1/albums/examplealbum0000000001",
+          "id": "examplealbum0000000001",
+          "images": [
+            {
+              "height": 640,
+              "url": "https://images.example.com/example-album-640.jpg",
+              "width": 640
+            },
+            {
+              "height": 300,
+              "url": "https://images.example.com/example-album-300.jpg",
+              "width": 300
+            },
+            {
+              "height": 64,
+              "url": "https://images.example.com/example-album-64.jpg",
+              "width": 64
+            }
+          ],
+          "name": "Example Album",
+          "release_date": "2024-03-01",
+          "release_date_precision": "day",
+          "total_tracks": 10,
+          "type": "album",
+          "uri": "spotify:album:examplealbum0000000001"
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+            },
+            "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+            "id": "demoartist000000000001",
+            "name": "Demo Artist",
+            "type": "artist",
+            "uri": "spotify:artist:demoartist000000000001"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 183000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/demotrack0000000000003"
+        },
+        "href": "https://api.spotify.com/v1/tracks/demotrack0000000000003",
+        "id": "demotrack0000000000003",
+        "is_local": false,
+        "name": "Example Song Three",
+        "track_number": 3,
+        "type": "track",
+        "uri": "spotify:track:demotrack0000000000003"
+      },
+      "played_at": "2026-12-06T18:15:00.000Z",
+      "context": {
+        "type": "collection",
+        "href": "https://api.spotify.com/v1/me/tracks",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/collection/tracks"
+        },
+        "uri": "spotify:user:demo-user:collection"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/demoartist000000000002"
+              },
+              "href": "https://api.spotify.com/v1/artists/demoartist000000000002",
+              "id": "demoartist000000000002",
+              "name": "Example Guest",
+              "type": "artist",
+              "uri": "spotify:artist:demoartist000000000002"
+            }
+          ],
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/examplealbum0000000002"
+          },
+          "href": "https://api.spotify.com/v1/albums/examplealbum0000000002",
+          "id": "examplealbum0000000002",
+          "images": [
+            {
+              "height": 640,
+              "url": "https://images.example.com/another-album-640.jpg",
+              "width": 640
+            },
+            {
+              "height": 300,
+              "url": "https://images.example.com/another-album-300.jpg",
+              "width": 300
+            },
+            {
+              "height": 64,
+              "url": "https://images.example.com/another-album-64.jpg",
+              "width": 64
+            }
+          ],
+          "name": "Another Example Album",
+          "release_date": "2024-03-01",
+          "release_date_precision": "day",
+          "total_tracks": 10,
+          "type": "album",
+          "uri": "spotify:album:examplealbum0000000002"
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+            },
+            "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+            "id": "demoartist000000000001",
+            "name": "Demo Artist",
+            "type": "artist",
+            "uri": "spotify:artist:demoartist000000000001"
+          },
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/demoartist000000000002"
+            },
+            "href": "https://api.spotify.com/v1/artists/demoartist000000000002",
+            "id": "demoartist000000000002",
+            "name": "Example Guest",
+            "type": "artist",
+            "uri": "spotify:artist:demoartist000000000002"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 184000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/demotrack0000000000004"
+        },
+        "href": "https://api.spotify.com/v1/tracks/demotrack0000000000004",
+        "id": "demotrack0000000000004",
+        "is_local": false,
+        "name": "Example Song Four",
+        "track_number": 4,
+        "type": "track",
+        "uri": "spotify:track:demotrack0000000000004"
+      },
+      "played_at": "2026-12-06T17:15:00.000Z",
+      "context": null
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+              },
+              "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+              "id": "demoartist000000000001",
+              "name": "Demo Artist",
+              "type": "artist",
+              "uri": "spotify:artist:demoartist000000000001"
+            }
+          ],
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/examplealbum0000000001"
+          },
+          "href": "https://api.spotify.com/v1/albums/examplealbum0000000001",
+          "id": "examplealbum0000000001",
+          "images": [
+            {
+              "height": 640,
+              "url": "https://images.example.com/example-album-640.jpg",
+              "width": 640
+            },
+            {
+              "height": 300,
+              "url": "https://images.example.com/example-album-300.jpg",
+              "width": 300
+            },
+            {
+              "height": 64,
+              "url": "https://images.example.com/example-album-64.jpg",
+              "width": 64
+            }
+          ],
+          "name": "Example Album",
+          "release_date": "2024-03-01",
+          "release_date_precision": "day",
+          "total_tracks": 10,
+          "type": "album",
+          "uri": "spotify:album:examplealbum0000000001"
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+            },
+            "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+            "id": "demoartist000000000001",
+            "name": "Demo Artist",
+            "type": "artist",
+            "uri": "spotify:artist:demoartist000000000001"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 185000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/demotrack0000000000005"
+        },
+        "href": "https://api.spotify.com/v1/tracks/demotrack0000000000005",
+        "id": "demotrack0000000000005",
+        "is_local": false,
+        "name": "Example Song Five",
+        "track_number": 5,
+        "type": "track",
+        "uri": "spotify:track:demotrack0000000000005"
+      },
+      "played_at": "2026-12-06T16:15:00.000Z",
+      "context": {
+        "type": "album",
+        "href": "https://api.spotify.com/v1/albums/examplealbum0000000001",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/album/examplealbum0000000001"
+        },
+        "uri": "spotify:album:examplealbum0000000001"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+              },
+              "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+              "id": "demoartist000000000001",
+              "name": "Demo Artist",
+              "type": "artist",
+              "uri": "spotify:artist:demoartist000000000001"
+            }
+          ],
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/examplealbum0000000001"
+          },
+          "href": "https://api.spotify.com/v1/albums/examplealbum0000000001",
+          "id": "examplealbum0000000001",
+          "images": [
+            {
+              "height": 640,
+              "url": "https://images.example.com/example-album-640.jpg",
+              "width": 640
+            },
+            {
+              "height": 300,
+              "url": "https://images.example.com/example-album-300.jpg",
+              "width": 300
+            },
+            {
+              "height": 64,
+              "url": "https://images.example.com/example-album-64.jpg",
+              "width": 64
+            }
+          ],
+          "name": "Example Album",
+          "release_date": "2024-03-01",
+          "release_date_precision": "day",
+          "total_tracks": 10,
+          "type": "album",
+          "uri": "spotify:album:examplealbum0000000001"
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+            },
+            "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+            "id": "demoartist000000000001",
+            "name": "Demo Artist",
+            "type": "artist",
+            "uri": "spotify:artist:demoartist000000000001"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 186000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/demotrack0000000000006"
+        },
+        "href": "https://api.spotify.com/v1/tracks/demotrack0000000000006",
+        "id": "demotrack0000000000006",
+        "is_local": false,
+        "name": "Example Song Six",
+        "track_number": 6,
+        "type": "track",
+        "uri": "spotify:track:demotrack0000000000006"
+      },
+      "played_at": "2026-12-06T15:15:00.000Z",
+      "context": {
+        "type": "artist",
+        "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+        },
+        "uri": "spotify:artist:demoartist000000000001"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/demoartist000000000002"
+              },
+              "href": "https://api.spotify.com/v1/artists/demoartist000000000002",
+              "id": "demoartist000000000002",
+              "name": "Example Guest",
+              "type": "artist",
+              "uri": "spotify:artist:demoartist000000000002"
+            }
+          ],
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/examplealbum0000000002"
+          },
+          "href": "https://api.spotify.com/v1/albums/examplealbum0000000002",
+          "id": "examplealbum0000000002",
+          "images": [
+            {
+              "height": 640,
+              "url": "https://images.example.com/another-album-640.jpg",
+              "width": 640
+            },
+            {
+              "height": 300,
+              "url": "https://images.example.com/another-album-300.jpg",
+              "width": 300
+            },
+            {
+              "height": 64,
+              "url": "https://images.example.com/another-album-64.jpg",
+              "width": 64
+            }
+          ],
+          "name": "Another Example Album",
+          "release_date": "2024-03-01",
+          "release_date_precision": "day",
+          "total_tracks": 10,
+          "type": "album",
+          "uri": "spotify:album:examplealbum0000000002"
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/demoartist000000000002"
+            },
+            "href": "https://api.spotify.com/v1/artists/demoartist000000000002",
+            "id": "demoartist000000000002",
+            "name": "Example Guest",
+            "type": "artist",
+            "uri": "spotify:artist:demoartist000000000002"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 187000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/demotrack0000000000007"
+        },
+        "href": "https://api.spotify.com/v1/tracks/demotrack0000000000007",
+        "id": "demotrack0000000000007",
+        "is_local": false,
+        "name": "Example Song Seven",
+        "track_number": 7,
+        "type": "track",
+        "uri": "spotify:track:demotrack0000000000007"
+      },
+      "played_at": "2026-12-06T14:15:00.000Z",
+      "context": {
+        "type": "playlist",
+        "href": "https://api.spotify.com/v1/playlists/privatemix000000000002",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/playlist/privatemix000000000002"
+        },
+        "uri": "spotify:playlist:privatemix000000000002"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/demoartist000000000002"
+              },
+              "href": "https://api.spotify.com/v1/artists/demoartist000000000002",
+              "id": "demoartist000000000002",
+              "name": "Example Guest",
+              "type": "artist",
+              "uri": "spotify:artist:demoartist000000000002"
+            }
+          ],
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/examplealbum0000000002"
+          },
+          "href": "https://api.spotify.com/v1/albums/examplealbum0000000002",
+          "id": "examplealbum0000000002",
+          "images": [
+            {
+              "height": 640,
+              "url": "https://images.example.com/another-album-640.jpg",
+              "width": 640
+            },
+            {
+              "height": 300,
+              "url": "https://images.example.com/another-album-300.jpg",
+              "width": 300
+            },
+            {
+              "height": 64,
+              "url": "https://images.example.com/another-album-64.jpg",
+              "width": 64
+            }
+          ],
+          "name": "Another Example Album",
+          "release_date": "2024-03-01",
+          "release_date_precision": "day",
+          "total_tracks": 10,
+          "type": "album",
+          "uri": "spotify:album:examplealbum0000000002"
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+            },
+            "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+            "id": "demoartist000000000001",
+            "name": "Demo Artist",
+            "type": "artist",
+            "uri": "spotify:artist:demoartist000000000001"
+          },
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/demoartist000000000002"
+            },
+            "href": "https://api.spotify.com/v1/artists/demoartist000000000002",
+            "id": "demoartist000000000002",
+            "name": "Example Guest",
+            "type": "artist",
+            "uri": "spotify:artist:demoartist000000000002"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 184000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/demotrack0000000000004"
+        },
+        "href": "https://api.spotify.com/v1/tracks/demotrack0000000000004",
+        "id": "demotrack0000000000004",
+        "is_local": false,
+        "name": "Example Song Four",
+        "track_number": 4,
+        "type": "track",
+        "uri": "spotify:track:demotrack0000000000004"
+      },
+      "played_at": "2026-12-06T13:15:00.000Z",
+      "context": null
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/demoartist000000000002"
+              },
+              "href": "https://api.spotify.com/v1/artists/demoartist000000000002",
+              "id": "demoartist000000000002",
+              "name": "Example Guest",
+              "type": "artist",
+              "uri": "spotify:artist:demoartist000000000002"
+            }
+          ],
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/examplealbum0000000002"
+          },
+          "href": "https://api.spotify.com/v1/albums/examplealbum0000000002",
+          "id": "examplealbum0000000002",
+          "images": [
+            {
+              "height": 640,
+              "url": "https://images.example.com/another-album-640.jpg",
+              "width": 640
+            },
+            {
+              "height": 300,
+              "url": "https://images.example.com/another-album-300.jpg",
+              "width": 300
+            },
+            {
+              "height": 64,
+              "url": "https://images.example.com/another-album-64.jpg",
+              "width": 64
+            }
+          ],
+          "name": "Another Example Album",
+          "release_date": "2024-03-01",
+          "release_date_precision": "day",
+          "total_tracks": 10,
+          "type": "album",
+          "uri": "spotify:album:examplealbum0000000002"
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/demoartist000000000002"
+            },
+            "href": "https://api.spotify.com/v1/artists/demoartist000000000002",
+            "id": "demoartist000000000002",
+            "name": "Example Guest",
+            "type": "artist",
+            "uri": "spotify:artist:demoartist000000000002"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 188000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/demotrack0000000000008"
+        },
+        "href": "https://api.spotify.com/v1/tracks/demotrack0000000000008",
+        "id": "demotrack0000000000008",
+        "is_local": false,
+        "name": "Example Song Eight",
+        "track_number": 8,
+        "type": "track",
+        "uri": "spotify:track:demotrack0000000000008"
+      },
+      "played_at": "2026-12-06T12:15:00.000Z",
+      "context": null
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+              },
+              "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+              "id": "demoartist000000000001",
+              "name": "Demo Artist",
+              "type": "artist",
+              "uri": "spotify:artist:demoartist000000000001"
+            }
+          ],
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/examplealbum0000000001"
+          },
+          "href": "https://api.spotify.com/v1/albums/examplealbum0000000001",
+          "id": "examplealbum0000000001",
+          "images": [
+            {
+              "height": 640,
+              "url": "https://images.example.com/example-album-640.jpg",
+              "width": 640
+            },
+            {
+              "height": 300,
+              "url": "https://images.example.com/example-album-300.jpg",
+              "width": 300
+            },
+            {
+              "height": 64,
+              "url": "https://images.example.com/example-album-64.jpg",
+              "width": 64
+            }
+          ],
+          "name": "Example Album",
+          "release_date": "2024-03-01",
+          "release_date_precision": "day",
+          "total_tracks": 10,
+          "type": "album",
+          "uri": "spotify:album:examplealbum0000000001"
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/demoartist000000000001"
+            },
+            "href": "https://api.spotify.com/v1/artists/demoartist000000000001",
+            "id": "demoartist000000000001",
+            "name": "Demo Artist",
+            "type": "artist",
+            "uri": "spotify:artist:demoartist000000000001"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 181000,
+        "explicit": false,
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/demotrack0000000000001"
+        },
+        "href": "https://api.spotify.com/v1/tracks/demotrack0000000000001",
+        "id": "demotrack0000000000001",
+        "is_local": false,
+        "name": "Example Song One",
+        "track_number": 1,
+        "type": "track",
+        "uri": "spotify:track:demotrack0000000000001"
+      },
+      "played_at": "2026-12-06T11:15:00.000Z",
+      "context": {
+        "type": "playlist",
+        "href": "https://api.spotify.com/v1/playlists/examplemix000000000001",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/playlist/examplemix000000000001"
+        },
+        "uri": "spotify:playlist:examplemix000000000001"
+      }
+    }
+  ],
+  "next": "https://api.spotify.com/v1/me/player/recently-played?before=1796501700000&limit=50",
+  "cursors": {
+    "after": "1796584500000",
+    "before": "1796501700000"
+  },
+  "limit": 50,
+  "href": "https://api.spotify.com/v1/me/player/recently-played?limit=50"
+}

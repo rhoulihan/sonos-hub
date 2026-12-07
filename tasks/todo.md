@@ -18,15 +18,25 @@ Spec: docs/superpowers/specs/2026-12-06-sonos-hub-design.md
 
 ## Later plans
 - [ ] Plan 2 — reboot resume + scheduler
-- [ ] Plan 3 — Spotify
-- [ ] Plan 4 — PC agent + channels
+- [x] Plan 3 — Spotify, rename, room settings, play modes, stereo pairs, alarms (merged 2026-12-07)
+- [ ] Rack UI — docs/superpowers/plans/2026-12-07-rack-ui.md (next)
+- [ ] Plan 4 — PC agent + channels (starts with the video-sync driver experiment: do browsers delay video for a high-latency audio device? + driver-signing cost)
 - [ ] Plan 5 — Samsung TV dashboard
 
 ## Owner checks (audible — not automated)
 - [ ] Play a Favorite (stream and playlist/album kinds)
-- [ ] Play an http station and an https station
+- [x] Play an http station and an https station (https fixed 2026-12-07: sent as x-rincon-mp3radio://https://…)
 - [ ] Queue: play-from-here, move, remove, clear
 - [ ] Volume changed in the web app shows in the S1 app
+
+## Plan 3 owner checks still open (deferred by the owner, 2026-12-07)
+- [ ] Room settings match the S1 app (bass, treble, loudness, balance, status light, button lock); line-in only on Play:5 / Connect:Amp
+- [ ] Line-in autoplay: set in the S1 app, confirm the hub reads it, then flip AUTOPLAY_VERIFIED
+- [ ] Play modes on a queue; disabled on radio; sleep timer shows in the S1 app
+- [ ] Alarms: S1-made alarm listed; hub Mon/Wed alarm shows those days in S1; on/off, edit, delete; an alarm with an https station plays
+- [ ] Stereo pair two Play:3s and separate (optional)
+- [ ] TV: http://sonos on the Samsung (or a normal browser if it can't load)
+- [ ] Favorite, queue edits, volume-in-S1 (Plan 1 items below)
 
 ## Plan 1 follow-ups (from final review; deferred)
 - [ ] A briefly flaky speaker can stay greyed out up to ~90 s (command readings skip down speakers; only the 60 s reconcile re-probes) — let event-triggered readings probe, or have reconcile ignore the back-off

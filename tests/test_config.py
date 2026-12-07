@@ -43,3 +43,9 @@ def test_log_level_defaults_to_info_and_is_checked(monkeypatch):
     monkeypatch.setenv("SONOS_HUB_LOG_LEVEL", "loud")
     with pytest.raises(ValidationError, match="log level"):
         Settings(_env_file=None)
+
+
+def test_spotify_client_id_defaults_to_empty_and_comes_from_the_environment(monkeypatch):
+    assert Settings(_env_file=None).spotify_client_id == ""
+    monkeypatch.setenv("SONOS_HUB_SPOTIFY_CLIENT_ID", "example-client-id")
+    assert Settings(_env_file=None).spotify_client_id == "example-client-id"

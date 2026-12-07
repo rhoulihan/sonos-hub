@@ -151,7 +151,43 @@ test.describe('transport and volume', () => {
     await expect(card(page, 'Patio')).toContainText('Example FM')
     await expect(button(card(page, 'Patio'), 'Next track')).toBeDisabled()
     await expect(button(card(page, 'Patio'), 'Previous track')).toBeDisabled()
+    await expect(button(card(page, 'Patio'), 'Shuffle')).toBeDisabled()
+    await expect(button(card(page, 'Patio'), 'Repeat off')).toBeDisabled()
+    await expect(button(card(page, 'Patio'), 'Crossfade')).toBeEnabled()
     await expect(button(card(page, 'Living Room'), 'Next track')).toBeEnabled()
+    await expect(button(card(page, 'Living Room'), 'Shuffle')).toBeEnabled()
+  })
+
+  test('shuffle, repeat and crossfade are set on the group', async ({ page, hub }) => {
+    const living = card(page, 'Living Room')
+    await button(living, 'Shuffle').click()
+    await expect(button(living, 'Shuffle')).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(async () => (await hub.groupOf('Den')).shuffle).toBe(true)
+    await button(living, 'Repeat off').click()
+    await button(living, 'Repeat all').click()
+    await expect(button(living, 'Repeat one')).toBeVisible()
+    await expect.poll(async () => (await hub.groupOf('Den')).repeat).toBe('one')
+    expect((await hub.groupOf('Den')).shuffle).toBe(true) // repeat kept it
+    await button(living, 'Crossfade').click()
+    await expect(button(living, 'Crossfade')).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(async () => (await hub.groupOf('Den')).crossfade).toBe(true)
+    expect((await hub.groupOf('Patio')).shuffle).toBe(false) // each group has its own
+  })
+
+  test('a sleep timer shows its time left, and Turn off ends it', async ({ page, hub }) => {
+    const patio = card(page, 'Patio')
+    const lengths = patio.getByRole('group', { name: 'Sleep after' })
+    const left = async () => (await hub.groupOf('Patio')).sleep_remaining_s
+    await button(patio, 'Sleep timer').click()
+    await button(lengths, '30 min').click()
+    await expect(lengths).toBeHidden()
+    await expect(button(patio, 'Sleep timer, 30 min left')).toBeFocused()
+    await expect.poll(left).toBeGreaterThan(29 * 60)
+
+    await button(patio, 'Sleep timer, 30 min left').click()
+    await button(lengths, 'Turn off timer').click()
+    await expect(button(patio, 'Sleep timer')).toBeVisible()
+    await expect.poll(left).toBeNull()
   })
 
   test('the group slider sets the group volume', async ({ page, hub }) => {
@@ -296,6 +332,126 @@ test.describe('music picker', () => {
   })
 })
 
+test.describe('spotify picker', () => {
+  // The FAKE hub is signed in to Spotify as "Demo User", with a placeholder library: playlists
+  // such as Example Mix, albums such as Demo Album, and 75 liked songs (two pages).
+  const spotify = async (page, coordinator) => {
+    await card(page, coordinator).getByRole('link', { name: 'Music' }).click()
+    await page.getByRole('tab', { name: 'Spotify' }).click()
+  }
+  const list = (page, name) => page.getByRole('tabpanel', { name, exact: true })
+  // A tile's name is its title then its subtitle; its ⋯ button's starts "More options for".
+  const tile = (scope, title) => scope.getByRole('button', { name: new RegExp(`^${title}\\b`) })
+
+  test('a playlist plays on the group, then back to Rooms', async ({ page, hub }) => {
+    await spotify(page, 'Living Room')
+    await expect(list(page, 'Recent')).toContainText('Example Mix') // the first list shown
+    await page.getByRole('tab', { name: 'Playlists' }).click()
+    await tile(list(page, 'Playlists'), 'Morning Demo').click()
+
+    await expect(page).toHaveURL(/#\/$/)
+    await expect(card(page, 'Living Room')).toContainText('Morning Demo')
+    expect((await hub.groupOf('Den')).transport).toBe('PLAYING')
+    expect((await hub.groupOf('Patio')).transport).toBe('STOPPED')
+  })
+
+  test('a playlist played from Playlists is the first tile in Recent next time', async ({
+    page,
+  }) => {
+    await spotify(page, 'Patio')
+    await page.getByRole('tab', { name: 'Playlists' }).click()
+    await tile(list(page, 'Playlists'), 'Road Trip Example').click() // in no Recent until now
+    await expect(page).toHaveURL(/#\/$/)
+
+    await spotify(page, 'Patio')
+    const recent = list(page, 'Recent').getByRole('listitem')
+    await expect(recent.first()).toContainText('Road Trip Example')
+    await expect(recent.nth(1)).toContainText('Example Mix') // then what Spotify lists
+  })
+
+  test('Play next queues an album after the song playing, says so, and stays', async ({
+    page,
+    hub,
+  }) => {
+    const patio = await hub.room('Patio')
+    await spotify(page, 'Patio')
+    await page.getByRole('tab', { name: 'Albums' }).click()
+    const albums = list(page, 'Albums')
+    const more = button(albums, 'More options for Demo Album')
+    await more.click()
+    await button(albums.getByRole('group', { name: 'Demo Album' }), 'Play next').click()
+
+    await expect(page.getByRole('status')).toHaveText("Added to Patio's queue")
+    await expect(page).toHaveURL(/#\/pick\//)
+    await expect(more).toBeFocused()
+    await expect(albums.getByRole('group')).toHaveCount(0)
+    const queue = await hub.request('GET', `/api/groups/${patio.uuid}/queue`)
+    expect(queue.map((item) => item.title)).toEqual(['Demo Album'])
+    expect((await hub.groupOf('Patio')).transport).toBe('STOPPED') // queued, not played
+  })
+
+  test('the ⋯ menu closes on a tap outside its tile, Escape, or leaving the tile', async ({
+    page,
+  }) => {
+    await spotify(page, 'Patio')
+    const recent = list(page, 'Recent')
+    const menu = recent.getByRole('group', { name: 'Demo Album' })
+    const more = button(recent, 'More options for Demo Album')
+    await more.click()
+    await expect(menu).toBeVisible()
+    await page.getByText('Plays on Patio').click() // blank space
+    await expect(menu).toHaveCount(0)
+
+    await more.click()
+    await page.keyboard.press('Shift+Tab') // to the tile under the menu
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await expect(more).toBeFocused()
+
+    await more.click()
+    for (let i = 0; i < 4; i += 1) await page.keyboard.press('Tab') // past ⋯, to the next tile
+    await expect(menu).toHaveCount(0)
+
+    await more.click()
+    await page.getByRole('tab', { name: 'Playlists' }).click()
+    await page.getByRole('tab', { name: 'Recent' }).click()
+    await expect(menu).toHaveCount(0)
+  })
+
+  test('search finds by kind, and a result plays', async ({ page }) => {
+    await spotify(page, 'Patio')
+    await page.getByRole('tab', { name: 'Search' }).click()
+    const search = list(page, 'Search')
+    await search.getByLabel('Search Spotify').fill('sessions')
+    await expect(search.getByRole('heading')).toHaveText(['Albums'])
+    await tile(search, 'Placeholder Sessions').click()
+    await expect(page).toHaveURL(/#\/$/)
+    await expect(card(page, 'Patio')).toContainText('Placeholder Sessions')
+  })
+
+  test('Liked: Play Liked Songs first, and Load more shows the rest', async ({ page }) => {
+    await spotify(page, 'Patio')
+    await page.getByRole('tab', { name: 'Liked' }).click()
+    const liked = list(page, 'Liked').getByRole('listitem')
+    await expect(liked).toHaveCount(1 + 50)
+    await expect(liked.first()).toContainText('Play Liked Songs')
+    await button(list(page, 'Liked'), 'Load more').click()
+    await expect(liked).toHaveCount(1 + 75)
+    await expect(liked.last()).toContainText('Demo Song 75')
+    await expect(button(list(page, 'Liked'), 'Load more')).toHaveCount(0)
+  })
+
+  test('signed out of Spotify: a pointer to Settings, not an error', async ({ page, hub }) => {
+    await hub.request('POST', '/api/spotify/logout')
+    await spotify(page, 'Living Room')
+    const music = page.getByRole('tabpanel', { name: 'Spotify' })
+    await expect(music).toContainText("Spotify isn't connected.")
+    await expect(music.getByRole('tab')).toHaveCount(0)
+    await music.getByRole('link', { name: 'Connect it in Settings' }).click()
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused()
+  })
+})
+
 test.describe('queue', () => {
   // The FAKE hub's queues start empty and the public API cannot fill one, so the first GET of
   // Patio's queue is answered here; everything after it goes to the hub.
@@ -366,6 +522,238 @@ test.describe('settings', () => {
       'Patio Connect:Amp · 192.168.1.24',
     ])
     await expect(button(page, 'Discover speakers')).toBeEnabled()
+  })
+
+  test('rename a room: its card on Rooms shows the new name', async ({ page, hub }) => {
+    await settings(page).click()
+    const rooms = page.getByRole('list', { name: 'Rooms' })
+    await button(rooms, 'Rename Patio').click()
+    const field = rooms.getByLabel('New name for Patio')
+    await expect(field).toBeFocused()
+    await field.fill('Garden')
+    await button(rooms, 'Save').click()
+    await expect(page.getByText('Renamed Patio to Garden')).toBeVisible() // the toast
+    await expect(button(rooms, 'Rename Garden')).toBeFocused()
+    expect(await hub.room('Patio')).toBeUndefined()
+    expect((await hub.room('Garden')).online).toBe(true)
+
+    await page.getByRole('navigation').getByRole('link', { name: 'Rooms' }).click()
+    await expect(title(page, 'Garden')).toHaveText('Garden')
+  })
+
+  test('pair two rooms into one stereo pair, then separate them again', async ({ page, hub }) => {
+    const [living, den, kitchen] = await Promise.all(
+      ['Living Room', 'Den', 'Kitchen'].map((name) => hub.room(name)),
+    )
+    // Living Room and Den, the FAKE home's two Play:3s, each on its own.
+    await hub.request('POST', `/api/rooms/${den.uuid}/unjoin`)
+    await hub.request('POST', `/api/rooms/${kitchen.uuid}/unjoin`)
+    await settings(page).click()
+    const rooms = page.getByRole('list', { name: 'Rooms' })
+    await expect(button(rooms, 'Pair Kitchen')).toHaveCount(0) // the only Play:5
+    await button(rooms, 'Pair Living Room').click()
+    const panel = rooms.getByRole('group', { name: 'Pair Living Room' })
+    const partner = panel.getByRole('group', { name: 'Pair with' }).getByRole('radio')
+    await expect(partner).toHaveCount(1)
+    await expect(partner).toBeChecked()
+    await expect(partner).toBeFocused()
+    await expect(panel).toContainText('The pair will be called Living Room')
+
+    await button(panel, 'Pair').click()
+    const question = 'The two speakers will become one room, named after the left speaker'
+    await button(panel.getByRole('group', { name: question }), 'Pair').click()
+    await expect(page.getByText('Paired Living Room and Den')).toBeVisible() // the toast
+    await expect(button(rooms, 'Rename Den')).toHaveCount(0)
+    await expect(button(rooms, 'Rename Living Room')).toBeFocused()
+    await expect(rooms).toContainText('Play:3 · Stereo pair · Online')
+    await expect
+      .poll(async () => (await hub.room('Living Room')).member_uuids)
+      .toEqual([living.uuid, den.uuid])
+    expect(await hub.room('Den')).toBeUndefined()
+
+    // Renamed as one, both its speakers take the name: separated, Den gets its own back.
+    await hub.request('POST', `/api/rooms/${living.uuid}/name`, { name: 'Library' })
+    await button(rooms, 'Separate Library').click()
+    await button(rooms, 'Separate').click()
+    await expect(page.getByText('Library is two rooms again')).toBeVisible()
+    await expect(button(rooms, 'Rename Den')).toBeVisible()
+    await expect(button(rooms, 'Rename Library')).toBeFocused()
+    await expect.poll(async () => (await hub.room('Den'))?.member_uuids).toEqual([den.uuid])
+    expect((await hub.room('Library')).stereo_pair).toBe(false)
+  })
+
+  test("room settings reach the room's speaker; only a speaker with a line-in shows one", async ({
+    page,
+    hub,
+  }) => {
+    const patio = await hub.room('Patio') // a Connect:Amp: it has a line-in
+    const den = await hub.room('Den') // a Play:3: it has none
+    const read = (room) => hub.request('GET', `/api/rooms/${room.uuid}/settings`)
+    await settings(page).click()
+    const rooms = page.getByRole('list', { name: 'Rooms' })
+    await button(rooms, 'Settings for Patio').click()
+    const sheet = page.getByRole('dialog', { name: 'Patio settings' })
+    const bass = sheet.getByRole('slider', { name: 'Bass' })
+    await expect(bass).toHaveValue('0')
+
+    await bass.fill('4')
+    await expect.poll(async () => (await read(patio)).bass).toBe(4)
+    await sheet.getByRole('slider', { name: 'Balance' }).fill('-30')
+    await expect.poll(async () => (await read(patio)).balance).toBe(-30)
+    await sheet.getByRole('switch', { name: 'Loudness' }).click()
+    await expect.poll(async () => (await read(patio)).loudness).toBe(false)
+    await button(sheet, 'Reset').click()
+    await expect.poll(async () => [(await read(patio)).bass, (await read(patio)).balance]).toEqual([
+      0, 0,
+    ])
+    await expect(bass).toHaveValue('0')
+
+    await sheet.getByRole('slider', { name: 'Source level' }).fill('7')
+    await expect.poll(async () => (await read(patio)).line_in.level).toBe(7)
+    // Autoplay's rows show only while the hub offers it (gateway.AUTOPLAY_VERIFIED), as its read
+    // says: until its Source is checked against the Sonos app, its fields are null.
+    const offered = (await read(patio)).line_in.autoplay_include_linked !== null
+    await expect(sheet.getByLabel('Autoplay room')).toHaveCount(offered ? 1 : 0)
+
+    await button(sheet, 'Done').click()
+    await expect(sheet).toBeHidden()
+    await expect(button(rooms, 'Settings for Patio')).toBeFocused()
+
+    await button(rooms, 'Settings for Den').click()
+    const denSheet = page.getByRole('dialog', { name: 'Den settings' })
+    await expect(denSheet.getByRole('slider', { name: 'Treble' })).toHaveValue('0')
+    await expect(denSheet.getByRole('heading', { name: 'Line-in' })).toHaveCount(0)
+    expect((await read(den)).line_in).toBeNull()
+  })
+
+  test('Spotify: disconnect once confirmed, then connect again with the pasted address', async ({
+    page,
+    hub,
+  }) => {
+    // The FAKE hub's Open Spotify link goes straight to the address Spotify would send the browser
+    // back to, where nothing answers: answered here, in place of the browser's error page.
+    await page
+      .context()
+      .route('http://127.0.0.1:8888/**', (route) =>
+        route.fulfill({ contentType: 'text/html', body: '<title>Not found</title>' }),
+      )
+    const connected = async () => (await hub.request('GET', '/api/spotify/status')).connected
+    await settings(page).click()
+    const spotify = page.locator('section', {
+      has: page.getByRole('heading', { name: 'Spotify', exact: true }),
+    })
+    await expect(spotify).toContainText(
+      /Connected as Demo User · reconnect by [A-Z][a-z]+ \d{1,2}, \d{4}/,
+    )
+
+    await button(spotify, 'Disconnect').click()
+    await expect(spotify).toContainText('Disconnect Spotify?')
+    await button(spotify, 'Disconnect').click()
+    await expect(spotify).toContainText('Not connected')
+    await expect(button(spotify, 'Connect')).toBeFocused()
+    expect(await connected()).toBe(false)
+
+    await button(spotify, 'Connect').click()
+    const open = spotify.getByRole('link', { name: 'Open Spotify' })
+    await expect(open).toBeFocused()
+    const [tab] = await Promise.all([page.context().waitForEvent('page'), open.click()])
+    await tab.waitForLoadState()
+    const address = tab.url() // as copied from its address bar
+    expect(address).toMatch(/^http:\/\/127\.0\.0\.1:8888\/callback\?code=/)
+    await tab.close()
+
+    const box = spotify.getByLabel('Address from the error page')
+    await box.fill('not an address')
+    await button(spotify, 'Finish connecting').click()
+    await expect(box).toHaveAttribute('aria-invalid', 'true')
+    await expect(box).toBeFocused()
+    await expect(spotify).toContainText("That isn't the address Spotify sent you to.")
+    expect(await connected()).toBe(false)
+
+    await box.fill(address)
+    await button(spotify, 'Finish connecting').click()
+    await expect(page.getByText('Connected as Demo User', { exact: true })).toBeVisible() // toast
+    await expect(spotify).toContainText('Connected as Demo User · reconnect by')
+    await expect(box).toBeHidden()
+    await expect(button(spotify, 'Reconnect')).toBeFocused()
+    expect(await connected()).toBe(true)
+  })
+
+  test('alarms: turn one on, add one, change it, then delete it once confirmed', async ({
+    page,
+    hub,
+  }) => {
+    const alarms = async () => {
+      const reply = await hub.request('GET', '/api/alarms')
+      expect(reply.unreadable).toBe(0)
+      return reply.alarms
+    }
+    await settings(page).click()
+    const list = page.getByRole('list', { name: 'Alarms' })
+    // The FAKE hub's placeholder alarms: a weekday favorite, and a weekend chime that is off.
+    await expect(list.getByRole('listitem')).toHaveCount(2)
+    await expect(list.getByRole('listitem').first()).toContainText(
+      '07:00 Living Room · Weekdays Morning Jazz · Volume 20 · 1 hour',
+    )
+    await expect(page.getByText('they go off even when the hub is off')).toBeVisible()
+
+    const patio = list.getByRole('switch', { name: 'Alarm at 08:30 in Patio' })
+    await expect(patio).not.toBeChecked()
+    // Changed elsewhere (as in the Sonos app) since the page read it: the switch keeps that.
+    const [, weekend] = await alarms()
+    await hub.request('PUT', `/api/alarms/${weekend.id}`, { ...weekend, volume: 40 })
+    await patio.click()
+    await expect(patio).toBeChecked()
+    await expect.poll(async () => (await alarms())[1].enabled).toBe(true)
+    expect((await alarms())[1].volume).toBe(40)
+
+    await button(page, 'Add alarm').click()
+    const form = page.getByRole('form', { name: 'New alarm' })
+    await expect(form.getByLabel('Time')).toBeFocused()
+    // Each day a touch target, on a 360 px phone and on wider screens.
+    for (const width of [360, 390, 412, 1024]) {
+      await page.setViewportSize({ width, height: 800 })
+      const days = form.getByRole('group', { name: 'Days' }).locator('[data-day]')
+      for (const box of await Promise.all((await days.all()).map((d) => d.boundingBox()))) {
+        expect(box.width, `a day at ${width} px`).toBeGreaterThanOrEqual(44)
+      }
+    }
+    await form.getByLabel('Time').fill('06:15')
+    await form.getByLabel('Room', { exact: true }).selectOption({ label: 'Kitchen' })
+    await button(form, 'Weekends').click()
+    await expect(form).toContainText('Goes off on weekends')
+    await form.getByLabel('Music').selectOption({ label: 'Example Radio' })
+    await form.getByLabel('Plays for').selectOption({ label: 'Until stopped' })
+    await button(form, 'Add').click()
+    await expect(page.getByText('Added an alarm at 06:15')).toBeVisible() // the toast
+    const edit = button(list, 'Edit the alarm at 06:15 in Kitchen')
+    await expect(edit).toBeFocused()
+    const kitchen = await hub.room('Kitchen')
+    expect((await alarms())[0]).toEqual({
+      id: 3,
+      room_uuid: kitchen.uuid,
+      start: '06:15',
+      days: ['SA', 'SU'],
+      enabled: true,
+      volume: 20,
+      include_linked: false,
+      source: { kind: 'favorite', id: 'FV:2/2', title: 'Example Radio' },
+      duration: null,
+    })
+
+    await edit.click()
+    const editing = page.getByRole('form', { name: 'Edit the alarm at 06:15' })
+    await expect(editing.getByLabel('Music')).toHaveValue('favorite:FV:2/2')
+    await editing.getByLabel('Volume').fill('35')
+    await button(editing, 'Save').click()
+    await expect(page.getByText('Saved the alarm at 06:15')).toBeVisible()
+    await expect.poll(async () => (await alarms())[0].volume).toBe(35)
+    await expect(list.getByRole('listitem').first()).toContainText('Volume 35')
+
+    await button(list, 'Delete the alarm at 06:15 in Kitchen').click()
+    await button(list, 'Delete').click()
+    await expect(list.getByRole('listitem')).toHaveCount(2)
+    expect((await alarms()).map((a) => a.id)).toEqual([1, 2])
   })
 
   test('a station URL the hub refuses is flagged on its field', async ({ page, hub }) => {

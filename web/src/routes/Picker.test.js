@@ -13,6 +13,8 @@ vi.mock('../lib/api.js', async (importOriginal) => ({
   getStations: vi.fn(),
   playFavorite: vi.fn(),
   playStation: vi.fn(),
+  getSpotifyList: vi.fn(),
+  playSpotify: vi.fn(),
 }))
 
 const FAVORITES = [
@@ -23,6 +25,14 @@ const STATIONS = [
   { id: 7, name: 'Example FM', url: 'http://example.com/s', logo_url: 'http://example.com/l.png' },
   { id: 8, name: 'Test FM', url: 'http://example.com/t', logo_url: null },
 ]
+
+const MIX = {
+  uri: 'spotify:playlist:example000000000000001',
+  kind: 'playlist',
+  title: 'Example Mix',
+  subtitle: 'Demo User',
+  art_url: null,
+}
 
 let target
 let component
@@ -60,6 +70,8 @@ beforeEach(() => {
   api.getStations.mockReset().mockResolvedValue(STATIONS)
   api.playFavorite.mockReset().mockResolvedValue(null)
   api.playStation.mockReset().mockResolvedValue(null)
+  api.getSpotifyList.mockReset().mockResolvedValue({ items: [MIX], next_offset: null })
+  api.playSpotify.mockReset().mockResolvedValue(null)
 })
 
 /** Leave the page, as navigating away does. */
@@ -158,6 +170,57 @@ describe('radio', () => {
     click(tab('Radio'))
     expect(panel('Radio').textContent).toContain('No radio stations yet')
     expect(panel('Radio').querySelector('a').getAttribute('href')).toBe('#/settings')
+  })
+})
+
+describe('spotify', () => {
+  const spotifyTile = (title) =>
+    [...panel('Spotify').querySelectorAll('li')].find((li) => li.textContent.includes(title))
+  const sources = () => target.querySelectorAll('[role=tablist][aria-label=Sources] > [role=tab]')
+
+  test('the third tab; Spotify is asked nothing until it is opened, then once', async () => {
+    await render()
+    expect([...sources()].map((t) => t.textContent.trim())).toEqual([
+      'Favorites',
+      'Radio',
+      'Spotify',
+    ])
+    expect(panel('Spotify').hidden).toBe(true)
+    expect(api.getSpotifyList).not.toHaveBeenCalled()
+
+    click(tab('Spotify'))
+    await settle()
+    expect(tab('Spotify').getAttribute('aria-selected')).toBe('true')
+    expect(panel('Spotify').hidden).toBe(false)
+    expect(panel('Favorites').hidden).toBe(true)
+    expect(api.getSpotifyList).toHaveBeenCalledExactlyOnceWith('recent', 0)
+    expect(spotifyTile('Example Mix')).toBeDefined()
+
+    click(tab('Favorites'))
+    click(tab('Spotify'))
+    await settle()
+    expect(api.getSpotifyList).toHaveBeenCalledOnce() // kept while the picker is open
+  })
+
+  test('a tile plays on the group, then goes back to Rooms', async () => {
+    await render('PAT')
+    click(tab('Spotify'))
+    await settle()
+    click(spotifyTile('Example Mix').querySelector('button'))
+    await settle()
+    expect(api.playSpotify).toHaveBeenCalledWith('PAT', MIX, 'replace')
+    expect(location.hash).toBe('#/')
+  })
+
+  test("queueing names the group's coordinator", async () => {
+    await render('LR')
+    click(tab('Spotify'))
+    await settle()
+    click(spotifyTile('Example Mix').querySelector('[aria-label="More options for Example Mix"]'))
+    click(tile(spotifyTile('Example Mix'), 'Play next'))
+    await settle()
+    expect(api.playSpotify).toHaveBeenCalledWith('LR', MIX, 'next')
+    expect(toast()).toBe("Added to Living Room's queue")
   })
 })
 

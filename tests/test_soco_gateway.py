@@ -3,35 +3,56 @@ the down-speaker back-off and event subscriptions."""
 
 import asyncio
 import logging
+import threading
 import time
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlparse
 
 import pytest
 import soco
 import soco.events
-from requests.exceptions import ConnectTimeout
+from requests.exceptions import ConnectTimeout, HTTPError, ReadTimeout
 from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 
-from sonos_hub import soco_events, soco_gateway, soco_library
+from sonos_hub import gateway as gateway_module
+from sonos_hub import soco_alarms, soco_events, soco_gateway, soco_library
 from sonos_hub.config import Settings
 from sonos_hub.gateway import (
+    CannotPair,
+    InvalidAlarm,
     NotSupported,
+    PartlyRenamed,
     SonosGateway,
     SpeakerError,
     SpeakerUnreachable,
+    StillAdding,
     UnknownItem,
     UnknownRoom,
 )
 from sonos_hub.main import build_gateway
-from sonos_hub.model import Group, Room, Track
+from sonos_hub.model import (
+    WEEK,
+    Alarm,
+    AlarmList,
+    AlarmSource,
+    Group,
+    LineIn,
+    Room,
+    RoomSettings,
+    Separated,
+    Track,
+)
 from sonos_hub.soco_events import SERVICES
 from sonos_hub.soco_gateway import (
     DOWN_S,
     SocoGateway,
     TopologyGroup,
     TopologyMember,
+    lists_line_in,
     parse_zone_group_state,
 )
 from sonos_hub.state_hub import StateHub
@@ -52,10 +73,15 @@ BRIDGE_ROW = (BRIDGE, "192.168.1.26", "BRIDGE", "Sonos Bridge")
 ROWS = {row[0]: row for row in [*HOME, BRIDGE_ROW]}
 IP = {uuid: row[1] for uuid, row in ROWS.items()}
 INVISIBLE = ' Invisible="1"'
+PAIR = f' ChannelMapSet="{KITCHEN}:LF,LF;{KITCHEN_R}:RF,RF"'  # on both speakers of a stereo pair
+ICON = "x-rincon-roomicon:living"  # a speaker's room icon, as GetZoneAttributes reports it
 
 
-def _member(uuid: str, attrs: str = "", inner: str = "", tag: str = "ZoneGroupMember") -> str:
-    _, ip, name, _ = ROWS[uuid]
+def _member(
+    uuid: str, attrs: str = "", inner: str = "", tag: str = "ZoneGroupMember", name: str = ""
+) -> str:
+    _, ip, row_name, _ = ROWS[uuid]
+    name = name or row_name
     location = f"http://{ip}:1400/xml/device_description.xml"
     return f'<{tag} UUID="{uuid}" Location="{location}" ZoneName="{name}"{attrs}>{inner}</{tag}>'
 
@@ -72,6 +98,16 @@ TOPOLOGY = _zgs(
     (PATIO, _member(PATIO)),
 )
 NO_TRACK = dict.fromkeys(("title", "artist", "album", "album_art", "position", "uri"), "")
+# A real Play:3's device description (no line-in), and the service a speaker with one also lists.
+PLAY3_DESCRIPTION = (
+    Path(__file__).parent / "fixtures" / "device_description_play3.xml"
+).read_text()
+AUDIO_IN_SERVICE = (
+    "<service><serviceType>urn:schemas-upnp-org:service:AudioIn:1</serviceType>"
+    "<serviceId>urn:upnp-org:serviceId:AudioIn</serviceId>"
+    "<controlURL>/AudioIn/Control</controlURL><eventSubURL>/AudioIn/Event</eventSubURL>"
+    "<SCPDURL>/xml/AudioIn1.xml</SCPDURL></service>"
+)
 
 
 class FakeSubscription:
@@ -123,15 +159,49 @@ class FakeZone:
     """
 
     def __init__(
-        self, online: bool = True, topology: str = "", model: str = "", uid: str = ""
+        self,
+        online: bool = True,
+        topology: str = "",
+        model: str = "",
+        uid: str = "",
+        name: str = "",
     ) -> None:
         self.online, self.topology, self.model, self.uid_value = online, topology, model, uid
+        self.zone_name, self.icon, self.configuration = name, ICON, "1"
         self.volume_value, self.muted, self.group_volume = 20, False, 20
         self.transport, self.track, self.media = "STOPPED", NO_TRACK, {"uri": "", "channel": ""}
+        # Room settings as the speaker keeps them: UPnP's strings, by the name of its reply.
+        self.settings = {
+            "CurrentBass": "0",
+            "CurrentTreble": "0",
+            "CurrentLoudness": "1",
+            "LF": "100",  # each channel's volume: SoCo's balance
+            "RF": "100",
+            "CurrentLEDState": "On",
+            "CurrentButtonLockState": "Off",
+            "CurrentName": "Audio Component",  # the line-in's name and icon
+            "CurrentIcon": "AudioComponent",
+            "CurrentLeftLineInLevel": "4",
+            "CurrentRightLineInLevel": "4",
+            "RoomUUID": "",  # autoplay: off
+            "CurrentVolume": "50",
+            "UseVolume": "0",
+            "IncludeLinkedZones": "0",
+        }
+        self.line_in = False  # whether its device description lists AudioIn (a line-in socket)
+        # Its group's play modes, kept by AVTransport while it leads one: UPnP's strings.
+        self.modes = {
+            "PlayMode": "NORMAL",
+            "CrossfadeMode": "0",
+            "RemainingSleepTimerDuration": "",  # no sleep timer
+        }
+        self.modes_asked: list[tuple[str, object]] = []  # play modes read, with their args
         self.calls: list[str] = []
         self.sent: list[tuple[str, object]] = []  # commands that went through, with their args
+        self.asked: list[tuple[str, object]] = []  # settings read, with their args
         self.refuse: dict[str, Exception] = {}
         self.info_timeouts: list[object] = []
+        self.description_timeouts: list[object] = []
         self.subscriptions: list[FakeSubscription] = []
         # Actions take SoCo's explicit argument list; a call without one would make real SoCo
         # fetch the service description first, outside REQUEST_TIMEOUT.
@@ -142,7 +212,38 @@ class FakeZone:
             subscribe=partial(self._subscribe, "zoneGroupTopology"),
         )
         self.renderingControl = SimpleNamespace(
-            subscribe=partial(self._subscribe, "renderingControl")
+            subscribe=partial(self._subscribe, "renderingControl"),
+            GetBass=partial(self._ask, "GetBass", ["CurrentBass"]),
+            GetTreble=partial(self._ask, "GetTreble", ["CurrentTreble"]),
+            GetLoudness=partial(self._ask, "GetLoudness", ["CurrentLoudness"]),
+            GetVolume=self._channel_volume,
+            SetBass=partial(self._keep, "SetBass", {"DesiredBass": "CurrentBass"}),
+            SetTreble=partial(self._keep, "SetTreble", {"DesiredTreble": "CurrentTreble"}),
+            SetLoudness=partial(self._keep, "SetLoudness", {"DesiredLoudness": "CurrentLoudness"}),
+            SetVolume=self._set_channel_volume,
+        )
+        self.audioIn = SimpleNamespace(
+            GetAudioInputAttributes=partial(
+                self._ask_line_in, "GetAudioInputAttributes", ["CurrentName", "CurrentIcon"]
+            ),
+            SetAudioInputAttributes=partial(
+                self._keep_line_in,
+                "SetAudioInputAttributes",
+                {"DesiredName": "CurrentName", "DesiredIcon": "CurrentIcon"},
+            ),
+            GetLineInLevel=partial(
+                self._ask_line_in,
+                "GetLineInLevel",
+                ["CurrentLeftLineInLevel", "CurrentRightLineInLevel"],
+            ),
+            SetLineInLevel=partial(
+                self._keep_line_in,
+                "SetLineInLevel",
+                {
+                    "DesiredLeftLineInLevel": "CurrentLeftLineInLevel",
+                    "DesiredRightLineInLevel": "CurrentRightLineInLevel",
+                },
+            ),
         )
         self.groupRenderingControl = SimpleNamespace(
             SnapshotGroupVolume=lambda args: self._call("SnapshotGroupVolume", True),
@@ -154,7 +255,134 @@ class FakeZone:
         self.avTransport = SimpleNamespace(
             **{a: partial(self._send, a) for a in ("Play", "Pause", "Next", "Previous")},
             subscribe=partial(self._subscribe, "avTransport"),
+            # Each read's reply has its other values too, as a Play:3's has.
+            GetTransportSettings=partial(
+                self._ask_mode, "GetTransportSettings", "PlayMode", RecQualityMode="NOT_IMPLEMENTED"
+            ),
+            GetCrossfadeMode=partial(self._ask_mode, "GetCrossfadeMode", "CrossfadeMode"),
+            GetRemainingSleepTimerDuration=partial(
+                self._ask_mode,
+                "GetRemainingSleepTimerDuration",
+                "RemainingSleepTimerDuration",
+                CurrentSleepTimerGeneration="0",
+            ),
+            SetPlayMode=partial(self._keep_mode, "SetPlayMode", "NewPlayMode", "PlayMode"),
+            SetCrossfadeMode=partial(
+                self._keep_mode, "SetCrossfadeMode", "CrossfadeMode", "CrossfadeMode"
+            ),
+            ConfigureSleepTimer=partial(
+                self._keep_mode,
+                "ConfigureSleepTimer",
+                "NewSleepTimerDuration",
+                "RemainingSleepTimerDuration",
+            ),
         )
+        self.deviceProperties = SimpleNamespace(
+            GetZoneAttributes=lambda args: self._call(
+                "GetZoneAttributes",
+                {
+                    "CurrentZoneName": self.zone_name,
+                    "CurrentIcon": self.icon,
+                    "CurrentConfiguration": self.configuration,
+                },
+            ),
+            SetZoneAttributes=self._set_zone_attributes,
+            # Stereo pairs: sent to the left speaker, as SoCo's create_stereo_pair and
+            # separate_stereo_pair send them.
+            AddBondedZones=partial(self._send, "AddBondedZones"),
+            RemoveBondedZones=partial(self._send, "RemoveBondedZones"),
+            GetLEDState=partial(self._ask, "GetLEDState", ["CurrentLEDState"]),
+            SetLEDState=partial(self._keep, "SetLEDState", {"DesiredLEDState": "CurrentLEDState"}),
+            GetButtonLockState=partial(self._ask, "GetButtonLockState", ["CurrentButtonLockState"]),
+            SetButtonLockState=partial(
+                self._keep,
+                "SetButtonLockState",
+                {"DesiredButtonLockState": "CurrentButtonLockState"},
+            ),
+            # The autoplay actions echo their Source argument, cut to 4 characters, as S1 does.
+            GetAutoplayRoomUUID=partial(self._ask_autoplay, "GetAutoplayRoomUUID", ["RoomUUID"]),
+            SetAutoplayRoomUUID=partial(
+                self._keep, "SetAutoplayRoomUUID", {"RoomUUID": "RoomUUID"}
+            ),
+            GetAutoplayVolume=partial(self._ask_autoplay, "GetAutoplayVolume", ["CurrentVolume"]),
+            SetAutoplayVolume=partial(self._keep, "SetAutoplayVolume", {"Volume": "CurrentVolume"}),
+            GetUseAutoplayVolume=partial(self._ask_autoplay, "GetUseAutoplayVolume", ["UseVolume"]),
+            SetUseAutoplayVolume=partial(
+                self._keep, "SetUseAutoplayVolume", {"UseVolume": "UseVolume"}
+            ),
+            GetAutoplayLinkedZones=partial(
+                self._ask_autoplay, "GetAutoplayLinkedZones", ["IncludeLinkedZones"]
+            ),
+            SetAutoplayLinkedZones=partial(
+                self._keep, "SetAutoplayLinkedZones", {"IncludeLinkedZones": "IncludeLinkedZones"}
+            ),
+        )
+
+    def _ask(self, action: str, keys: list[str], args: list[tuple[str, object]]) -> dict:
+        """A settings read: `keys` of `settings`, as SoCo gives a reply (every value a string)."""
+        self._call(action, None)
+        self.asked.append((action, args))
+        return {key: self.settings[key] for key in keys}
+
+    def _ask_mode(
+        self, action: str, key: str, args: list[tuple[str, object]], **others: str
+    ) -> dict:
+        """A play mode read: `key` of `modes`, with the reply's `others`."""
+        self._call(action, None)
+        self.modes_asked.append((action, args))
+        return {key: self.modes[key], **others}
+
+    def _keep_mode(self, action: str, arg: str, key: str, args: list[tuple[str, object]]) -> bool:
+        """A play mode write: argument `arg` is kept, as a string, as `modes[key]`."""
+        self._send(action, args)
+        self.modes[key] = str(dict(args)[arg])
+        return True
+
+    def _ask_autoplay(self, action: str, keys: list[str], args: list[tuple[str, object]]) -> dict:
+        return self._ask(action, keys, args) | {"Source": str(dict(args).get("Source", ""))[:4]}
+
+    def _ask_line_in(self, action: str, keys: list[str], args: list[tuple[str, object]]) -> dict:
+        self._no_line_in(action)
+        return self._ask(action, keys, args)
+
+    def _keep(self, action: str, kept: dict[str, str], args: list[tuple[str, object]]) -> bool:
+        """A settings write: each argument named in `kept` is kept, as a string, in `settings`."""
+        self._send(action, args)
+        for arg, value in args:
+            if arg in kept:
+                self.settings[kept[arg]] = str(value)
+        return True
+
+    def _keep_line_in(self, action: str, kept: dict[str, str], args) -> bool:
+        self._no_line_in(action)
+        return self._keep(action, kept, args)
+
+    def _no_line_in(self, action: str) -> None:
+        """A speaker without AudioIn has no such service: the hub must never ask it."""
+        if not self.line_in:
+            self.calls.append(action)
+            raise NotSupportedException(f"{action}: no AudioIn service")
+
+    def _channel_volume(self, args: list[tuple[str, object]]) -> dict:
+        self._call("GetVolume", None)
+        self.asked.append(("GetVolume", args))
+        return {"CurrentVolume": self.settings[str(dict(args)["Channel"])]}
+
+    def _set_channel_volume(self, args: list[tuple[str, object]]) -> bool:
+        self._send("SetVolume", args)
+        values = dict(args)
+        self.settings[str(values["Channel"])] = str(values["DesiredVolume"])
+        return True
+
+    def description(self, timeout: object) -> SimpleNamespace:
+        """Its /xml/device_description.xml, as requests.get gives it: the Play:3's real one,
+        with the AudioIn service a speaker with a line-in socket lists."""
+        self._call("device_description.xml", None)
+        self.description_timeouts.append(timeout)
+        xml = PLAY3_DESCRIPTION
+        if self.line_in:  # first in the top-level device's services, as a Play:5 lists it
+            xml = xml.replace("<serviceList>", "<serviceList>" + AUDIO_IN_SERVICE, 1)
+        return SimpleNamespace(status_code=200, content=xml.encode(), raise_for_status=lambda: None)
 
     def _call(self, action: str, result):
         self.calls.append(action)
@@ -179,6 +407,11 @@ class FakeZone:
     def _send(self, action: str, args: object):
         self._call(action, None)
         self.sent.append((action, args))
+        return True
+
+    def _set_zone_attributes(self, args: list[tuple[str, str]]):
+        self._send("SetZoneAttributes", args)
+        self.zone_name = dict(args)["DesiredZoneName"]
         return True
 
     @property
@@ -225,8 +458,22 @@ class FakeZone:
 def network(monkeypatch):
     """IP -> FakeZone. An IP without a registered zone behaves like an unplugged speaker."""
     zones: dict[str, FakeZone] = {}
+
+    def zone_at(ip: str) -> FakeZone:
+        zone = zones.setdefault(ip, FakeZone(False))
+        zone.ip_address = ip  # as SoCo has it
+        return zone
+
     for module in (soco_gateway, soco_events):
-        monkeypatch.setattr(module, "SoCo", lambda ip: zones.setdefault(ip, FakeZone(False)))
+        monkeypatch.setattr(module, "SoCo", zone_at)
+
+    def http_get(url: str, timeout: object = None) -> SimpleNamespace:
+        """The one plain HTTP request the gateway makes: a speaker's device description."""
+        parts = urlparse(url)
+        assert (parts.port, parts.path) == (1400, "/xml/device_description.xml"), url
+        return zone_at(parts.hostname or "").description(timeout)
+
+    monkeypatch.setattr("requests.get", http_get)
     # SocoGateway sets these process-wide; restore them after the test.
     monkeypatch.setattr(soco.config, "REQUEST_TIMEOUT", soco.config.REQUEST_TIMEOUT)
     monkeypatch.setattr(soco.config, "EVENT_LISTENER_PORT", soco.config.EVENT_LISTENER_PORT)
@@ -248,33 +495,51 @@ def _gateway(
     network, known=HOME, topology=TOPOLOGY, offline=frozenset(), clock=time.monotonic
 ) -> SocoGateway:
     """A gateway loaded with `known` (also its store rows); `offline` uuids don't answer."""
-    for uuid, ip, _, model in known:
-        network[ip] = FakeZone(uuid not in offline, topology, model, uuid)
+    for uuid, ip, name, model in known:
+        network[ip] = FakeZone(uuid not in offline, topology, model, uuid, name)
     gateway = SocoGateway(1401, lambda: list(known), clock)
     gateway.load([(uuid, ip) for uuid, ip, _, _ in known])
     return gateway
 
 
 def test_parse_zone_group_state():
-    pair = f' ChannelMapSet="{KITCHEN}:LF,LF;{KITCHEN_R}:RF,RF"'
     satellite = _member(KITCHEN_R, INVISIBLE, tag="Satellite")
     xml = _zgs(
         (PATIO, _member(PATIO)),
         (BRIDGE, _member(BRIDGE, INVISIBLE)),
-        (DEN, _member(KITCHEN, pair) + _member(DEN, inner=satellite)),
+        (DEN, _member(KITCHEN, PAIR) + _member(DEN, inner=satellite)),
     )
     assert parse_zone_group_state(xml) == [
         TopologyGroup(
             DEN,
             (
                 TopologyMember(DEN, "192.168.1.22", "Den", True),
-                TopologyMember(KITCHEN, "192.168.1.23", "Kitchen", True),
+                TopologyMember(
+                    KITCHEN, "192.168.1.23", "Kitchen", True, (KITCHEN, KITCHEN_R), True
+                ),
                 TopologyMember(KITCHEN_R, "192.168.1.25", "Kitchen", False),
             ),
         ),
         TopologyGroup(PATIO, (TopologyMember(PATIO, "192.168.1.24", "Patio", True),)),
         TopologyGroup(BRIDGE, (TopologyMember(BRIDGE, "192.168.1.26", "BRIDGE", False),)),
     ]
+
+
+@pytest.mark.parametrize(
+    ("channels", "stereo_pair"),
+    [
+        (f"{KITCHEN}:LF,LF;{KITCHEN_R}:RF,RF", True),  # a stereo pair
+        (f"{KITCHEN}:RF,RF;{KITCHEN_R}:LF,LF", True),  # one, the other way round
+        (f"{KITCHEN}:LF,LF;{KITCHEN_R}:RF,RF;{BRIDGE}:SW,SW", True),  # one with a Sub
+        (f"{KITCHEN}:LF,RF;{KITCHEN_R}:SW,SW", False),  # a speaker and its Sub
+        (f"{KITCHEN}:LF,LF", False),  # half a map
+    ],
+)
+def test_a_channel_map_with_a_left_and_a_right_speaker_is_a_stereo_pair(channels, stereo_pair):
+    xml = _zgs((KITCHEN, _member(KITCHEN, f' ChannelMapSet="{channels}"')))
+    (member,) = parse_zone_group_state(xml)[0].members
+    assert member.pair_uuids == tuple(c.split(":")[0] for c in channels.split(";"))
+    assert member.stereo_pair is stereo_pair
 
 
 def test_snapshot_reads_rooms_and_groups(network):
@@ -301,8 +566,8 @@ def test_snapshot_reads_rooms_and_groups(network):
         "Song", "Band", None, "http://192.168.1.21:1400/getaa?u=x", "x-file-cifs://nas/song.mp3"
     )
     assert state.groups == (
-        Group(LIVING, (LIVING, DEN, KITCHEN), "PLAYING", song, 31),
-        Group(PATIO, (PATIO,), "STOPPED", Track(station="Example FM"), 20),
+        Group(LIVING, (LIVING, DEN, KITCHEN), "PLAYING", song, 31, False, "off", False, None),
+        Group(PATIO, (PATIO,), "STOPPED", Track(station="Example FM"), 20, False, "off", False),
     )
     assert den.info_timeouts == [3]  # the device-description fetch is bounded too
     assert "GetTransportInfo" not in den.calls  # only coordinators are asked about playback
@@ -409,7 +674,9 @@ def test_unreadable_playback_leaves_the_room_online_and_its_group_idle(network, 
     network[IP[LIVING]].refuse["GetPositionInfo"] = error  # SoCo's get_current_track_info
     state = gateway.snapshot()
     assert state.rooms[LIVING].online and state.rooms[LIVING].volume == 20
-    assert state.groups[0] == Group(LIVING, (LIVING, DEN, KITCHEN), "STOPPED", Track(), 0)
+    # Its play modes are reads of their own, and read as usual.
+    idle = Group(LIVING, (LIVING, DEN, KITCHEN), "STOPPED", Track(), 0, False, "off", False)
+    assert state.groups[0] == idle
     assert state.groups[1].coordinator_uuid == PATIO  # the rest of the house is read as usual
 
 
@@ -798,6 +1065,1042 @@ def test_command_that_fails_starts_a_window(network):
     assert den.calls == []
 
 
+# -- renaming a room ---------------------------------------------------------------------------
+
+
+def _zone_args(name: str, icon: str = ICON, configuration: str = "1") -> list[tuple[str, str]]:
+    """SetZoneAttributes' explicit arguments."""
+    return [
+        ("DesiredZoneName", name),
+        ("DesiredIcon", icon),
+        ("DesiredConfiguration", configuration),
+    ]
+
+
+def test_rename_room_keeps_the_speakers_icon_and_configuration(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    den = network[IP[DEN]]
+    den.icon, den.configuration = "x-rincon-roomicon:den", "7"
+    den.calls.clear()
+    gateway.rename_room(DEN, "Study")
+    assert den.sent == [("SetZoneAttributes", _zone_args("Study", "x-rincon-roomicon:den", "7"))]
+    assert den.calls == ["GetZoneAttributes", "SetZoneAttributes"]  # nothing else is asked
+    assert den.zone_name == "Study"
+
+
+def test_rename_a_stereo_pair_renames_both_speakers(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    left, right = network[IP[KITCHEN]], network[IP[KITCHEN_R]]
+    right.configuration = "2"
+    gateway.rename_room(KITCHEN, "Cafe")
+    assert left.sent == [("SetZoneAttributes", _zone_args("Cafe"))]
+    assert right.sent == [("SetZoneAttributes", _zone_args("Cafe", configuration="2"))]
+
+
+def test_rename_reaches_the_partner_at_its_address_in_the_latest_topology(network):
+    # DHCP moved the pair's right channel from its cached .25 to .98; the topology knows.
+    moved = (
+        f'<ZoneGroupMember UUID="{KITCHEN_R}" ZoneName="Kitchen" Invisible="1"'
+        ' Location="http://192.168.1.98:1400/xml/device_description.xml"/>'
+    )
+    topology = _zgs((KITCHEN, _member(KITCHEN) + moved))
+    gateway = _gateway(network, [HOME[2], HOME[4]], topology)
+    network["192.168.1.98"] = FakeZone(True, topology, "Sonos Play:5", KITCHEN_R, "Kitchen")
+    gateway.snapshot()
+    gateway.rename_room(KITCHEN, "Cafe")
+    assert network["192.168.1.98"].sent == [("SetZoneAttributes", _zone_args("Cafe"))]
+    assert network[IP[KITCHEN_R]].sent == []
+
+
+def test_rename_before_the_first_reading_still_renames_the_whole_pair(network):
+    gateway = _gateway(network)
+    gateway.rename_room(KITCHEN, "Cafe")
+    assert network[IP[KITCHEN]].zone_name == network[IP[KITCHEN_R]].zone_name == "Cafe"
+
+
+def test_rename_with_the_partner_unplugged_changes_nothing_and_names_the_room(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    network[IP[KITCHEN_R]].online = False
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.rename_room(KITCHEN, "Cafe")
+    assert e.value.room_name == "Kitchen"
+    assert network[IP[KITCHEN]].sent == []  # every speaker is read before any is renamed
+
+
+def test_a_rename_the_partner_refuses_names_the_first_speaker_back(network, caplog):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    left, right = network[IP[KITCHEN]], network[IP[KITCHEN_R]]
+    right.refuse["SetZoneAttributes"] = SoCoUPnPException("UPnP Error 402", "402", "<x/>")
+    with pytest.raises(NotSupported):
+        gateway.rename_room(KITCHEN, "Cafe")
+    assert left.sent == [
+        ("SetZoneAttributes", _zone_args("Cafe")),
+        ("SetZoneAttributes", _zone_args("Kitchen")),  # back as it was: the pair keeps one name
+    ]
+    assert left.zone_name == right.zone_name == "Kitchen"
+
+
+def test_a_rename_the_speaker_refuses_is_not_supported(network):
+    gateway = _gateway(network)
+    network[IP[DEN]].refuse["SetZoneAttributes"] = SoCoUPnPException(
+        "UPnP Error 402", "402", "<x/>"
+    )
+    with pytest.raises(NotSupported):
+        gateway.rename_room(DEN, "Study")
+    assert network[IP[DEN]].zone_name == "Den"
+
+
+@pytest.mark.parametrize("reply", [{"CurrentZoneName": "Den"}, True], ids=["without-icon", "empty"])
+def test_rename_with_unreadable_zone_attributes_is_a_speaker_error_and_sets_nothing(network, reply):
+    gateway = _gateway(network)
+    den = network[IP[DEN]]
+    den.deviceProperties.GetZoneAttributes = lambda args: reply  # SoCo gives True for no values
+    with pytest.raises(SpeakerError) as e:
+        gateway.rename_room(DEN, "Study")
+    assert e.value.room_name == "Den"
+    assert den.sent == []
+
+
+def test_rename_an_unknown_room_or_a_stereo_partner_contacts_nobody(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    for zone in network.values():
+        zone.calls.clear()
+    for uuid in ("RINCON_NOPE", KITCHEN_R):  # a stereo partner is part of a room, not a room
+        with pytest.raises(UnknownRoom):
+            gateway.rename_room(uuid, "Cafe")
+    assert all(zone.calls == [] for zone in network.values())
+
+
+def test_a_rename_that_cannot_be_named_back_is_partly_renamed(network, caplog):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    left, right = network[IP[KITCHEN]], network[IP[KITCHEN_R]]
+    right.refuse["SetZoneAttributes"] = SoCoUPnPException("UPnP Error 402", "402", "<x/>")
+    set_left = left.deviceProperties.SetZoneAttributes
+
+    def set_once(args):  # the left speaker takes the name, then is unplugged
+        set_left(args)
+        left.online = False
+
+    left.deviceProperties.SetZoneAttributes = set_once
+    with pytest.raises(PartlyRenamed) as e:
+        gateway.rename_room(KITCHEN, "Cafe")
+    assert isinstance(e.value, SpeakerError) and e.value.room_name == "Kitchen"
+    assert isinstance(e.value.__cause__, NotSupported)  # what went wrong first
+    assert (left.zone_name, right.zone_name) == ("Cafe", "Kitchen")
+    assert "Kitchen" in caplog.text
+
+
+def test_rename_leaves_alone_a_speaker_folded_in_by_a_name_it_no_longer_has(network, caplog):
+    # With no channel map to go by (as for a satellite), the hub folds by name: Patio, renamed
+    # "Kitchen" while grouped with Kitchen, gets the invisible speaker named Kitchen, as the room
+    # listed last of those so named. Then Kitchen was renamed in the Sonos app, and the hub
+    # hasn't read the house since.
+    caplog.set_level(logging.INFO, logger="sonos_hub.soco_gateway")
+    patio_ip = IP[PATIO]
+    patio_named_kitchen = (
+        f'<ZoneGroupMember UUID="{PATIO}" ZoneName="Kitchen"'
+        f' Location="http://{patio_ip}:1400/xml/device_description.xml"/>'
+    )
+    topology = _zgs(
+        (KITCHEN, _member(KITCHEN) + patio_named_kitchen + _member(KITCHEN_R, INVISIBLE))
+    )
+    known = [HOME[2], (PATIO, patio_ip, "Kitchen", "Sonos Connect:Amp"), HOME[4]]
+    gateway = _gateway(network, known, topology)
+    assert gateway.snapshot().rooms[PATIO].member_uuids == (PATIO, KITCHEN_R)
+    right = network[IP[KITCHEN_R]]
+    network[IP[KITCHEN]].zone_name = right.zone_name = "Cafe"
+
+    gateway.rename_room(PATIO, "Garden")
+    assert network[patio_ip].sent == [("SetZoneAttributes", _zone_args("Garden"))]
+    assert right.sent == [] and right.zone_name == "Cafe"
+    assert "left a speaker named otherwise alone" in caplog.text
+
+
+def test_a_room_renamed_like_a_stereo_pair_never_renames_the_pair(network):
+    # Patio is renamed "Kitchen" while grouped with the Kitchen pair, then renamed again. The
+    # pair's channel map keeps its right channel in Kitchen, so Patio's renames never reach it.
+    def topology(patio_name: str) -> str:
+        right = _member(KITCHEN_R, INVISIBLE + PAIR)
+        return _zgs((KITCHEN, _member(KITCHEN, PAIR) + _member(PATIO, name=patio_name) + right))
+
+    gateway = _gateway(network, [HOME[2], HOME[3], HOME[4]], topology("Patio"))
+    gateway.snapshot()
+    gateway.rename_room(PATIO, "Kitchen")
+    for zone in network.values():
+        zone.topology = topology("Kitchen")  # as the speakers now report it
+    state = gateway.snapshot()
+    assert state.rooms[PATIO].member_uuids == (PATIO,)
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)
+    gateway.rename_room(PATIO, "Garden")
+    assert network[IP[KITCHEN]].sent == network[IP[KITCHEN_R]].sent == []
+    assert network[IP[PATIO]].zone_name == "Garden"
+
+
+def test_a_pair_with_two_names_is_one_room_and_a_rename_names_both(network):
+    # Left with two names (a rename that failed part way): its channel map still holds it.
+    right = _member(KITCHEN_R, INVISIBLE + PAIR, name="Cafe")
+    gateway = _gateway(network, [HOME[2], HOME[4]], _zgs((KITCHEN, _member(KITCHEN, PAIR) + right)))
+    network[IP[KITCHEN_R]].zone_name = "Cafe"
+    state = gateway.snapshot()
+    assert list(state.rooms) == [KITCHEN]
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)
+    gateway.rename_room(KITCHEN, "Kitchen")  # the name guard is for speakers folded by name
+    assert network[IP[KITCHEN_R]].zone_name == "Kitchen"
+
+
+def test_a_stereo_half_missing_from_topology_joins_its_pair_by_channel_map(network):
+    # Unplugged, and dropped from the topology; the store has it under an old name.
+    known = [HOME[2], (KITCHEN_R, IP[KITCHEN_R], "Cafe", "Sonos Play:5")]
+    topology = _zgs((KITCHEN, _member(KITCHEN, PAIR)))
+    state = _gateway(network, known, topology, offline={KITCHEN_R}).snapshot()
+    assert list(state.rooms) == [KITCHEN]
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)
+
+
+def test_renames_go_one_at_a_time(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    left = network[IP[KITCHEN]]
+    read_left = left.deviceProperties.GetZoneAttributes
+    reading, go_on = threading.Event(), threading.Event()
+
+    def slow_first_read(args):
+        reading.set()
+        assert go_on.wait(5)
+        return read_left(args)
+
+    left.deviceProperties.GetZoneAttributes = slow_first_read
+    first = threading.Thread(target=gateway.rename_room, args=(KITCHEN, "Cafe"))
+    first.start()
+    assert reading.wait(5)
+    left.deviceProperties.GetZoneAttributes = read_left
+    second = threading.Thread(target=gateway.rename_room, args=(KITCHEN, "Study"))
+    second.start()
+    time.sleep(0.1)
+    try:
+        assert network[IP[KITCHEN_R]].calls == []  # the second waits: it reads nothing yet
+    finally:
+        go_on.set()
+    first.join(5)
+    second.join(5)
+    assert [args[0][1] for _, args in network[IP[KITCHEN_R]].sent] == ["Cafe", "Study"]
+    assert left.zone_name == network[IP[KITCHEN_R]].zone_name == "Study"
+
+
+# -- play modes and the sleep timer ------------------------------------------------------------
+# A group's, kept by its coordinator's AVTransport: read with every snapshot, one action each.
+
+INSTANCE = ("InstanceID", 0)
+MODE_READS = [
+    ("GetTransportSettings", [INSTANCE]),
+    ("GetCrossfadeMode", [INSTANCE]),
+    ("GetRemainingSleepTimerDuration", [INSTANCE]),
+]
+PLAY_MODES = [  # AVTransport's PlayMode for each (shuffle, repeat)
+    ("NORMAL", False, "off"),
+    ("REPEAT_ALL", False, "all"),
+    ("REPEAT_ONE", False, "one"),
+    ("SHUFFLE_NOREPEAT", True, "off"),
+    ("SHUFFLE", True, "all"),
+    ("SHUFFLE_REPEAT_ONE", True, "one"),
+]
+
+
+def test_a_reading_has_each_groups_play_modes_from_its_coordinator_only(network):
+    gateway = _gateway(network)
+    living = network[IP[LIVING]]
+    living.modes = {
+        "PlayMode": "SHUFFLE",
+        "CrossfadeMode": "1",
+        "RemainingSleepTimerDuration": "0:29:41",
+    }
+    living_group, patio_group = gateway.snapshot().groups
+    assert (living_group.shuffle, living_group.repeat) == (True, "all")
+    assert (living_group.crossfade, living_group.sleep_remaining_s) == (True, 29 * 60 + 41)
+    assert (patio_group.shuffle, patio_group.repeat) == (False, "off")
+    assert (patio_group.crossfade, patio_group.sleep_remaining_s) == (False, None)  # no timer
+    assert living.modes_asked == MODE_READS  # one read each, with explicit arguments
+    assert network[IP[DEN]].modes_asked == [] and network[IP[KITCHEN]].modes_asked == []
+
+
+@pytest.mark.parametrize(("mode", "shuffle", "repeat"), PLAY_MODES)
+def test_each_play_mode_reads_as_its_shuffle_and_repeat(network, mode, shuffle, repeat):
+    gateway = _gateway(network)
+    network[IP[PATIO]].modes["PlayMode"] = mode
+    group = gateway.snapshot().groups[1]
+    assert (group.shuffle, group.repeat) == (shuffle, repeat)
+
+
+@pytest.mark.parametrize(
+    ("left", "seconds"), [("00:30:00", 1800), ("1:30:00", 5400), ("0:00:07", 7), ("", None)]
+)
+def test_the_sleep_timer_reads_as_the_seconds_left(network, left, seconds):
+    gateway = _gateway(network)
+    network[IP[PATIO]].modes["RemainingSleepTimerDuration"] = left
+    assert gateway.snapshot().groups[1].sleep_remaining_s == seconds
+
+
+@pytest.mark.parametrize(
+    ("action", "key", "unknown"),
+    [
+        ("GetTransportSettings", "PlayMode", ("shuffle", "repeat")),
+        ("GetCrossfadeMode", "CrossfadeMode", ("crossfade",)),
+        ("GetRemainingSleepTimerDuration", "RemainingSleepTimerDuration", ("sleep_remaining_s",)),
+    ],
+)
+@pytest.mark.parametrize("failure", ["refused", "garbled"])
+def test_a_play_mode_the_speaker_refuses_or_garbles_is_unknown_and_the_rest_is_read(
+    network, action, key, unknown, failure
+):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.transport = "PLAYING"
+    patio.modes |= {
+        "PlayMode": "REPEAT_ONE",
+        "CrossfadeMode": "1",
+        "RemainingSleepTimerDuration": "0:10:00",
+    }
+    if failure == "refused":
+        patio.refuse[action] = SoCoUPnPException("UPnP Error 402", "402", "<x/>")
+    else:
+        patio.modes[key] = "PARTY:1:2:3"
+    state = gateway.snapshot()
+    group = state.groups[1]
+    read = {"shuffle": False, "repeat": "one", "crossfade": True, "sleep_remaining_s": 600}
+    assert {field: getattr(group, field) for field in read} == read | dict.fromkeys(unknown)
+    assert group.transport == "PLAYING" and state.rooms[PATIO].online
+
+
+def test_an_unreachable_coordinator_costs_its_play_modes_no_request(network):
+    state = _gateway(network, offline={PATIO}).snapshot()
+    group = state.groups[1]
+    assert (group.shuffle, group.repeat, group.crossfade, group.sleep_remaining_s) == (None,) * 4
+    assert network[IP[PATIO]].calls == ["GetTransportInfo"]  # the one timeout
+
+
+@pytest.mark.parametrize(("mode", "shuffle", "repeat"), PLAY_MODES)
+def test_set_play_mode_sends_shuffle_and_repeat_as_one_play_mode(network, mode, shuffle, repeat):
+    gateway = _gateway(network)
+    gateway.set_play_mode(PATIO, shuffle, repeat)
+    patio = network[IP[PATIO]]
+    assert patio.sent == [("SetPlayMode", [INSTANCE, ("NewPlayMode", mode)])]
+    assert patio.calls == ["SetPlayMode"]  # no household or topology lookup first
+
+
+def test_play_modes_crossfade_and_sleep_go_to_the_groups_coordinator(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    gateway.set_play_mode(DEN, True, "off")
+    gateway.set_crossfade(KITCHEN, True)
+    gateway.set_crossfade(LIVING, False)
+    gateway.set_sleep_timer(DEN, 30)
+    assert network[IP[LIVING]].sent == [
+        ("SetPlayMode", [INSTANCE, ("NewPlayMode", "SHUFFLE_NOREPEAT")]),
+        ("SetCrossfadeMode", [INSTANCE, ("CrossfadeMode", "1")]),
+        ("SetCrossfadeMode", [INSTANCE, ("CrossfadeMode", "0")]),
+        ("ConfigureSleepTimer", [INSTANCE, ("NewSleepTimerDuration", "00:30:00")]),
+    ]
+    assert network[IP[DEN]].sent == [] and network[IP[KITCHEN]].sent == []
+    group = gateway.snapshot().groups[0]
+    assert (group.shuffle, group.repeat, group.crossfade) == (True, "off", False)
+
+
+@pytest.mark.parametrize(
+    ("minutes", "duration"),
+    [(1, "00:01:00"), (15, "00:15:00"), (90, "01:30:00"), (180, "03:00:00"), (None, "")],
+)
+def test_a_sleep_timer_is_sent_as_its_length_and_none_cancels_it(network, minutes, duration):
+    gateway = _gateway(network)
+    gateway.set_sleep_timer(PATIO, minutes)
+    assert network[IP[PATIO]].sent == [
+        ("ConfigureSleepTimer", [INSTANCE, ("NewSleepTimerDuration", duration)])
+    ]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda g: g.set_play_mode(PATIO, 1, "all"),
+        lambda g: g.set_play_mode(PATIO, None, "off"),
+        lambda g: g.set_play_mode(PATIO, True, "both"),
+        lambda g: g.set_play_mode(PATIO, False, None),
+        lambda g: g.set_crossfade(PATIO, "1"),
+        lambda g: g.set_crossfade(PATIO, None),
+        lambda g: g.set_sleep_timer(PATIO, 0),
+        lambda g: g.set_sleep_timer(PATIO, 181),
+        lambda g: g.set_sleep_timer(PATIO, True),
+        lambda g: g.set_sleep_timer(PATIO, 1.5),
+        lambda g: g.set_sleep_timer(PATIO, "30"),
+    ],
+)
+def test_play_modes_out_of_range_are_a_value_error_and_send_nothing(network, call):
+    gateway = _gateway(network)
+    with pytest.raises(ValueError):
+        call(gateway)
+    assert network[IP[PATIO]].calls == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda g: g.set_play_mode(PATIO, True, "all"),
+        lambda g: g.set_crossfade(PATIO, True),
+        lambda g: g.set_sleep_timer(PATIO, 15),
+    ],
+)
+def test_a_play_mode_the_speaker_refuses_is_not_supported(network, call):
+    # As on a stream: a radio station has no shuffle or repeat.
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    for action in ("SetPlayMode", "SetCrossfadeMode", "ConfigureSleepTimer"):
+        patio.refuse[action] = SoCoUPnPException("UPnP Error 712", "712", "<x/>")
+    with pytest.raises(NotSupported):
+        call(gateway)
+
+
+def test_play_modes_for_an_unplugged_coordinator_name_it(network):
+    gateway = _gateway(network, offline={PATIO})
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.set_sleep_timer(PATIO, None)
+    assert e.value.room_name == "Patio"
+
+
+def test_shuffle_or_repeat_on_a_stream_is_refused_without_asking_the_speaker(network):
+    # As the fake does: a stream has neither, whatever the speaker would answer.
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.media = {"uri": "x-rincon-mp3radio://example.com/stream", "channel": "Example FM"}
+    gateway.snapshot()
+    with pytest.raises(NotSupported):
+        gateway.set_play_mode(PATIO, True, "off")
+    gateway.set_crossfade(PATIO, True)  # a stream crossfades
+    assert [action for action, _ in patio.sent] == ["SetCrossfadeMode"]
+
+
+def test_shuffle_on_the_queue_is_sent(network):
+    gateway = _gateway(network)
+    network[IP[PATIO]].media = {"uri": f"x-rincon-queue:{PATIO}#0", "channel": "Example FM"}
+    gateway.snapshot()
+    gateway.set_play_mode(PATIO, True, "off")
+    assert network[IP[PATIO]].sent == [
+        ("SetPlayMode", [INSTANCE, ("NewPlayMode", "SHUFFLE_NOREPEAT")])
+    ]
+
+
+# -- stereo pairs --------------------------------------------------------------------------------
+
+# Every room on its own: Living Room and Den (two Play:3s), the Kitchen stereo pair (two Play:5s,
+# by their channel map), and Patio (a Connect:Amp).
+PAIRED = INVISIBLE + PAIR
+APART = _zgs(
+    (LIVING, _member(LIVING)),
+    (DEN, _member(DEN)),
+    (KITCHEN, _member(KITCHEN, PAIR) + _member(KITCHEN_R, PAIRED)),
+    (PATIO, _member(PATIO)),
+)
+BOND = ("AddBondedZones", [("ChannelMapSet", f"{LIVING}:LF,LF;{DEN}:RF,RF")])
+UNBOND = ("RemoveBondedZones", [("ChannelMapSet", ""), ("KeepGrouped", "0")])
+
+
+def _sent(network) -> dict[str, list]:
+    """What each speaker was sent, by uuid; only those sent something."""
+    return {uuid: network[ip].sent for uuid, ip in IP.items() if ip in network and network[ip].sent}
+
+
+def test_a_snapshot_shows_a_stereo_pair_by_its_channel_map(network):
+    state = _gateway(network, topology=APART).snapshot()
+    assert state.rooms[KITCHEN].stereo_pair is True
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)
+    assert not any(state.rooms[uuid].stereo_pair for uuid in (LIVING, DEN, PATIO))
+
+
+def test_create_stereo_pair_bonds_the_right_speaker_to_the_left_one(network):
+    gateway = _gateway(network, topology=APART)
+    gateway.create_stereo_pair(LIVING, DEN)
+    assert _sent(network) == {LIVING: [BOND]}  # as SoCo's create_stereo_pair sends it
+
+
+def test_either_room_can_be_the_left_speaker(network):
+    gateway = _gateway(network, topology=APART)
+    gateway.create_stereo_pair(DEN, LIVING)
+    channels = [("ChannelMapSet", f"{DEN}:LF,LF;{LIVING}:RF,RF")]
+    assert _sent(network) == {DEN: [("AddBondedZones", channels)]}
+
+
+def test_pairing_checks_the_house_as_it_is_now(network):
+    gateway = _gateway(network)
+    gateway.snapshot()  # Living Room and Den grouped, as the hub last saw them
+    for zone in network.values():
+        zone.topology = APART  # ungrouped since, in the Sonos app
+    gateway.create_stereo_pair(LIVING, DEN)
+    assert _sent(network) == {LIVING: [BOND]}
+
+
+@pytest.mark.parametrize(
+    ("topology", "offline", "left", "right", "reason"),
+    [
+        (
+            APART,
+            (),
+            LIVING,
+            PATIO,
+            (
+                "Living Room is a Sonos Play:3 and Patio a Sonos Connect:Amp: only speakers of the "
+                "same model pair"
+            ),
+        ),
+        (APART, {DEN}, LIVING, DEN, "Den is offline"),
+        (APART, (), KITCHEN, LIVING, "Kitchen already has more than one speaker"),
+        (TOPOLOGY, (), LIVING, DEN, "Living Room is grouped with other rooms: ungroup it first"),
+        (TOPOLOGY, (), PATIO, DEN, "Den is grouped with other rooms: ungroup it first"),
+    ],
+    ids=["models", "offline", "paired", "grouped", "grouped-right"],
+)
+def test_rooms_that_cannot_pair_are_refused_with_the_reason_and_nothing_is_sent(
+    network, topology, offline, left, right, reason
+):
+    gateway = _gateway(network, topology=topology, offline=offline)
+    with pytest.raises(CannotPair) as e:
+        gateway.create_stereo_pair(left, right)
+    assert e.value.reason == reason
+    assert isinstance(e.value, NotSupported)  # a 409
+    assert _sent(network) == {}
+
+
+def test_a_room_the_hub_knows_no_model_of_cannot_pair(network):
+    known = [(u, ip, name, "" if u == DEN else model) for u, ip, name, model in HOME]
+    gateway = _gateway(network, known=known, topology=APART)
+    with pytest.raises(CannotPair) as e:
+        gateway.create_stereo_pair(LIVING, DEN)
+    assert e.value.reason == "The hub doesn't know which model Den is"
+    assert _sent(network) == {}
+
+
+def test_pairing_a_room_with_itself_or_an_unknown_room_sends_nothing(network):
+    gateway = _gateway(network, topology=APART)
+    with pytest.raises(ValueError):
+        gateway.create_stereo_pair(LIVING, LIVING)
+    for left, right in [(LIVING, "RINCON_NOPE"), ("RINCON_NOPE", DEN), (LIVING, KITCHEN_R)]:
+        with pytest.raises(UnknownRoom):  # a stereo partner is no room of its own
+            gateway.create_stereo_pair(left, right)
+    assert _sent(network) == {}
+
+
+@pytest.mark.parametrize(
+    ("call", "action", "reason"),
+    [
+        (lambda g: g.create_stereo_pair(LIVING, DEN), "AddBondedZones", "pair"),
+        (lambda g: g.separate_stereo_pair(KITCHEN), "RemoveBondedZones", "separate"),
+    ],
+    ids=["pair", "separate"],
+)
+def test_a_pairing_the_speakers_refuse_says_so(network, call, action, reason):
+    gateway = _gateway(network, topology=APART)
+    for zone in network.values():
+        zone.refuse[action] = SoCoUPnPException("UPnP Error 800", "800", "")
+    with pytest.raises(CannotPair) as e:
+        call(gateway)
+    assert e.value.reason == f"The speakers refused to {reason}"
+    assert _sent(network) == {}
+
+
+def test_separate_stereo_pair_unbonds_it_on_its_left_speaker(network):
+    gateway = _gateway(network, topology=APART)
+    network[IP[KITCHEN_R]].zone_name = "Cafe"  # the right speaker has a name of its own
+    assert gateway.separate_stereo_pair(KITCHEN) == Separated(KITCHEN_R, "Cafe", False)
+    assert _sent(network) == {KITCHEN: [UNBOND]}  # as SoCo's separate_stereo_pair sends it
+
+
+@pytest.mark.parametrize(
+    ("names", "name"),
+    [
+        ({KITCHEN_R: "Cafe"}, "Cafe"),  # its name before it was paired
+        ({}, "Kitchen 2"),  # none remembered
+        ({KITCHEN_R: "patio"}, "Kitchen 2"),  # another room has it now, in any case
+        ({DEN: "Cafe"}, "Kitchen 2"),  # another speaker's
+    ],
+    ids=["remembered", "none", "taken", "another-speakers"],
+)
+def test_a_right_speaker_left_with_the_pairs_name_is_renamed_keeping_its_icon(network, names, name):
+    gateway = _gateway(network, topology=APART)  # both Kitchen speakers are called "Kitchen"
+    right = network[IP[KITCHEN_R]]
+    right.icon, right.configuration = "x-rincon-roomicon:kitchen", "7"
+    assert gateway.separate_stereo_pair(KITCHEN, names) == Separated(KITCHEN_R, name, False)
+    zone_args = _zone_args(name, "x-rincon-roomicon:kitchen", "7")
+    assert _sent(network) == {KITCHEN: [UNBOND], KITCHEN_R: [("SetZoneAttributes", zone_args)]}
+    assert right.calls.index("GetZoneAttributes") < right.calls.index("SetZoneAttributes")
+
+
+def test_a_right_speaker_that_refuses_its_new_name_keeps_the_pairs_and_the_pair_is_separated(
+    network, caplog
+):
+    gateway = _gateway(network, topology=APART)
+    network[IP[KITCHEN_R]].refuse["SetZoneAttributes"] = SoCoUPnPException("UPnP 402", "402", "")
+    assert gateway.separate_stereo_pair(KITCHEN, {KITCHEN_R: "Cafe"}) == Separated(
+        KITCHEN_R, "Kitchen", True
+    )
+    assert _sent(network) == {KITCHEN: [UNBOND]}
+    assert "kept the stereo pair's name" in caplog.text
+
+
+def test_a_right_speaker_that_does_not_answer_after_the_separation_is_named_by_nobody(network):
+    gateway = _gateway(network, topology=APART)
+    network[IP[KITCHEN_R]].online = False
+    assert gateway.separate_stereo_pair(KITCHEN, {KITCHEN_R: "Cafe"}) == Separated(
+        KITCHEN_R, None, False
+    )
+    assert _sent(network) == {KITCHEN: [UNBOND]}
+
+
+@pytest.mark.parametrize(
+    ("topology", "room", "name"),
+    [(APART, PATIO, "Patio"), (TOPOLOGY, KITCHEN, "Kitchen")],  # the latter folded by its name
+    ids=["one-speaker", "no-channel-map"],
+)
+def test_separating_a_room_that_is_no_stereo_pair_is_refused(network, topology, room, name):
+    gateway = _gateway(network, topology=topology)
+    with pytest.raises(CannotPair) as e:
+        gateway.separate_stereo_pair(room)
+    assert e.value.reason == f"{name} isn't a stereo pair"
+    assert _sent(network) == {}
+
+
+def test_separating_an_unknown_room_or_an_unplugged_pair(network):
+    gateway = _gateway(network, topology=APART)
+    with pytest.raises(UnknownRoom):
+        gateway.separate_stereo_pair(KITCHEN_R)
+    network[IP[KITCHEN]].online = False
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.separate_stereo_pair(KITCHEN)
+    assert e.value.room_name == "Kitchen"
+
+
+# -- room settings -----------------------------------------------------------------------------
+
+# The autoplay actions' Source as the hub sends it. Which value the Sonos app sends is undocumented
+# (see gateway.AUTOPLAY_VERIFIED): these tests pin what the hub does, not what the app does.
+SOURCE = ("Source", "")
+READ_SETTINGS = [
+    ("GetBass", [INSTANCE]),
+    ("GetTreble", [INSTANCE]),
+    ("GetLoudness", [INSTANCE, ("Channel", "Master")]),
+    ("GetVolume", [INSTANCE, ("Channel", "LF")]),
+    ("GetVolume", [INSTANCE, ("Channel", "RF")]),
+    ("GetLEDState", []),
+    ("GetButtonLockState", []),
+]
+LINE_IN_ACTIONS = {
+    "GetAudioInputAttributes",
+    "SetAudioInputAttributes",
+    "GetLineInLevel",
+    "SetLineInLevel",
+}
+PAIRED = _zgs((KITCHEN, _member(KITCHEN, PAIR) + _member(KITCHEN_R, INVISIBLE + PAIR)))
+AUTOPLAY_ACTIONS = {
+    f"{verb}{what}"
+    for verb in ("Get", "Set")
+    for what in ("AutoplayRoomUUID", "AutoplayVolume", "UseAutoplayVolume", "AutoplayLinkedZones")
+}
+
+
+@pytest.fixture
+def autoplay(monkeypatch):
+    """As once the owner has checked the autoplay actions' Source against the Sonos app."""
+    monkeypatch.setattr(gateway_module, "AUTOPLAY_VERIFIED", True)
+
+
+@pytest.fixture
+def no_autoplay(monkeypatch):
+    """As until then: set here, so the tests of it still hold once the constant is flipped."""
+    monkeypatch.setattr(gateway_module, "AUTOPLAY_VERIFIED", False)
+
+
+def test_a_reading_of_the_house_asks_for_no_settings(network):
+    gateway = _gateway(network)
+    network[IP[PATIO]].line_in = True
+    gateway.snapshot()
+    for zone in network.values():
+        assert zone.asked == [] and zone.description_timeouts == []
+
+
+def test_lists_line_in_by_the_audio_in_service_only():
+    assert not lists_line_in(PLAY3_DESCRIPTION.encode())  # VirtualLineIn is no socket
+    with_audio_in = PLAY3_DESCRIPTION.replace(
+        "<serviceList>", "<serviceList>" + AUDIO_IN_SERVICE, 1
+    )
+    assert lists_line_in(with_audio_in.encode())
+
+
+def test_room_settings_are_read_from_the_rooms_speaker_with_explicit_args(network):
+    gateway = _gateway(network)
+    den = network[IP[DEN]]
+    den.settings |= {
+        "CurrentBass": "-3",
+        "CurrentTreble": "4",
+        "CurrentLoudness": "0",
+        "LF": "100",
+        "RF": "60",
+        "CurrentLEDState": "Off",
+        "CurrentButtonLockState": "On",
+    }
+    assert gateway.room_settings(DEN) == RoomSettings(-3, 4, False, -40, False, True, None)
+    assert den.asked == READ_SETTINGS
+    assert den.description_timeouts == [3]  # bounded like every request
+    assert not LINE_IN_ACTIONS & set(den.calls)  # a Play:3 has no line-in to ask about
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "balance"),
+    [
+        ("100", "100", 0),
+        ("100", "0", -100),
+        ("0", "100", 100),
+        ("100", "75", -25),
+        ("75", "100", 25),
+    ],
+)
+def test_balance_is_the_right_channels_volume_less_the_lefts(network, left, right, balance):
+    gateway = _gateway(network)
+    network[IP[DEN]].settings |= {"LF": left, "RF": right}
+    assert gateway.room_settings(DEN).balance == balance
+
+
+def test_room_settings_of_a_speaker_with_a_line_in(network, autoplay):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.line_in = True
+    patio.settings["CurrentVolume"] = "35"  # kept for autoplay, which leaves the volume alone
+    assert gateway.room_settings(PATIO).line_in == LineIn(
+        "Audio Component", 4, None, None, False, 35
+    )
+    assert patio.asked[len(READ_SETTINGS) :] == [
+        ("GetAudioInputAttributes", []),
+        ("GetLineInLevel", []),
+        ("GetAutoplayRoomUUID", [SOURCE]),
+        ("GetAutoplayVolume", [SOURCE]),  # whether autoplay sets it or not
+        ("GetUseAutoplayVolume", [SOURCE]),
+        ("GetAutoplayLinkedZones", [SOURCE]),
+    ]
+    patio.settings |= {
+        "RoomUUID": LIVING,
+        "UseVolume": "1",
+        "IncludeLinkedZones": "1",
+        "CurrentLeftLineInLevel": "9",
+    }
+    assert gateway.room_settings(PATIO).line_in == LineIn(
+        "Audio Component", 9, LIVING, 35, True, 35
+    )
+
+
+def test_until_autoplay_is_verified_it_is_neither_read_nor_written(network, no_autoplay):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.line_in = True
+    assert gateway.room_settings(PATIO).line_in == LineIn(
+        "Audio Component", 4, None, None, None, None
+    )
+    for changes in (
+        {"autoplay_room_uuid": LIVING},
+        {"autoplay_volume": None},
+        {"autoplay_include_linked": False},
+    ):
+        with pytest.raises(NotSupported):
+            gateway.update_room_settings(PATIO, {"bass": 1, "line_in": {"level": 5} | changes})
+    assert not AUTOPLAY_ACTIONS & set(patio.calls)
+    assert patio.sent == []  # not even the bass or the level
+
+
+def test_whether_a_speaker_has_a_line_in_is_read_once(network):
+    gateway = _gateway(network)
+    network[IP[PATIO]].line_in = True
+    gateway.room_settings(PATIO)
+    gateway.room_settings(PATIO)
+    gateway.update_room_settings(PATIO, {"line_in": {"level": 5}})
+    assert network[IP[PATIO]].description_timeouts == [3]
+
+
+def test_room_settings_of_an_unknown_room_or_a_stereo_partner_contact_nobody(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    for zone in network.values():
+        zone.calls.clear()
+    for uuid in ("RINCON_NOPE", KITCHEN_R):
+        with pytest.raises(UnknownRoom):
+            gateway.room_settings(uuid)
+        with pytest.raises(UnknownRoom):
+            gateway.update_room_settings(uuid, {"bass": 1})
+    assert all(zone.calls == [] for zone in network.values())
+
+
+def test_room_settings_of_an_unplugged_room_name_it(network):
+    gateway = _gateway(network, offline={DEN})
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.room_settings(DEN)
+    assert e.value.room_name == "Den"
+    with pytest.raises(SpeakerUnreachable):
+        gateway.update_room_settings(DEN, {"bass": 1})
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"CurrentBass": "loud"},
+        {"CurrentLoudness": "maybe"},
+        {"CurrentLEDState": "Dim"},
+        {"CurrentButtonLockState": ""},
+        {"RF": "x"},
+    ],
+    ids=lambda r: next(iter(r)),
+)
+def test_room_settings_that_cannot_be_read_are_a_speaker_error(network, reply):
+    gateway = _gateway(network)
+    network[IP[DEN]].settings |= reply
+    with pytest.raises(SpeakerError) as e:
+        gateway.room_settings(DEN)
+    assert e.value.room_name == "Den"
+
+
+@pytest.mark.parametrize("action", ["GetBass", "GetLEDState", "GetAutoplayRoomUUID"])
+def test_a_settings_reply_without_values_is_a_speaker_error(network, autoplay, action):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.line_in = True
+    service = patio.renderingControl if action == "GetBass" else patio.deviceProperties
+    setattr(service, action, lambda args: True)  # SoCo gives True for a reply without values
+    with pytest.raises(SpeakerError):
+        gateway.room_settings(PATIO)
+
+
+@pytest.mark.parametrize("content", [b"<root", b"<html>Not Found</html>"])
+def test_a_device_description_that_cannot_be_read_is_a_speaker_error(network, content):
+    gateway = _gateway(network)
+    den = network[IP[DEN]]
+    reply = den.description(3)
+    den.description = lambda timeout: SimpleNamespace(
+        status_code=200, content=content, raise_for_status=reply.raise_for_status
+    )
+    with pytest.raises(SpeakerError):
+        gateway.room_settings(DEN)
+
+
+def test_a_device_description_refused_by_http_is_a_speaker_error(network):
+    gateway = _gateway(network)
+
+    def not_found():
+        raise HTTPError("404 Client Error: Not Found")
+
+    network[IP[DEN]].description = lambda timeout: SimpleNamespace(
+        status_code=404, content=b"", raise_for_status=not_found
+    )
+    with pytest.raises(SpeakerError):  # it answered: not unreachable
+        gateway.room_settings(DEN)
+
+
+def test_settings_are_written_with_explicit_args_and_read_back(network):
+    gateway = _gateway(network)
+    den = network[IP[DEN]]
+    changes = {
+        "bass": 3,
+        "treble": -2,
+        "loudness": False,
+        "balance": -40,
+        "status_light": False,
+        "buttons_locked": True,
+    }
+    gateway.update_room_settings(DEN, changes)
+    assert den.sent == [
+        ("SetBass", [INSTANCE, ("DesiredBass", 3)]),
+        ("SetTreble", [INSTANCE, ("DesiredTreble", -2)]),
+        ("SetLoudness", [INSTANCE, ("Channel", "Master"), ("DesiredLoudness", "0")]),
+        ("SetVolume", [INSTANCE, ("Channel", "LF"), ("DesiredVolume", 100)]),
+        ("SetVolume", [INSTANCE, ("Channel", "RF"), ("DesiredVolume", 60)]),
+        ("SetLEDState", [("DesiredLEDState", "Off")]),
+        ("SetButtonLockState", [("DesiredButtonLockState", "On")]),
+    ]
+    assert den.asked == []  # nothing is read first
+    assert gateway.room_settings(DEN) == RoomSettings(3, -2, False, -40, False, True, None)
+    gateway.update_room_settings(DEN, {"loudness": True, "status_light": True})
+    assert den.sent[-2:] == [
+        ("SetLoudness", [INSTANCE, ("Channel", "Master"), ("DesiredLoudness", "1")]),
+        ("SetLEDState", [("DesiredLEDState", "On")]),
+    ]
+    gateway.update_room_settings(DEN, {"buttons_locked": False})
+    assert den.sent[-1] == ("SetButtonLockState", [("DesiredButtonLockState", "Off")])
+
+
+def test_only_what_changes_is_sent(network):
+    gateway = _gateway(network)
+    den = network[IP[DEN]]
+    gateway.update_room_settings(DEN, {"treble": 5})
+    assert den.sent == [("SetTreble", [INSTANCE, ("DesiredTreble", 5)])]
+    den.calls.clear()
+    gateway.update_room_settings(DEN, {})
+    assert den.calls == []
+
+
+@pytest.mark.parametrize(
+    ("balance", "left", "right"),
+    [(0, 100, 100), (-100, 100, 0), (100, 0, 100), (-25, 100, 75), (25, 75, 100)],
+)
+def test_balance_turns_down_the_other_channel(network, balance, left, right):
+    gateway = _gateway(network)
+    gateway.update_room_settings(DEN, {"balance": balance})
+    assert network[IP[DEN]].sent == [
+        ("SetVolume", [INSTANCE, ("Channel", "LF"), ("DesiredVolume", left)]),
+        ("SetVolume", [INSTANCE, ("Channel", "RF"), ("DesiredVolume", right)]),
+    ]
+
+
+def test_a_stereo_pair_gets_eq_loudness_and_light_on_both_speakers(network):
+    gateway = _gateway(network, [HOME[2], HOME[4]], PAIRED)
+    gateway.snapshot()
+    left, right = network[IP[KITCHEN]], network[IP[KITCHEN_R]]
+    changes = {
+        "bass": 2,
+        "treble": 1,
+        "loudness": True,
+        "balance": 10,
+        "status_light": False,
+        "buttons_locked": True,
+    }
+    gateway.update_room_settings(KITCHEN, changes)
+    shared = ["SetBass", "SetTreble", "SetLoudness", "SetLEDState"]
+    assert [action for action, _ in left.sent] == [
+        *shared[:3],
+        "SetVolume",
+        "SetVolume",
+        *shared[3:],
+        "SetButtonLockState",
+    ]
+    # Balance is the pair's, and the touch controls lock both: sent to the room's own speaker.
+    assert [action for action, _ in right.sent] == shared
+    assert gateway.room_settings(KITCHEN).bass == 2
+    assert right.asked == []  # read from the room's own speaker only
+
+
+def test_a_speaker_folded_in_by_its_name_keeps_its_own_settings(network):
+    # Without a channel map (a satellite), a speaker is the room's by its name only.
+    gateway = _gateway(network)
+    gateway.snapshot()
+    gateway.update_room_settings(KITCHEN, {"bass": 4, "status_light": False})
+    assert network[IP[KITCHEN_R]].calls == []
+
+
+def test_a_stereo_partner_that_does_not_answer_names_the_room(network):
+    gateway = _gateway(network, [HOME[2], HOME[4]], PAIRED)
+    gateway.snapshot()
+    network[IP[KITCHEN_R]].online = False
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.update_room_settings(KITCHEN, {"bass": 4})
+    assert e.value.room_name == "Kitchen"
+
+
+def test_line_in_settings_are_written_with_explicit_args_and_read_back(network, autoplay):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.line_in = True
+    patio.settings["CurrentIcon"] = "Turntable"
+    line_in = {
+        "name": "Record Player",
+        "level": 7,
+        "autoplay_room_uuid": LIVING,
+        "autoplay_volume": 30,
+        "autoplay_include_linked": True,
+    }
+    gateway.update_room_settings(PATIO, {"line_in": line_in})
+    assert patio.sent == [
+        (
+            "SetAudioInputAttributes",
+            [("DesiredName", "Record Player"), ("DesiredIcon", "Turntable")],
+        ),
+        ("SetLineInLevel", [("DesiredLeftLineInLevel", 7), ("DesiredRightLineInLevel", 7)]),
+        ("SetAutoplayRoomUUID", [("RoomUUID", LIVING), SOURCE]),
+        ("SetAutoplayVolume", [("Volume", 30), SOURCE]),  # the volume, then that it is used
+        ("SetUseAutoplayVolume", [("UseVolume", "1"), SOURCE]),
+        ("SetAutoplayLinkedZones", [("IncludeLinkedZones", "1"), SOURCE]),
+    ]
+    assert patio.asked == [("GetAudioInputAttributes", [])]  # for the icon it keeps
+    assert gateway.room_settings(PATIO).line_in == LineIn("Record Player", 7, LIVING, 30, True, 30)
+
+
+def test_line_in_autoplay_off_and_volume_left_alone(network, autoplay):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.line_in = True
+    patio.settings |= {"RoomUUID": LIVING, "UseVolume": "1", "IncludeLinkedZones": "1"}
+    changes = {
+        "autoplay_room_uuid": None,
+        "autoplay_volume": None,
+        "autoplay_include_linked": False,
+    }
+    gateway.update_room_settings(PATIO, {"line_in": changes})
+    assert patio.sent == [
+        ("SetAutoplayRoomUUID", [("RoomUUID", ""), SOURCE]),
+        ("SetUseAutoplayVolume", [("UseVolume", "0"), SOURCE]),
+        ("SetAutoplayLinkedZones", [("IncludeLinkedZones", "0"), SOURCE]),
+    ]
+    assert gateway.room_settings(PATIO).line_in == LineIn(
+        "Audio Component", 4, None, None, False, 50
+    )  # the volume it keeps for autoplay is kept
+
+
+def test_line_in_settings_for_a_speaker_without_one_are_not_supported(network):
+    gateway = _gateway(network)
+    den = network[IP[DEN]]
+    for line_in in ({"level": 5}, {}):
+        with pytest.raises(NotSupported):
+            gateway.update_room_settings(DEN, {"bass": 1, "line_in": line_in})
+    assert den.sent == []  # not even the bass
+    assert not LINE_IN_ACTIONS & set(den.calls)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"bass": 11},
+        {"treble": -11},
+        {"balance": 101},
+        {"bass": True},
+        {"bass": "3"},
+        {"loudness": 1},
+        {"status_light": None},
+        {"volume": 10},
+        {"line_in": {"level": 0}},
+        {"line_in": {"level": 11}},
+        {"line_in": {"name": ""}},
+        {"line_in": {"autoplay_volume": 101}},
+        {"line_in": {"autoplay_room_uuid": ""}},
+        {"line_in": {"autoplay_include_linked": "yes"}},
+        {"line_in": {"icon": "x"}},
+        {"line_in": None},
+    ],
+    ids=repr,
+)
+def test_settings_out_of_range_are_a_value_error_and_send_nothing(network, changes):
+    gateway = _gateway(network)
+    network[IP[PATIO]].line_in = True
+    with pytest.raises(ValueError):
+        gateway.update_room_settings(PATIO, changes)
+    assert network[IP[PATIO]].calls == []
+
+
+@pytest.mark.parametrize("action", ["SetBass", "GetBass"])
+def test_a_setting_the_speaker_refuses_is_not_supported(network, action):
+    gateway = _gateway(network)
+    network[IP[DEN]].refuse[action] = SoCoUPnPException("UPnP Error 402", "402", "<x/>")
+    with pytest.raises(NotSupported):
+        if action == "SetBass":
+            gateway.update_room_settings(DEN, {"bass": 1})
+        else:
+            gateway.room_settings(DEN)
+
+
 # -- favorites, the queue, playing a URI (soco_library does the SoCo side) ---------------------
 
 LIBRARY = (
@@ -809,7 +2112,9 @@ LIBRARY = (
     "remove_from_queue",
     "move_in_queue",
     "clear_queue",
+    "play_spotify",
 )
+SONG = "spotify:track:EXAMPLETRACK"
 
 
 def _library(monkeypatch, network) -> list[tuple]:
@@ -845,6 +2150,10 @@ def _library(monkeypatch, network) -> list[tuple]:
         (lambda g: g.remove_from_queue(KITCHEN, 2), ("remove_from_queue", 2)),
         (lambda g: g.move_in_queue(DEN, 2, 0), ("move_in_queue", 2, 0)),
         (lambda g: g.clear_queue(LIVING), ("clear_queue",)),
+        (
+            lambda g: g.play_spotify(KITCHEN, [SONG], "next"),
+            ("play_spotify", LIVING, [SONG], "next"),
+        ),
     ],
 )
 def test_group_music_goes_to_the_groups_coordinator(network, monkeypatch, call, sent):
@@ -873,6 +2182,60 @@ def test_group_music_for_an_unknown_room_contacts_nobody(network, monkeypatch):
     with pytest.raises(UnknownRoom):
         gateway.clear_queue("RINCON_NOPE")
     assert calls == []
+
+
+def test_play_spotify_tells_how_many_uris_went_in(network, monkeypatch):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    monkeypatch.setattr(soco_library, "play_spotify", lambda zone, coord, uris, mode: 1)
+    assert gateway.play_spotify(DEN, [SONG, SONG], "end") == 1
+
+
+def test_a_spotify_add_still_going_on_names_the_room_and_leaves_the_speaker_up(
+    network, monkeypatch
+):
+    # The coordinator took the add (a long playlist) and is still at it: it is not offline, and
+    # the next reading asks it as ever.
+    gateway = _gateway(network, clock=Clock())
+    gateway.snapshot()
+
+    def still_adding(zone, coord, uris, mode):
+        _ = zone.uid  # the request went out to the coordinator
+        raise soco_library.QueueStillChanging("still adding") from ReadTimeout("read timed out")
+
+    monkeypatch.setattr(soco_library, "play_spotify", still_adding)
+    with pytest.raises(StillAdding) as e:
+        gateway.play_spotify(DEN, [SONG], "replace")
+    assert e.value.room_name == "Living Room"  # Den's group's coordinator
+    living = network[IP[LIVING]]
+    living.calls.clear()
+    assert gateway.snapshot().rooms[LIVING].online
+    assert living.calls  # asked again, not left alone as a down speaker
+
+
+def test_a_read_timeout_outside_a_spotify_add_is_unreachable_as_ever(network, monkeypatch):
+    gateway = _gateway(network, clock=Clock())
+    gateway.snapshot()
+
+    def remove(zone, index):
+        raise ReadTimeout("read timed out")
+
+    monkeypatch.setattr(soco_library, "remove_from_queue", remove)
+    with pytest.raises(SpeakerUnreachable):
+        gateway.remove_from_queue(DEN, 0)
+
+
+@pytest.mark.parametrize("uris", [["spotify:episode:EXAMPLEEPISODE"], []])
+def test_spotify_that_sharelink_cant_add_contacts_nobody(network, monkeypatch, uris):
+    # Not even the coordinator: a refusal would count as its answer, and end a down window.
+    gateway = _gateway(network)
+    gateway.snapshot()
+    calls = _library(monkeypatch, network)
+    for zone in network.values():
+        zone.calls.clear()
+    with pytest.raises(NotSupported):
+        gateway.play_spotify(DEN, uris, "replace")
+    assert calls == [] and all(zone.calls == [] for zone in network.values())
 
 
 def test_group_music_with_the_coordinator_unplugged_names_it(network, monkeypatch):
@@ -944,6 +2307,187 @@ def test_favorites_with_every_room_offline_try_one_and_name_it(network, monkeypa
 
 def test_favorites_of_a_house_without_speakers_are_none(network):
     assert SocoGateway(1401, list).favorites() == []
+
+
+# -- alarms (soco_alarms does the SoCo side): the household's list is on every speaker ----------
+
+ALARM = Alarm(None, DEN, "07:00", WEEK, True, 20, False, AlarmSource("chime"), "01:00")
+
+
+def _alarms(
+    monkeypatch, network, listed: list[Alarm] | None = None, unreadable: list[str] | None = None
+) -> list[tuple]:
+    """Stand soco_alarms in with recorders of (function, speaker IP, *arguments); alarms() gives
+    `listed`, and the ids `unreadable`, save_alarm 7. Each first reads its speaker's uid, so an
+    unplugged one fails."""
+    calls = []
+
+    def recorder(name, result):
+        def record(zone, *args):
+            _ = zone.uid
+            calls.append((name, next(ip for ip, z in network.items() if z is zone), *args))
+            return result
+
+        return record
+
+    monkeypatch.setattr(soco_alarms, "alarms", recorder("alarms", (listed or [], unreadable or [])))
+    monkeypatch.setattr(soco_alarms, "save_alarm", recorder("save_alarm", 7))
+    monkeypatch.setattr(soco_alarms, "delete_alarm", recorder("delete_alarm", None))
+    monkeypatch.setattr(soco_alarms, "set_alarm_enabled", recorder("set_alarm_enabled", None))
+    return calls
+
+
+def test_alarms_are_read_from_the_first_online_room(network, monkeypatch):
+    gateway = _gateway(network, offline={LIVING})
+    gateway.snapshot()
+    calls = _alarms(monkeypatch, network, [ALARM])
+    assert gateway.alarms() == AlarmList((ALARM,), 0)
+    assert calls == [("alarms", IP[DEN])]
+
+
+def test_alarms_the_hub_cannot_read_are_counted_and_logged_by_id_only_now_and_then(
+    network, monkeypatch, caplog
+):
+    clock = Clock()
+    gateway = _gateway(network, clock=clock)
+    gateway.snapshot()
+    _alarms(monkeypatch, network, [ALARM], ["4", "x<9>"])  # an id of any other shape: "?"
+    caplog.clear()
+    assert gateway.alarms() == AlarmList((ALARM,), 2)
+    logged = [(r.getMessage(), r.exc_info) for r in caplog.records if r.levelname == "WARNING"]
+    assert logged == [
+        ("alarm 4 is set in a way the hub can't read: it is not shown", None),
+        ("alarm ? is set in a way the hub can't read: it is not shown", None),
+    ]
+    caplog.clear()
+    gateway.alarms()
+    clock.now += 599
+    gateway.alarms()
+    assert _warnings(caplog) == []
+    clock.now += 1
+    gateway.alarms()
+    assert len(_warnings(caplog)) == 2
+
+
+def test_alarms_come_from_the_next_room_if_one_fails(network, monkeypatch):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    network[IP[LIVING]].online = False  # unplugged since the snapshot
+    calls = _alarms(monkeypatch, network)
+    assert gateway.alarms() == AlarmList(())
+    assert calls == [("alarms", IP[DEN])]
+
+
+def test_alarms_with_every_room_offline_try_one_and_name_it(network, monkeypatch):
+    gateway = _gateway(network, offline={LIVING, DEN, KITCHEN, PATIO, KITCHEN_R})
+    gateway.snapshot()
+    _alarms(monkeypatch, network)
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.alarms()
+    assert e.value.room_name == "Living Room"
+
+
+def test_alarms_of_a_house_without_speakers_are_none(network):
+    assert SocoGateway(1401, list).alarms() == AlarmList(())
+
+
+def test_an_alarm_is_saved_through_the_first_online_room_with_the_rooms_the_hub_knows(
+    network, monkeypatch
+):
+    gateway = _gateway(network, offline={LIVING})
+    gateway.snapshot()
+    calls = _alarms(monkeypatch, network)
+    assert gateway.save_alarm(ALARM) == 7
+    gateway.delete_alarm(4)
+    gateway.set_alarm_enabled(4, False)
+    rooms = [LIVING, DEN, KITCHEN, PATIO]  # the rooms of the latest snapshot, offline ones too
+    assert calls == [
+        ("save_alarm", IP[DEN], ALARM, rooms),
+        ("delete_alarm", IP[DEN], 4),
+        ("set_alarm_enabled", IP[DEN], 4, False),
+    ]
+
+
+def test_a_save_before_the_first_reading_reads_the_house_for_its_rooms(network, monkeypatch):
+    gateway = _gateway(network)
+    calls = _alarms(monkeypatch, network)
+    gateway.save_alarm(ALARM)
+    assert calls == [("save_alarm", IP[LIVING], ALARM, [LIVING, DEN, KITCHEN, PATIO])]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda g: g.save_alarm(ALARM),
+        lambda g: g.delete_alarm(4),
+        lambda g: g.set_alarm_enabled(4, True),
+    ],
+    ids=["save", "delete", "switch"],
+)
+def test_a_change_to_the_alarms_goes_to_one_room_only(network, monkeypatch, call):
+    # Not another room after a timeout: the first may have saved it all the same.
+    gateway = _gateway(network)
+    gateway.snapshot()
+    network[IP[LIVING]].online = False
+    calls = _alarms(monkeypatch, network)
+    with pytest.raises(SpeakerUnreachable) as e:
+        call(gateway)
+    assert e.value.room_name == "Living Room"
+    assert calls == []
+    assert all("uid" not in network[IP[u]].calls for u in (DEN, KITCHEN, PATIO))
+
+
+def test_an_alarm_out_of_shape_is_a_value_error_and_contacts_nobody(network, monkeypatch):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    calls = _alarms(monkeypatch, network)
+    for zone in network.values():
+        zone.calls.clear()
+    with pytest.raises(ValueError):
+        gateway.save_alarm(replace(ALARM, start="7:00"))
+    assert calls == [] and all(zone.calls == [] for zone in network.values())
+
+
+def test_changes_to_the_alarms_of_a_house_without_speakers(network):
+    gateway = SocoGateway(1401, list)
+    with pytest.raises(InvalidAlarm) as e:
+        gateway.save_alarm(ALARM)
+    assert e.value.field == "room_uuid"
+    with pytest.raises(UnknownItem):
+        gateway.delete_alarm(4)
+    with pytest.raises(UnknownItem):
+        gateway.set_alarm_enabled(4, True)
+
+
+@pytest.mark.parametrize(
+    ("failure", "raised"),
+    [
+        (SoCoUPnPException("UPnP Error 801 received", "801", "<x/>"), NotSupported),
+        (SoCoException("unreadable alarm list"), SpeakerError),
+        (ET.ParseError("not XML"), SpeakerError),
+        (ConnectTimeout("CreateAlarm: timed out"), SpeakerUnreachable),
+        (UnknownItem(4), UnknownItem),
+        (InvalidAlarm("source", "unknown_favorite", "no such favorite"), InvalidAlarm),
+    ],
+    ids=["refused", "unreadable", "not-xml", "unreachable", "no-such-alarm", "invalid"],
+)
+def test_alarm_failures_are_gateway_errors(network, monkeypatch, failure, raised):
+    gateway = _gateway(network)
+    gateway.snapshot()
+
+    def fail(zone, *args):
+        raise failure
+
+    for name in ("alarms", "save_alarm", "delete_alarm", "set_alarm_enabled"):
+        monkeypatch.setattr(soco_alarms, name, fail)
+    for call in (
+        gateway.alarms,
+        lambda: gateway.save_alarm(ALARM),
+        lambda: gateway.delete_alarm(4),
+        lambda: gateway.set_alarm_enabled(4, True),
+    ):
+        with pytest.raises(raised):
+            call()
 
 
 # -- events ------------------------------------------------------------------------------------

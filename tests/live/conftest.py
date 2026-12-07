@@ -47,6 +47,14 @@ def live_rooms() -> list[str]:
 
 
 @pytest.fixture
+def spotify_live() -> None:
+    """Skips unless SONOS_HUB_SPOTIFY_LIVE is 1, which allows adding to (and then removing from)
+    a stopped group's queue. Ask for it first, so a skip comes before any discovery."""
+    if live_env("SONOS_HUB_SPOTIFY_LIVE") != "1":
+        pytest.skip("SONOS_HUB_SPOTIFY_LIVE is not 1")
+
+
+@pytest.fixture
 def found(live_subnet) -> list[SpeakerInfo]:
     """The speakers a Discover finds on the live subnet."""
     return discover(live_subnet)
