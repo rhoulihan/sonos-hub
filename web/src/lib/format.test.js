@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { ApiError } from './api.js'
-import { errorText, invalidFields, nowPlaying, plural } from './format.js'
+import { errorText, humanDate, invalidFields, nowPlaying, plural, spotifyStatus } from './format.js'
 
 describe('nowPlaying', () => {
   test('station first', () =>
@@ -65,6 +65,29 @@ describe('errorText', () => {
     ))
 
   test.each([
+    [409, 'spotify_not_configured', "Spotify isn't set up on the hub"],
+    [409, 'spotify_not_connected', "Spotify isn't connected: connect it in Settings"],
+    [
+      409,
+      'spotify_forbidden',
+      "Spotify refused the hub: check the app owner's Premium and the app's user list",
+    ],
+    [503, 'spotify_busy', "Spotify isn't answering just now: try again in a minute"],
+    [502, 'spotify_error', "Spotify sent a reply the hub couldn't read"],
+  ])("Spotify's %i %s", (status, code, text) =>
+    expect(errorText(new ApiError(status, code))).toBe(text))
+
+  test("a failed Spotify sign-in is the hub's reason", () => {
+    const reason = 'You declined access in Spotify. Choose Connect to try again.'
+    expect(errorText(new ApiError(422, 'spotify_login', null, null, reason))).toBe(reason)
+  })
+
+  test('a failed Spotify sign-in without a reason', () =>
+    expect(errorText(new ApiError(422, 'spotify_login'))).toBe(
+      "That sign-in didn't work. Choose Connect to try again.",
+    ))
+
+  test.each([
     new ApiError(404, 'unknown_room'),
     new ApiError(404, 'unknown_item'),
     new ApiError(500, 'http_error'),
@@ -104,4 +127,65 @@ describe('plural', () => {
     [1, '1 speaker'],
     [4, '4 speakers'],
   ])('%i', (n, text) => expect(plural(n, 'speaker')).toBe(text))
+})
+
+describe('humanDate', () => {
+  test.each([
+    ['2027-06-06', 'June 6, 2027'],
+    ['2027-01-01', 'January 1, 2027'],
+    ['2026-12-31', 'December 31, 2026'],
+  ])('%s is %s', (iso, text) => expect(humanDate(iso)).toBe(text))
+})
+
+describe('spotifyStatus', () => {
+  const TODAY = new Date(2026, 11, 6, 21, 30) // December 6, 2026, in the evening (local time)
+  const connected = (expires_on, display_name = 'Demo User') => ({
+    configured: true,
+    connected: true,
+    display_name,
+    expires_on,
+  })
+
+  test('connected: as whom, and the day to reconnect by', () =>
+    expect(spotifyStatus(connected('2027-06-06'), TODAY)).toEqual({
+      text: 'Connected as Demo User · reconnect by June 6, 2027',
+      soon: false,
+    }))
+
+  test.each([
+    ['2026-12-21', 15, false],
+    ['2026-12-20', 14, true],
+    ['2026-12-06', 0, true],
+    ['2026-11-30', -6, true],
+  ])('ending %s (%i days away): soon is %s', (expires_on, _days, soon) =>
+    expect(spotifyStatus(connected(expires_on), TODAY).soon).toBe(soon))
+
+  // Calendar days, not hours / 24: in a zone that moves its clocks on March 14, 2027 (as the US
+  // does), March 8 at 00:05 to March 23 is 15 days, though only 14 days and 23 hours.
+  test('days are counted in calendar days, across a change of clocks', () =>
+    expect(spotifyStatus(connected('2027-03-23'), new Date(2027, 2, 8, 0, 5)).soon).toBe(false))
+
+  test('connected with no name', () =>
+    expect(spotifyStatus(connected('2027-06-06', null), TODAY).text).toBe(
+      'Connected · reconnect by June 6, 2027',
+    ))
+
+  test('not connected', () =>
+    expect(
+      spotifyStatus(
+        { configured: true, connected: false, display_name: null, expires_on: null },
+        TODAY,
+      ),
+    ).toEqual({ text: 'Not connected', soon: false }))
+
+  test('not set up', () =>
+    expect(
+      spotifyStatus(
+        { configured: false, connected: false, display_name: null, expires_on: null },
+        TODAY,
+      ),
+    ).toEqual({
+      text: "Not set up: add SONOS_HUB_SPOTIFY_CLIENT_ID to the hub's .env",
+      soon: false,
+    }))
 })

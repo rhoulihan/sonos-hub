@@ -78,6 +78,20 @@ describe('call', () => {
     expect(e.detail).toEqual(detail)
   })
 
+  test("a failed Spotify sign-in carries the hub's reason, for the user", async () => {
+    const reason = 'That address is from an earlier sign-in, or more than 10 minutes old.'
+    fetch.mockResolvedValue(json(422, { error: 'spotify_login', reason }))
+    const e = await call('POST', '/api/spotify/complete', { pasted: 'x' }).catch((e) => e)
+    expect(e).toMatchObject({ status: 422, error: 'spotify_login', reason })
+    expect(e.message).not.toContain(reason) // the message is the code, as for any error
+  })
+
+  test('an error reply without a reason has none', async () => {
+    fetch.mockResolvedValue(json(409, { error: 'spotify_not_connected' }))
+    const e = await call('GET', '/api/spotify/recent').catch((e) => e)
+    expect(e.reason).toBeNull()
+  })
+
   test('an error reply without a detail has none', async () => {
     fetch.mockResolvedValue(json(503, { error: 'unreachable', room: 'Patio' }))
     const e = await call('POST', '/api/groups/R1/play').catch((e) => e)
@@ -138,6 +152,16 @@ const routes = [
   ['moveInQueue', ['R1', 3, 0], 'POST', '/api/groups/R1/queue/move', { index: 3, new_index: 0 }],
   ['removeFromQueue', ['R1', 3], 'DELETE', '/api/groups/R1/queue/3'],
   ['clearQueue', ['R1'], 'DELETE', '/api/groups/R1/queue'],
+  ['getSpotifyStatus', [], 'GET', '/api/spotify/status'],
+  ['spotifyLogin', [], 'POST', '/api/spotify/login'],
+  [
+    'spotifyComplete',
+    ['http://127.0.0.1:8888/callback?code=c&state=s'],
+    'POST',
+    '/api/spotify/complete',
+    { pasted: 'http://127.0.0.1:8888/callback?code=c&state=s' },
+  ],
+  ['spotifyLogout', [], 'POST', '/api/spotify/logout'],
 ]
 
 describe('route helpers', () => {

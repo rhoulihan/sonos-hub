@@ -13,6 +13,7 @@ vi.mock('../lib/api.js', async (importOriginal) => ({
   addStation: vi.fn(),
   updateStation: vi.fn(),
   deleteStation: vi.fn(),
+  getSpotifyStatus: vi.fn(),
 }))
 
 const speaker = (name, model, ip) => ({ uuid: `RINCON_${name}`, name, model, ip })
@@ -68,6 +69,12 @@ beforeEach(() => {
   api.addStation.mockReset().mockImplementation(async (s) => ({ id: 3, ...s }))
   api.updateStation.mockReset().mockImplementation(async (id, s) => ({ id, ...s }))
   api.deleteStation.mockReset().mockResolvedValue(null)
+  api.getSpotifyStatus.mockReset().mockResolvedValue({
+    configured: true,
+    connected: false,
+    display_name: null,
+    expires_on: null,
+  })
 })
 
 /** Leave the page, as navigating away does. */
@@ -150,6 +157,13 @@ describe('discover', () => {
     expect(toast()).toBe('Discovery is already running')
     expect(button('Discover speakers').getAttribute('aria-disabled')).toBe('false')
   })
+})
+
+test('a Spotify section shows the sign-in (SpotifyConnect.test.js has the rest)', async () => {
+  await render()
+  const heading = [...target.querySelectorAll('h2')].find((h) => h.textContent.trim() === 'Spotify')
+  expect(heading.closest('section').textContent).toContain('Not connected')
+  expect(api.getSpotifyStatus).toHaveBeenCalledOnce()
 })
 
 describe('stations', () => {

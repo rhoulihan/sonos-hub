@@ -4,19 +4,22 @@
  * A request the hub refused, or one that never reached it.
  * `status` is the HTTP status (0 when the hub could not be reached), `error` the hub's code
  * (`unreachable`, `speaker_error`, `unknown_room`, `unknown_item`, `not_supported`,
- * `discover_in_progress`; `http_error` when the reply has none, as for a 422; `network` for
- * status 0), and `room` the name of the speaker that did not answer (503) or whose reply the hub
- * couldn't read (502), else null. `detail` is the reply's `detail`, if
+ * `discover_in_progress`, `spotify_*`; `http_error` when the reply has none, as for a 422;
+ * `network` for status 0), and `room` the name of the speaker that did not answer (503) or whose
+ * reply the hub couldn't read (502), else null. `detail` is the reply's `detail`, if
  * any: on a 422, FastAPI's list of the request fields it refused (`{loc: ['body', 'url'], ...}`).
+ * `reason` is the reply's `reason`, if any: on a failed Spotify sign-in (422 `spotify_login`), a
+ * sentence for the user saying what to do next.
  */
 export class ApiError extends Error {
-  constructor(status, error, room = null, detail = null) {
+  constructor(status, error, room = null, detail = null, reason = null) {
     super(room ? `${error}: ${room}` : `${error} (${status})`)
     this.name = 'ApiError'
     this.status = status
     this.error = error
     this.room = room
     this.detail = detail
+    this.reason = reason
   }
 }
 
@@ -45,6 +48,7 @@ export async function call(method, path, body) {
       reply?.error ?? 'http_error',
       reply?.room ?? null,
       reply?.detail ?? null,
+      reply?.reason ?? null,
     )
   }
   return readJson(response)
@@ -93,3 +97,11 @@ export const moveInQueue = (coord, index, newIndex) =>
 export const removeFromQueue = (coord, index) =>
   call('DELETE', path`/api/groups/${coord}/queue/${index}`)
 export const clearQueue = (coord) => call('DELETE', path`/api/groups/${coord}/queue`)
+
+// Spotify's sign-in. The status is {configured, connected, display_name, expires_on}; login
+// resolves to {url}, Spotify's consent page; complete takes the address Spotify sent the browser
+// to and resolves to {display_name}.
+export const getSpotifyStatus = () => call('GET', '/api/spotify/status')
+export const spotifyLogin = () => call('POST', '/api/spotify/login')
+export const spotifyComplete = (pasted) => call('POST', '/api/spotify/complete', { pasted })
+export const spotifyLogout = () => call('POST', '/api/spotify/logout')

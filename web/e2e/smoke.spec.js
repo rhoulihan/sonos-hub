@@ -368,6 +368,59 @@ test.describe('settings', () => {
     await expect(button(page, 'Discover speakers')).toBeEnabled()
   })
 
+  test('Spotify: disconnect once confirmed, then connect again with the pasted address', async ({
+    page,
+    hub,
+  }) => {
+    // The FAKE hub's Open Spotify link goes straight to the address Spotify would send the browser
+    // back to, where nothing answers: answered here, in place of the browser's error page.
+    await page
+      .context()
+      .route('http://127.0.0.1:8888/**', (route) =>
+        route.fulfill({ contentType: 'text/html', body: '<title>Not found</title>' }),
+      )
+    const connected = async () => (await hub.request('GET', '/api/spotify/status')).connected
+    await settings(page).click()
+    const spotify = page.locator('section', {
+      has: page.getByRole('heading', { name: 'Spotify', exact: true }),
+    })
+    await expect(spotify).toContainText(
+      /Connected as Demo User · reconnect by [A-Z][a-z]+ \d{1,2}, \d{4}/,
+    )
+
+    await button(spotify, 'Disconnect').click()
+    await expect(spotify).toContainText('Disconnect Spotify?')
+    await button(spotify, 'Disconnect').click()
+    await expect(spotify).toContainText('Not connected')
+    await expect(button(spotify, 'Connect')).toBeFocused()
+    expect(await connected()).toBe(false)
+
+    await button(spotify, 'Connect').click()
+    const open = spotify.getByRole('link', { name: 'Open Spotify' })
+    await expect(open).toBeFocused()
+    const [tab] = await Promise.all([page.context().waitForEvent('page'), open.click()])
+    await tab.waitForLoadState()
+    const address = tab.url() // as copied from its address bar
+    expect(address).toMatch(/^http:\/\/127\.0\.0\.1:8888\/callback\?code=/)
+    await tab.close()
+
+    const box = spotify.getByLabel('Address from the error page')
+    await box.fill('not an address')
+    await button(spotify, 'Finish connecting').click()
+    await expect(box).toHaveAttribute('aria-invalid', 'true')
+    await expect(box).toBeFocused()
+    await expect(spotify).toContainText("That isn't the address Spotify sent you to.")
+    expect(await connected()).toBe(false)
+
+    await box.fill(address)
+    await button(spotify, 'Finish connecting').click()
+    await expect(page.getByText('Connected as Demo User', { exact: true })).toBeVisible() // toast
+    await expect(spotify).toContainText('Connected as Demo User · reconnect by')
+    await expect(box).toBeHidden()
+    await expect(button(spotify, 'Reconnect')).toBeFocused()
+    expect(await connected()).toBe(true)
+  })
+
   test('a station URL the hub refuses is flagged on its field', async ({ page, hub }) => {
     await settings(page).click()
     await page.getByLabel('Name', { exact: true }).fill('Bad FM')
