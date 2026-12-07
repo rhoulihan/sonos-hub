@@ -26,6 +26,23 @@ commands sent by other web sites' pages.
 The container uses the host network: port `8080` (HTTP, `SONOS_HUB_PORT`) and `1401` (UPnP
 events from the speakers, `SONOS_HUB_EVENT_PORT`) must be free on the host.
 
+### A friendly address (optional)
+
+To open the hub as `http://sonos` from phones and the TV:
+
+1. On your router, give the hub machine a fixed DHCP address with a host name (most ASUS
+   routers: LAN › DHCP Server › Manually Assigned IP — MAC, `192.168.1.10`, host name `sonos`).
+   The router's DNS then answers `sonos` → `192.168.1.10`.
+2. DNS can't carry a port, so serve on port 80. The container runs as a normal user, so let
+   unprivileged processes bind it on the hub machine, then set the port and name:
+
+   ```sh
+   echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/60-sonos-hub-port80.conf
+   sudo sysctl -p /etc/sysctl.d/60-sonos-hub-port80.conf
+   printf 'SONOS_HUB_PORT=80\nSONOS_HUB_ALLOWED_HOSTS=sonos\n' >> .env
+   docker compose up -d
+   ```
+
 ## Deploy to the hub machine
 
 `HUB_SSH` is the hub machine's SSH alias or `user@host`. Its `~/sonos-hub/.env` is written once,
