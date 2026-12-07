@@ -110,7 +110,7 @@ def test_a_refresh_that_fails_after_a_command_does_not_fail_the_command(
 ):
     """The command reached the speaker: its 204 stands even if the state can't be read."""
 
-    def unreadable():
+    def unreadable(probe_down=False):
         raise ET.ParseError("not well-formed (invalid token): line 1, column 0")
 
     monkeypatch.setattr(fake, "snapshot", unreadable)

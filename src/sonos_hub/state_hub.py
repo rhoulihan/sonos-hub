@@ -19,8 +19,9 @@ class StateHub:
     """Holds the latest snapshot and broadcasts `{"type": "state", "state": ...}` when it changes.
 
     The gateway's change notifications (UPnP events, on any thread) are debounced into one refresh;
-    a reconcile every `reconcile_s` catches whatever no event reported. Refreshes run one at a time,
-    so an older reading never replaces a newer one.
+    a reconcile every `reconcile_s` catches whatever no event reported, and is the only reading
+    (with the first) that asks speakers that are down whether they are back. Refreshes run one at
+    a time, so an older reading never replaces a newer one.
     """
 
     def __init__(
@@ -39,6 +40,7 @@ class StateHub:
         self._queues: set[asyncio.Queue[Message]] = set()
         self._reading = asyncio.Lock()
         self._queued: asyncio.Task[None] | None = None  # the next reading, not yet started
+        self._probe_queued = False  # whether the next reading probes speakers that are down
         self._debounce: asyncio.TimerHandle | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._stopped = False
@@ -55,7 +57,7 @@ class StateHub:
         A first reading that fails leaves the state empty; the reconcile keeps trying.
         """
         await asyncio.to_thread(self._gateway.subscribe, self.notify)
-        await self._refresh_logged()
+        await self._refresh_logged(probe_down=True)
         self._spawn(self._reconcile())
 
     async def stop(self) -> None:
@@ -71,12 +73,14 @@ class StateHub:
 
     # -- refreshing --------------------------------------------------------
 
-    async def refresh(self) -> None:
+    async def refresh(self, probe_down: bool = False) -> None:
         """Read the gateway and broadcast the state if it changed.
 
         The reading starts after this call does, so it sees every change made before it. Callers
-        that arrive while another reading runs share the one queued after it.
+        that arrive while another reading runs share the one queued after it, which probes the
+        speakers that are down (gateway.snapshot's `probe_down`) if any of them asked it to.
         """
+        self._probe_queued = self._probe_queued or probe_down
         if self._queued is None:
             self._queued = self._loop.create_task(self._read_next())
         await asyncio.shield(self._queued)
@@ -94,7 +98,8 @@ class StateHub:
     async def _read_next(self) -> None:
         async with self._reading:
             self._queued = None  # this reading has started; later callers need the next one
-            state = await asyncio.to_thread(self._gateway.snapshot)
+            probe_down, self._probe_queued = self._probe_queued, False
+            state = await asyncio.to_thread(self._gateway.snapshot, probe_down=probe_down)
             self._publish(state)
 
     def _publish(self, state: SystemState) -> None:
@@ -120,11 +125,11 @@ class StateHub:
     async def _reconcile(self) -> None:
         while True:
             await asyncio.sleep(self._reconcile_s)
-            await self._refresh_logged()
+            await self._refresh_logged(probe_down=True)
 
-    async def _refresh_logged(self) -> None:
+    async def _refresh_logged(self, probe_down: bool = False) -> None:
         try:
-            await self.refresh()
+            await self.refresh(probe_down)
         except Exception:  # noqa: BLE001 -- whatever the gateway raises, the hub keeps running
             _LOG.exception("state refresh failed")  # an offline speaker doesn't fail a reading
 

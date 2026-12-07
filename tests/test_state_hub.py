@@ -16,14 +16,16 @@ pytestmark = pytest.mark.anyio
 
 
 class CountingFake(FakeGateway):
-    """A FakeGateway that counts its snapshots."""
+    """A FakeGateway that counts its snapshots, and keeps the probe_down of each."""
 
     def __init__(self) -> None:
         super().__init__()
         self.snapshots = 0
+        self.probes: list[bool] = []
 
-    def snapshot(self) -> SystemState:
+    def snapshot(self, probe_down: bool = False) -> SystemState:
         self.snapshots += 1
+        self.probes.append(probe_down)
         return super().snapshot()
 
 
@@ -32,11 +34,11 @@ class BrokenFake(CountingFake):
 
     broken = True
 
-    def snapshot(self) -> SystemState:
+    def snapshot(self, probe_down: bool = False) -> SystemState:
         if self.broken:
             self.snapshots += 1
             raise OSError("no route to host")
-        return super().snapshot()
+        return super().snapshot(probe_down)
 
 
 class GatedFake(CountingFake):
@@ -50,8 +52,8 @@ class GatedFake(CountingFake):
     def hold(self) -> None:
         self._hold = True
 
-    def snapshot(self) -> SystemState:
-        state = super().snapshot()
+    def snapshot(self, probe_down: bool = False) -> SystemState:
+        state = super().snapshot(probe_down)
         if self._hold:
             self._hold = False
             self.held.set()
@@ -213,6 +215,38 @@ async def test_reconcile_picks_up_a_change_no_event_reported():
     async with running(g, reconcile_s=0.05) as hub:
         g.offline.add(patio)  # an unplugged speaker sends no event
         await until(lambda: not hub.state.rooms[patio].online)
+
+
+async def test_only_the_reconcile_and_the_first_reading_probe_down_speakers():
+    g = CountingFake()
+    async with running(g, debounce_s=0.05, reconcile_s=0.3) as hub:
+        assert g.probes == [True]  # the first reading: nothing is known yet
+        await hub.refresh()  # as after a command
+        hub.notify()  # as for an event
+        await until(lambda: len(g.probes) == 3)
+        assert g.probes == [True, False, False]
+        await until(lambda: len(g.probes) == 4)  # the reconcile
+        assert g.probes[3] is True
+
+
+async def test_a_shared_reading_probes_if_any_caller_asked_it_to():
+    g = GatedFake()
+    async with running(g, debounce_s=60) as hub:
+        g.hold()
+        running_one = asyncio.create_task(hub.refresh())
+        await until(g.held.is_set)
+        g.probes.clear()
+        waiting = [
+            asyncio.create_task(hub.refresh()),
+            asyncio.create_task(hub.refresh(probe_down=True)),  # the reconcile joins in
+            asyncio.create_task(hub.refresh()),
+        ]
+        await asyncio.sleep(0.05)
+        g.release.set()
+        await asyncio.gather(running_one, *waiting)
+        assert g.probes == [True]
+        await hub.refresh()
+        assert g.probes == [True, False]  # the next one is a plain reading again
 
 
 async def test_hub_starts_empty_when_the_first_refresh_fails_and_keeps_reconciling(caplog):

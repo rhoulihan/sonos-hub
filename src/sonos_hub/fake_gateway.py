@@ -62,7 +62,9 @@ class FakeGateway:
 
     # -- reads -------------------------------------------------------------
 
-    def snapshot(self) -> SystemState:
+    def snapshot(self, probe_down: bool = False) -> SystemState:
+        """`offline` rooms are shown offline; there is no network to probe, so `probe_down` is
+        ignored."""
         with self._lock:
             rooms = {u: replace(r, online=u not in self.offline) for u, r in self._rooms.items()}
             groups = tuple(

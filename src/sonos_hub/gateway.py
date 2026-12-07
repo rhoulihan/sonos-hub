@@ -44,7 +44,14 @@ class SonosGateway(Protocol):
     its current state raises NotSupported.
     """
 
-    def snapshot(self) -> SystemState: ...
+    def snapshot(self, probe_down: bool = False) -> SystemState:
+        """The whole house, read now.
+
+        A speaker that has stopped answering is shown offline without being asked again, so the
+        readings after commands and events stay quick. `probe_down` asks it again (at most every
+        so often), so one that is back comes back online: the hub's reconcile does that.
+        """
+
     def load(self, speakers: list[tuple[str, str]]) -> None: ...  # (uuid, ip)
     def play(self, coord: str) -> None: ...
     def pause(self, coord: str) -> None: ...

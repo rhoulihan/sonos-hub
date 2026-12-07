@@ -23,8 +23,9 @@ from sonos_hub.soco_events import EventSubscriptions
 _LOG = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT = 3  # seconds per speaker request, so an unplugged speaker fails fast
-# Seconds a speaker that failed is left alone by snapshots, so one unplugged speaker doesn't cost
-# every refresh a REQUEST_TIMEOUT. Commands still try it.
+# A speaker that failed is left alone by snapshots until it answers again, so an unplugged speaker
+# doesn't cost every refresh a REQUEST_TIMEOUT. Only probing snapshots (the hub's reconcile) ask
+# it again, once DOWN_S seconds have passed since it failed. Commands still try it.
 DOWN_S = 30
 # requests' RequestException (timeouts, refused connections, HTTP errors) is an OSError.
 _SPEAKER_ERRORS = (OSError, SoCoException)
@@ -183,9 +184,11 @@ class SocoGateway:
     Commands go to a room's address in the latest snapshot, whose topology has the current IP;
     before the first snapshot, or after load(), to the loaded address.
 
-    A speaker that fails is down for DOWN_S seconds (by `clock`): snapshots show it offline
-    without asking it, commands still try it. Once subscribed, each snapshot keeps the online
-    rooms' UPnP event subscriptions alive; load() drops them for the next snapshot to renew.
+    A speaker that fails is down until it answers again: snapshots show it offline without
+    asking it, except probing ones (`probe_down`), which ask it again once DOWN_S seconds (by
+    `clock`) have passed since it failed; commands still try it. Once subscribed, each snapshot
+    keeps the online rooms' UPnP event subscriptions alive. load() drops them for the next
+    snapshot to renew, and forgets which speakers were down.
     """
 
     def __init__(
@@ -209,13 +212,14 @@ class SocoGateway:
             self._loaded = dict(speakers)
             self._generation += 1
             self._latest = None  # a Discover's addresses are newer than the last snapshot's
+        self._down.clear()  # a Discover has just heard from the speakers
         self._events.reset()
 
-    def snapshot(self) -> SystemState:
+    def snapshot(self, probe_down: bool = False) -> SystemState:
         with self._lock:
             ips = list(self._loaded.values())
             generation = self._generation
-        reading = _Reading(self._known_speakers(), self._down, self._warnings)
+        reading = _Reading(self._known_speakers(), self._down, self._warnings, probe_down)
         speakers, groups = reading.read(ips)
         state = build_state(speakers, groups)
         with self._lock:
@@ -389,16 +393,21 @@ class SocoGateway:
 
 
 class _DownSpeakers:
-    """Addresses that failed recently, each left alone until DOWN_S seconds after its failure."""
+    """Addresses that failed and have not answered since.
+
+    A snapshot leaves them alone; a probing one asks each again from DOWN_S seconds after its
+    last failure.
+    """
 
     def __init__(self, clock: Callable[[], float]) -> None:
         self._clock = clock
         self._lock = threading.Lock()
-        self._until: dict[str, float] = {}  # ip -> when to try it again
+        self._until: dict[str, float] = {}  # ip -> when a probe may try it again
 
-    def is_down(self, ip: str) -> bool:
+    def skips(self, ip: str, probe_down: bool) -> bool:
         with self._lock:
-            return self._until.get(ip, 0.0) > self._clock()
+            until = self._until.get(ip)
+        return until is not None and (not probe_down or until > self._clock())
 
     def failed(self, ip: str) -> None:
         with self._lock:
@@ -408,14 +417,18 @@ class _DownSpeakers:
         with self._lock:
             self._until.pop(ip, None)
 
+    def clear(self) -> None:
+        with self._lock:
+            self._until.clear()
+
 
 class _Reading:
     """The network reads behind one snapshot.
 
-    A speaker that is down is not asked; one that does not answer becomes down, for the rest of
-    this reading and the next DOWN_S seconds. So an unreachable speaker costs one REQUEST_TIMEOUT
-    per DOWN_S, not one per snapshot. A speaker whose reply can't be read answered all the same:
-    its room stays online, with what could not be read left unknown.
+    A speaker that is down is not asked, unless `probe_down` and its DOWN_S are over; one that
+    does not answer becomes down. So an unreachable speaker costs a probing reading one
+    REQUEST_TIMEOUT, and the others none. A speaker whose reply can't be read answered all the
+    same: its room stays online, with what could not be read left unknown.
     """
 
     def __init__(
@@ -423,11 +436,13 @@ class _Reading:
         known_rows: list[tuple[str, str, str, str]],
         down: _DownSpeakers,
         warnings: LimitedWarnings,
+        probe_down: bool,
     ) -> None:
         self._known = {uuid: (ip, name, model) for uuid, ip, name, model in known_rows}
         self._names = {ip: name for ip, name, _ in self._known.values()}
         self._down = down
         self._warnings = warnings
+        self._probe_down = probe_down
 
     def read(self, loaded_ips: list[str]) -> tuple[list[RawSpeaker], list[RawGroup]]:
         topology = self._topology(loaded_ips)
@@ -505,7 +520,7 @@ class _Reading:
     ) -> T | None:
         """`read(SoCo(ip), *args)`; None if the IP is empty, or its speaker is down or does not
         answer. A reply that can't be read gives `unreadable`, and a (rate-limited) warning."""
-        if not ip or self._down.is_down(ip):
+        if not ip or self._down.skips(ip, self._probe_down):
             return None
         try:
             result = read(SoCo(ip), *args)

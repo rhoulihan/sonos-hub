@@ -687,7 +687,8 @@ def test_party_with_no_reachable_coordinator_is_unreachable(network):
 # -- the down-speaker back-off ------------------------------------------------------------------
 
 
-def test_unreachable_speaker_is_left_alone_until_the_window_ends(network):
+def test_a_reading_never_asks_a_down_speaker_again(network):
+    """The readings after commands and events: an unplugged speaker must not slow them down."""
     clock = Clock()
     gateway = _gateway(network, offline={LIVING}, clock=clock)  # asked first for the topology
     living = network[IP[LIVING]]
@@ -695,23 +696,49 @@ def test_unreachable_speaker_is_left_alone_until_the_window_ends(network):
     assert living.calls == ["GetZoneGroupState"]
 
     living.calls.clear()
-    clock.now += DOWN_S - 1
-    state = gateway.snapshot()
+    for _ in range(3):
+        clock.now += DOWN_S * 10
+        state = gateway.snapshot()
     assert living.calls == [] and not state.rooms[LIVING].online
-    assert network[IP[DEN]].calls.count("GetZoneGroupState") == 2  # the topology came from Den
+    assert network[IP[DEN]].calls.count("GetZoneGroupState") == 4  # the topology came from Den
+
+
+def test_a_probing_reading_asks_a_down_speaker_again_once_its_window_ends(network):
+    """The hub's reconcile probes: a speaker that is back comes back online."""
+    clock = Clock()
+    gateway = _gateway(network, offline={LIVING}, clock=clock)
+    living = network[IP[LIVING]]
+    gateway.snapshot()
+    living.calls.clear()
+    clock.now += DOWN_S - 1
+    gateway.snapshot(probe_down=True)
+    assert living.calls == []  # not even a probe within the window
 
     clock.now += 1
+    gateway.snapshot(probe_down=True)
+    assert living.calls == ["GetZoneGroupState"]  # tried again once, then down again
+    living.calls.clear()
     gateway.snapshot()
-    assert living.calls == ["GetZoneGroupState"]  # tried again once the window is over
+    assert living.calls == []
 
 
-def test_speaker_that_answers_after_the_window_is_online_again(network):
+def test_speaker_that_answers_a_probe_is_online_again(network):
     clock = Clock()
     gateway = _gateway(network, offline={DEN}, clock=clock)
     gateway.snapshot()
     network[IP[DEN]].online = True
-    assert not gateway.snapshot().rooms[DEN].online  # still within the window
     clock.now += DOWN_S
+    assert not gateway.snapshot().rooms[DEN].online  # not probed
+    assert gateway.snapshot(probe_down=True).rooms[DEN].online
+    assert gateway.snapshot().rooms[DEN].online
+
+
+def test_load_forgets_which_speakers_were_down(network):
+    """A Discover has just heard from the speakers it loads."""
+    gateway = _gateway(network, offline={DEN}, clock=Clock())
+    gateway.snapshot()
+    network[IP[DEN]].online = True
+    gateway.load([(uuid, ip) for uuid, ip, _, _ in HOME])
     assert gateway.snapshot().rooms[DEN].online
 
 
@@ -971,7 +998,7 @@ def test_room_offline_at_start_is_subscribed_once_it_answers(network):
     assert den.subscriptions == [] and not any(c.startswith("subscribe") for c in den.calls)
     den.online = True
     clock.now += DOWN_S
-    gateway.snapshot()
+    gateway.snapshot(probe_down=True)
     assert _services(den) == list(SERVICES)
 
 
@@ -984,7 +1011,7 @@ def test_room_back_online_is_resubscribed_even_if_its_subscriptions_look_live(ne
     gateway.snapshot()
     den.online = True
     clock.now += DOWN_S
-    gateway.snapshot()
+    gateway.snapshot(probe_down=True)
     assert all(s.unsubscribed for s in old)
     assert _services(den) == list(SERVICES) * 2
 
@@ -1094,6 +1121,26 @@ def test_close_unsubscribes_everything_and_stops_the_listener(network):
     assert soco.events.event_listener.stopped
     gateway.snapshot()
     assert len(_all_subscriptions(network)) == 12  # closed: nothing is subscribed again
+
+
+@pytest.mark.anyio
+async def test_only_the_hub_reconcile_probes_a_down_speaker(network):
+    clock = Clock()
+    gateway = _gateway(network, offline={DEN}, clock=clock)
+    hub = StateHub(gateway, asyncio.get_running_loop(), reconcile_s=0.2)
+    await hub.start()
+    try:
+        den = network[IP[DEN]]
+        den.online, den.calls = True, []  # plugged back in
+        clock.now += DOWN_S
+        await hub.refresh()  # as after a command
+        assert den.calls == [] and not hub.state.rooms[DEN].online
+        deadline = time.monotonic() + 2
+        while not hub.state.rooms[DEN].online:
+            assert time.monotonic() < deadline, "not probed by the reconcile"
+            await asyncio.sleep(0.01)
+    finally:
+        await hub.stop()
 
 
 @pytest.mark.anyio
