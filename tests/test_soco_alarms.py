@@ -306,6 +306,8 @@ def test_a_volume_out_of_range_is_taken_into_it():
     "change",
     [
         {"ID": "x"},
+        {"ID": "-1"},
+        {"ID": "4294967296"},
         {"StartTime": "7:00"},
         {"StartTime": "24:00:00"},
         {"Duration": "01:00"},
@@ -438,8 +440,14 @@ def test_an_alarm_that_plays_until_stopped_is_sent_without_a_duration():
             TITLED.format("Example FM"),
             AlarmSource("stream", uri="https://example.com/live", title="Example FM"),
         ),
+        (
+            AlarmSource("stream", uri="http://example.com/x", title='Rock <&> "Roll" FM'),
+            "x-rincon-mp3radio://example.com/x",
+            TITLED.format(escape('Rock <&> "Roll" FM')),
+            AlarmSource("stream", uri="http://example.com/x", title='Rock <&> "Roll" FM'),
+        ),
     ],
-    ids=["chime", "queue", "favorite", "album", "stream", "https"],
+    ids=["chime", "queue", "favorite", "album", "stream", "https", "markup"],
 )
 def test_each_source_is_sent_as_the_speakers_play_it_and_reads_back(source, uri, meta, reads):
     speaker = Speaker()
@@ -609,6 +617,52 @@ def test_an_alarm_out_of_shape_is_a_value_error_and_nothing_is_sent(change):
     with pytest.raises(ValueError):
         soco_alarms.save_alarm(speaker, alarm(**change), ROOMS)
     assert sent(speaker) == []
+
+
+# -- turning one on or off ---------------------------------------------------------------------
+
+
+def test_switching_an_alarm_sends_back_everything_else_as_the_speakers_have_it():
+    attributes = listed(
+        "4",
+        StartTime="07:00:41",
+        Duration="00:20:30",
+        Recurrence="ON_0123456",
+        ProgramURI=PLAYLIST_URI,
+        ProgramMetaData="<app/>",
+        PlayMode="SHUFFLE",
+        Volume="35",
+        IncludeLinkedZones="1",
+    )
+    speaker = Speaker(attributes, listed("5", RoomUUID=DEN))
+    soco_alarms.set_alarm_enabled(speaker, 4, False)
+    assert speaker.alarmClock.sent[-1] == (
+        "UpdateAlarm",
+        [
+            ("ID", 4),
+            ("StartLocalTime", "07:00:41"),
+            ("Duration", "00:20:30"),
+            ("Recurrence", "ON_0123456"),
+            ("Enabled", "0"),
+            ("RoomUUID", LIVING),
+            ("ProgramURI", PLAYLIST_URI),
+            ("ProgramMetaData", "<app/>"),
+            ("PlayMode", "SHUFFLE"),
+            ("Volume", "35"),
+            ("IncludeLinkedZones", "1"),
+        ],
+    )
+    assert speaker.alarmClock.alarms["4"] == attributes | {"Enabled": "0"}
+    assert speaker.alarmClock.alarms["5"] == listed("5", RoomUUID=DEN)
+    assert speaker.browsed == []  # nothing but the alarm list read
+
+
+@pytest.mark.parametrize("alarm_id", [5, 6])
+def test_switching_an_alarm_that_is_gone_or_unreadable_is_an_unknown_item(alarm_id):
+    speaker = Speaker(listed("4"), listed("6", Recurrence="SOMETIMES"))
+    with pytest.raises(UnknownItem):
+        soco_alarms.set_alarm_enabled(speaker, alarm_id, True)
+    assert sent(speaker) == ["ListAlarms"]
 
 
 # -- deleting ----------------------------------------------------------------------------------

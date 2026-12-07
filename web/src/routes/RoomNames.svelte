@@ -83,9 +83,13 @@
     open(room)
   })
 
-  /** Focus that lands anywhere while Rename waits to open: the user has moved on (to another
-   * sheet or panel, here or in another section, or the page's navigation). */
+  let movedOnAt = 0 // counts moves on, so a separation's reply can tell one came meanwhile
+
+  /** Focus that lands anywhere, or a tap (Safari doesn't focus a tapped button), while Rename
+   * waits to open, or a separation is under way: the user has moved on (to another sheet or
+   * panel, here or in another section, or the page's navigation). */
   function movedOn() {
+    movedOnAt += 1
     renameWhenShown = null
   }
 
@@ -214,6 +218,7 @@
    * two rooms are left with one name, to Rename on the right one, open. */
   async function separate(room) {
     separating = room.uuid
+    const seen = movedOnAt
     let reply = null
     try {
       reply = await api.separatePair(room.uuid)
@@ -227,7 +232,7 @@
     await tick()
     if (!mounted()) return
     if (!reply) separateButtons[room.uuid]?.focus()
-    else if (reply.same_name && reply.room) renameWhenShown = reply.room
+    else if (reply.same_name && reply.room && movedOnAt === seen) renameWhenShown = reply.room
     else renameButtons[room.uuid]?.focus()
   }
 
@@ -244,7 +249,7 @@
   }
 </script>
 
-<svelte:document onfocusin={movedOn} />
+<svelte:document onfocusin={movedOn} onpointerdown={movedOn} />
 
 {#if !rooms}
   <p class="hint">Loading…</p>

@@ -685,13 +685,25 @@ test.describe('settings', () => {
 
     const patio = list.getByRole('switch', { name: 'Alarm at 08:30 in Patio' })
     await expect(patio).not.toBeChecked()
+    // Changed elsewhere (as in the Sonos app) since the page read it: the switch keeps that.
+    const [, weekend] = await alarms()
+    await hub.request('PUT', `/api/alarms/${weekend.id}`, { ...weekend, volume: 40 })
     await patio.click()
     await expect(patio).toBeChecked()
     await expect.poll(async () => (await alarms())[1].enabled).toBe(true)
+    expect((await alarms())[1].volume).toBe(40)
 
     await button(page, 'Add alarm').click()
     const form = page.getByRole('form', { name: 'New alarm' })
     await expect(form.getByLabel('Time')).toBeFocused()
+    // Each day a touch target, on a 360 px phone and on wider screens.
+    for (const width of [360, 390, 412, 1024]) {
+      await page.setViewportSize({ width, height: 800 })
+      const days = form.getByRole('group', { name: 'Days' }).locator('[data-day]')
+      for (const box of await Promise.all((await days.all()).map((d) => d.boundingBox()))) {
+        expect(box.width, `a day at ${width} px`).toBeGreaterThanOrEqual(44)
+      }
+    }
     await form.getByLabel('Time').fill('06:15')
     await form.getByLabel('Room', { exact: true }).selectOption({ label: 'Kitchen' })
     await button(form, 'Weekends').click()

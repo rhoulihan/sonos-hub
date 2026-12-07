@@ -721,6 +721,33 @@ describe('stereo pairs', () => {
     elsewhere.remove()
   })
 
+  test('Rename does not open once the user has tapped anything, focus or not', async () => {
+    // Safari doesn't focus a tapped button: the tap itself is moving on.
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    await separateWithOneName()
+    elsewhere.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    live.set(apart({ DEN: { name: 'Living Room' } }))
+    await settle()
+    expect(field()).toBeNull()
+    elsewhere.remove()
+  })
+
+  test('Rename does not open after a tap while the separation was under way', async () => {
+    const reply = deferred()
+    api.separatePair.mockReturnValue(reply.promise)
+    render(paired())
+    click(labelled('Separate Living Room'))
+    click(button('Separate'))
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    reply.resolve({ room: 'DEN', name: 'Living Room', same_name: true })
+    await settle()
+    live.set(apart({ DEN: { name: 'Living Room' } }))
+    await settle()
+    expect(toast()).toBe('Both speakers are called Living Room — rename one')
+    expect(field()).toBeNull()
+  })
+
   test('Rename does not open on a page that is gone', async () => {
     const reply = deferred()
     api.separatePair.mockReturnValue(reply.promise)

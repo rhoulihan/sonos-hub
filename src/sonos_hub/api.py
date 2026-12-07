@@ -284,6 +284,12 @@ class AlarmBody(_Body):
         return days
 
 
+class AlarmSwitchPatch(_Patch):
+    """An alarm turned on or off: `enabled` is required, and the only change it takes."""
+
+    enabled: bool
+
+
 SpotifyOffset = Annotated[int, Query(ge=0, le=100_000)]  # Spotify pages no further
 SpotifyQuery = Annotated[str, Query(min_length=1, max_length=100, pattern=r"\S")]
 
@@ -734,6 +740,12 @@ def create_app(
     async def update_alarm(alarm_id: AlarmId, body: AlarmBody) -> None:
         alarm = await run_in_threadpool(_alarm, alarm_id, body)
         await call(gateway.save_alarm, alarm)
+
+    @app.patch("/api/alarms/{alarm_id}", status_code=204)
+    async def switch_alarm(alarm_id: AlarmId, body: AlarmSwitchPatch) -> None:
+        """Turn an alarm on or off, and nothing else: the speakers' own alarm is changed, so
+        what the Sonos app changed meanwhile stays."""
+        await call(gateway.set_alarm_enabled, alarm_id, body.enabled)
 
     @app.delete("/api/alarms/{alarm_id}", status_code=204)
     async def delete_alarm(alarm_id: AlarmId) -> None:

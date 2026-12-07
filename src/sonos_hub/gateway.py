@@ -138,6 +138,11 @@ def check_alarm(alarm: Alarm) -> None:
         raise ValueError("a stream source needs an http:// or https:// URI")
 
 
+def check_alarm_switch(enabled: object) -> None:
+    """ValueError unless `enabled` is True or False."""
+    _check_switch("enabled", enabled)
+
+
 def check_alarm_room(alarm: Alarm, rooms: Iterable[str], kept_room: str | None) -> None:
     """InvalidAlarm unless `alarm` is to go off in one of `rooms` (the rooms the hub knows), or in
     `kept_room`: the room the alarm has already, as saved (a room the hub doesn't know, e.g. a
@@ -437,8 +442,13 @@ class SonosGateway(Protocol):
         at its start) is NotSupported.
         """
 
+    def set_alarm_enabled(self, alarm_id: int, enabled: bool) -> None:
+        """Turn alarm `alarm_id` on or off, and change nothing else: it is read from the speakers
+        now, and sent back as read but for that. UnknownItem as save_alarm; ValueError unless
+        `enabled` is a bool, with nothing sent."""
+
     def delete_alarm(self, alarm_id: int) -> None:
-        """Delete alarm `alarm_id` from the speakers; UnknownItem if no alarm has it."""
+        """Delete alarm `alarm_id` from the speakers; UnknownItem as save_alarm."""
 
     def subscribe(self, on_change: Callable[[], None]) -> None: ...
     def close(self) -> None: ...

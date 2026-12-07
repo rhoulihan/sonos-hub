@@ -2298,6 +2298,7 @@ def _alarms(
     monkeypatch.setattr(soco_alarms, "alarms", recorder("alarms", (listed or [], unreadable or [])))
     monkeypatch.setattr(soco_alarms, "save_alarm", recorder("save_alarm", 7))
     monkeypatch.setattr(soco_alarms, "delete_alarm", recorder("delete_alarm", None))
+    monkeypatch.setattr(soco_alarms, "set_alarm_enabled", recorder("set_alarm_enabled", None))
     return calls
 
 
@@ -2315,13 +2316,13 @@ def test_alarms_the_hub_cannot_read_are_counted_and_logged_by_id_only_now_and_th
     clock = Clock()
     gateway = _gateway(network, clock=clock)
     gateway.snapshot()
-    _alarms(monkeypatch, network, [ALARM], ["4", "9"])
+    _alarms(monkeypatch, network, [ALARM], ["4", "x<9>"])  # an id of any other shape: "?"
     caplog.clear()
     assert gateway.alarms() == AlarmList((ALARM,), 2)
     logged = [(r.getMessage(), r.exc_info) for r in caplog.records if r.levelname == "WARNING"]
     assert logged == [
-        ("alarm '4' is set in a way the hub can't read: it is not shown", None),
-        ("alarm '9' is set in a way the hub can't read: it is not shown", None),
+        ("alarm 4 is set in a way the hub can't read: it is not shown", None),
+        ("alarm ? is set in a way the hub can't read: it is not shown", None),
     ]
     caplog.clear()
     gateway.alarms()
@@ -2363,8 +2364,13 @@ def test_an_alarm_is_saved_through_the_first_online_room_with_the_rooms_the_hub_
     calls = _alarms(monkeypatch, network)
     assert gateway.save_alarm(ALARM) == 7
     gateway.delete_alarm(4)
+    gateway.set_alarm_enabled(4, False)
     rooms = [LIVING, DEN, KITCHEN, PATIO]  # the rooms of the latest snapshot, offline ones too
-    assert calls == [("save_alarm", IP[DEN], ALARM, rooms), ("delete_alarm", IP[DEN], 4)]
+    assert calls == [
+        ("save_alarm", IP[DEN], ALARM, rooms),
+        ("delete_alarm", IP[DEN], 4),
+        ("set_alarm_enabled", IP[DEN], 4, False),
+    ]
 
 
 def test_a_save_before_the_first_reading_reads_the_house_for_its_rooms(network, monkeypatch):
@@ -2375,7 +2381,13 @@ def test_a_save_before_the_first_reading_reads_the_house_for_its_rooms(network, 
 
 
 @pytest.mark.parametrize(
-    "call", [lambda g: g.save_alarm(ALARM), lambda g: g.delete_alarm(4)], ids=["save", "delete"]
+    "call",
+    [
+        lambda g: g.save_alarm(ALARM),
+        lambda g: g.delete_alarm(4),
+        lambda g: g.set_alarm_enabled(4, True),
+    ],
+    ids=["save", "delete", "switch"],
 )
 def test_a_change_to_the_alarms_goes_to_one_room_only(network, monkeypatch, call):
     # Not another room after a timeout: the first may have saved it all the same.
@@ -2408,6 +2420,8 @@ def test_changes_to_the_alarms_of_a_house_without_speakers(network):
     assert e.value.field == "room_uuid"
     with pytest.raises(UnknownItem):
         gateway.delete_alarm(4)
+    with pytest.raises(UnknownItem):
+        gateway.set_alarm_enabled(4, True)
 
 
 @pytest.mark.parametrize(
@@ -2429,12 +2443,13 @@ def test_alarm_failures_are_gateway_errors(network, monkeypatch, failure, raised
     def fail(zone, *args):
         raise failure
 
-    for name in ("alarms", "save_alarm", "delete_alarm"):
+    for name in ("alarms", "save_alarm", "delete_alarm", "set_alarm_enabled"):
         monkeypatch.setattr(soco_alarms, name, fail)
     for call in (
         gateway.alarms,
         lambda: gateway.save_alarm(ALARM),
         lambda: gateway.delete_alarm(4),
+        lambda: gateway.set_alarm_enabled(4, True),
     ):
         with pytest.raises(raised):
             call()

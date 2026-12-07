@@ -17,6 +17,7 @@ from sonos_hub.gateway import (
     UnknownRoom,
     check_alarm,
     check_alarm_room,
+    check_alarm_switch,
     check_crossfade,
     check_pair,
     check_play_mode,
@@ -128,8 +129,9 @@ class FakeGateway:
     under the left one's uuid, until the pair is separated, and is no room meanwhile.
 
     The household's alarms are kept in `alarm_list`, by id, and `unreadable_alarms` counts those
-    a reading leaves out; any room that isn't `offline` reads and changes them. As the speakers do, it refuses a second alarm for one room at one start. They are no part of the house's state, so a change to them
-    tells the listeners nothing.
+    a reading leaves out; any room that isn't `offline` reads and changes them. As the speakers
+    do, it refuses a second alarm for one room at one start. They are no part of the house's
+    state, so a change to them tells the listeners nothing.
     """
 
     def __init__(
@@ -451,6 +453,15 @@ class FakeGateway:
             self.alarm_list[alarm_id] = replace(alarm, id=alarm_id, source=source)
             self.calls.append(("save_alarm", alarm))
         return alarm_id
+
+    def set_alarm_enabled(self, alarm_id: int, enabled: bool) -> None:
+        check_alarm_switch(enabled)
+        with self._lock:
+            self._any_room()
+            if alarm_id not in self.alarm_list:
+                raise UnknownItem(alarm_id)
+            self.alarm_list[alarm_id] = replace(self.alarm_list[alarm_id], enabled=enabled)
+            self.calls.append(("set_alarm_enabled", alarm_id, enabled))
 
     def delete_alarm(self, alarm_id: int) -> None:
         with self._lock:

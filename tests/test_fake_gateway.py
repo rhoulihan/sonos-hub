@@ -1051,6 +1051,16 @@ def test_changing_or_deleting_an_alarm_that_is_gone_is_an_unknown_item():
         g.delete_alarm(9)
 
 
+def test_switching_an_alarm_changes_only_whether_it_is_on():
+    g = FakeGateway()
+    before = g.alarm_list[2]
+    g.set_alarm_enabled(2, True)
+    assert g.alarm_list[2] == replace(before, enabled=True)
+    assert g.calls[-1] == ("set_alarm_enabled", 2, True)
+    with pytest.raises(UnknownItem):
+        g.set_alarm_enabled(9, True)
+
+
 def test_delete_alarm():
     g = FakeGateway()
     g.delete_alarm(1)
@@ -1068,7 +1078,12 @@ def test_an_alarm_out_of_shape_is_a_value_error():
 def test_with_every_room_offline_the_alarms_name_the_first_room_asked():
     g = FakeGateway()
     g.offline = {r.uuid for r in g.snapshot().rooms.values()}
-    for call in (g.alarms, lambda: g.save_alarm(_alarm()), lambda: g.delete_alarm(1)):
+    for call in (
+        g.alarms,
+        lambda: g.save_alarm(_alarm()),
+        lambda: g.delete_alarm(1),
+        lambda: g.set_alarm_enabled(1, False),
+    ):
         with pytest.raises(SpeakerUnreachable) as e:
             call()
         assert e.value.room_name == "Living Room"

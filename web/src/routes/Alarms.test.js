@@ -12,6 +12,7 @@ vi.mock('../lib/api.js', async (importOriginal) => ({
   getAlarms: vi.fn(),
   addAlarm: vi.fn(),
   updateAlarm: vi.fn(),
+  setAlarmEnabled: vi.fn(),
   deleteAlarm: vi.fn(),
   getFavorites: vi.fn(),
   getStations: vi.fn(),
@@ -111,6 +112,7 @@ beforeEach(() => {
   api.getAlarms.mockReset().mockResolvedValue(listing([MORNING, WEEKEND]))
   api.addAlarm.mockReset().mockResolvedValue({ id: 3 })
   api.updateAlarm.mockReset().mockResolvedValue(null)
+  api.setAlarmEnabled.mockReset().mockResolvedValue(null)
   api.deleteAlarm.mockReset().mockResolvedValue(null)
   api.getFavorites.mockReset().mockResolvedValue(FAVORITES)
   api.getStations.mockReset().mockResolvedValue(STATIONS)
@@ -173,14 +175,15 @@ describe('the list', () => {
 describe('on and off', () => {
   const on = (time, room) => labelled(`Alarm at ${time} in ${room}`)
 
-  test('the switch turns it off, sending the alarm as read; busy until answered', async () => {
+  test('the switch turns it off, and changes nothing else; busy until answered', async () => {
     const reply = deferred()
-    api.updateAlarm.mockReturnValue(reply.promise)
+    api.setAlarmEnabled.mockReturnValue(reply.promise)
     await render()
     expect(on('07:00', 'Living Room').checked).toBe(true)
     expect(on('08:30', 'Patio').checked).toBe(false)
     click(on('07:00', 'Living Room'))
-    expect(api.updateAlarm).toHaveBeenCalledWith(1, { ...MORNING, enabled: false })
+    expect(api.setAlarmEnabled).toHaveBeenCalledWith(1, false)
+    expect(api.updateAlarm).not.toHaveBeenCalled()
     expect(on('07:00', 'Living Room').disabled).toBe(true)
     reply.resolve(null)
     await settle()
@@ -189,7 +192,7 @@ describe('on and off', () => {
   })
 
   test('a change the hub refuses: back as it was, and a toast says why', async () => {
-    api.updateAlarm.mockRejectedValue(new ApiError(503, 'unreachable', 'Den'))
+    api.setAlarmEnabled.mockRejectedValue(new ApiError(503, 'unreachable', 'Den'))
     await render()
     click(on('08:30', 'Patio'))
     await settle()
@@ -198,7 +201,7 @@ describe('on and off', () => {
   })
 
   test('an alarm deleted elsewhere: a toast says so, and the list is read again', async () => {
-    api.updateAlarm.mockRejectedValue(new ApiError(404, 'unknown_item'))
+    api.setAlarmEnabled.mockRejectedValue(new ApiError(404, 'unknown_item'))
     await render()
     api.getAlarms.mockResolvedValue(listing([WEEKEND]))
     click(on('07:00', 'Living Room'))
@@ -394,6 +397,38 @@ describe('editing', () => {
     expect(document.activeElement).toBe(labelled('Edit the alarm at 07:00 in Living Room'))
   })
 
+  test('Edit reads it again: what the Sonos app changed meanwhile is in the form', async () => {
+    await render()
+    api.getAlarms.mockResolvedValue(listing([{ ...MORNING, volume: 50, enabled: false }, WEEKEND]))
+    click(labelled('Edit the alarm at 07:00 in Living Room'))
+    await settle()
+    expect(api.getAlarms).toHaveBeenCalledTimes(2)
+    expect(field('Volume').value).toBe('50')
+    await save()
+    expect(api.updateAlarm.mock.calls[0][1]).toMatchObject({ volume: 50, enabled: false })
+  })
+
+  test('an alarm deleted in the Sonos app meanwhile: Edit says so, and it is gone', async () => {
+    await render()
+    api.getAlarms.mockResolvedValue(listing([WEEKEND]))
+    click(labelled('Edit the alarm at 07:00 in Living Room'))
+    await settle()
+    expect(form()).toBeNull()
+    expect(toast()).toBe('That alarm is gone: it was deleted elsewhere')
+    expect(rows()).toHaveLength(1)
+    expect(document.activeElement).toBe(target.querySelector('#alarms-heading'))
+  })
+
+  test('the days say when it goes off, as the days fieldset describes it', async () => {
+    await render()
+    click(button('Add alarm'))
+    await settle()
+    const days = form().querySelector('fieldset')
+    const when = target.querySelector(`#${days.getAttribute('aria-describedby')}`)
+    expect(text(when)).toBe('Goes off every day')
+    expect(target.querySelector('[aria-live]')).toBeNull() // the toast is the one live region
+  })
+
   test('an alarm that is off stays off', async () => {
     await render()
     click(labelled('Edit the alarm at 08:30 in Patio'))
@@ -514,6 +549,20 @@ describe('deleting', () => {
     expect(toast()).toBe('That alarm is gone: it was deleted elsewhere')
     expect(api.getAlarms).toHaveBeenCalledOnce()
     expect(document.activeElement).toBe(target.querySelector('#alarms-heading'))
+  })
+
+  test('a delete that fails leaves the form open, with what was typed', async () => {
+    api.deleteAlarm.mockRejectedValue(new ApiError(503, 'unreachable', 'Den'))
+    await render()
+    click(labelled('Edit the alarm at 07:00 in Living Room'))
+    await settle()
+    type(field('Volume'), '30')
+    click(labelled('Delete the alarm at 07:00 in Living Room'))
+    click(button('Delete'))
+    await settle()
+    expect(toast()).toBe("Den isn't responding")
+    expect(form()).not.toBeNull()
+    expect(field('Volume').value).toBe('30')
   })
 
   test('deleting the alarm being edited closes the form', async () => {

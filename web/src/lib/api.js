@@ -133,6 +133,8 @@ export const getAlarms = () => call('GET', '/api/alarms')
 export const addAlarm = (alarm) => call('POST', '/api/alarms', alarm)
 export const updateAlarm = (id, alarm) => call('PUT', path`/api/alarms/${id}`, alarm)
 export const deleteAlarm = (id) => call('DELETE', path`/api/alarms/${id}`)
+/** Turn alarm `id` on or off, and change nothing else (the speakers' alarm is read and kept). */
+export const setAlarmEnabled = (id, enabled) => call('PATCH', path`/api/alarms/${id}`, { enabled })
 
 export const getQueue = (coord) => call('GET', path`/api/groups/${coord}/queue`)
 export const playFromQueue = (coord, index) =>

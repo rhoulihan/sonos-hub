@@ -2,6 +2,7 @@
 the speakers, never kept by the hub. A hub radio station plays as its stream."""
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -93,6 +94,28 @@ def test_an_alarm_read_back_unchanged_saves_unchanged(client):
     for alarm in _listed(client):
         assert client.put(f"/api/alarms/{alarm['id']}", json=alarm).status_code == 204
     assert _listed(client) == SEEDED
+
+
+def test_patch_turns_an_alarm_on_or_off_and_changes_nothing_else(client, fake):
+    before = fake.alarm_list[2]
+    r = _send(client, "PATCH", "/api/alarms/2", {"enabled": True})
+    assert (r.status_code, r.content) == (204, b"")
+    assert fake.alarm_list[2] == replace(before, enabled=True)
+    assert fake.calls == [("set_alarm_enabled", 2, True)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"enabled": None}, {"enabled": "no"}, {"enabled": 0}, {"enabled": True, "volume": 5}],
+)
+def test_patch_takes_enabled_alone_as_true_or_false(client, fake, body):
+    assert _send(client, "PATCH", "/api/alarms/2", body).status_code == 422
+    assert fake.calls == []
+
+
+def test_patching_an_alarm_that_is_gone_is_404(client):
+    r = _send(client, "PATCH", "/api/alarms/9", {"enabled": False})
+    assert (r.status_code, r.json()) == (404, {"error": "unknown_item"})
 
 
 def test_delete_is_204_and_the_alarm_is_gone(client):
@@ -226,6 +249,7 @@ def test_with_every_room_offline_the_alarms_are_503_naming_one(client, fake):
         client.post("/api/alarms", json=BODY),
         client.put("/api/alarms/1", json=BODY),
         client.delete("/api/alarms/1"),
+        client.patch("/api/alarms/1", json={"enabled": False}),
     ):
         assert (r.status_code, r.json()) == (503, {"error": "unreachable", "room": "Living Room"})
 
@@ -253,4 +277,5 @@ def test_another_web_page_cannot_change_the_alarms(client, fake):
     assert client.post("/api/alarms", json=BODY, headers=evil).status_code == 403
     assert client.put("/api/alarms/1", json=BODY, headers=evil).status_code == 403
     assert client.delete("/api/alarms/1", headers=evil).status_code == 403
+    assert client.patch("/api/alarms/1", json={"enabled": False}, headers=evil).status_code == 403
     assert len(fake.alarm_list) == 2 and fake.calls == []

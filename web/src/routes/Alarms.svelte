@@ -1,8 +1,9 @@
 <script>
   // Settings › Alarms: the household's Sonos alarms. The speakers keep them, and they go off even
   // when the hub is off; the hub keeps no copy, so they are read each time the page opens, and the
-  // Sonos app shows the same ones. Each has a switch (on or off, sent at once), Edit, which opens
-  // the form with it, and Delete, once confirmed. Add alarm opens the form for a new one. One set
+  // Sonos app shows the same ones. Each has a switch (on or off, sent at once, changing nothing
+  // else), Edit, which reads the alarms again and opens the form with it as it is now, and Delete,
+  // once confirmed. Add alarm opens the form for a new one. One set
   // in the Sonos app in a way the hub can't read is not listed, so it can't be changed here: a
   // note says how many there are.
   //
@@ -103,12 +104,13 @@
     }
   }
 
-  /** The switch: turn `alarm` on or off, sent as it was read. */
+  /** The switch: turn `alarm` on or off. Only that is sent: the hub changes the speakers' alarm
+   * as it is now, so what the Sonos app changed since this page read it stays. */
   async function turn(alarm, on) {
     pending[alarm.id] = true
     alarm.enabled = on
     try {
-      await api.updateAlarm(alarm.id, { ...alarm, enabled: on })
+      await api.setAlarmEnabled(alarm.id, on)
     } catch (error) {
       alarm.enabled = !on
       report(error)
@@ -119,8 +121,23 @@
 
   // -- the form ----------------------------------------------------------------
 
-  /** Open the form, with `alarm` or for a new one, and read what it may play. */
-  async function open(alarm) {
+  let opening = 0 // counts opens: only the latest goes ahead
+
+  /** Open the form for a new alarm, or with `alarm` as the speakers have it now (read again, so
+   * no change made in the Sonos app meanwhile is undone), and read what it may play. */
+  async function open(chosen) {
+    const mine = (opening += 1)
+    let alarm = null
+    if (chosen) {
+      await load()
+      if (!mounted() || mine !== opening || failed) return // a failed read says why itself
+      alarm = alarms.find((a) => a.id === chosen.id)
+      if (!alarm) {
+        toast.show(GONE)
+        if (document.activeElement === document.body) heading.focus()
+        return
+      }
+    }
     editing = alarm
     invalid = []
     form = alarm
@@ -266,6 +283,7 @@
   }
 
   async function remove(alarm) {
+    let deleted = true // or gone already
     try {
       await api.deleteAlarm(alarm.id)
       toast.show(`Deleted the alarm at ${alarm.start}`)
@@ -273,9 +291,10 @@
       const gone = error instanceof ApiError && error.error === 'unknown_item'
       if (gone) toast.show(GONE) // read again below
       else report(error)
+      deleted = gone
     }
     if (!mounted()) return
-    if (editing?.id === alarm.id) close(false)
+    if (deleted && editing?.id === alarm.id) close(false) // else what was typed stays
     await load()
     if (mounted()) heading.focus()
   }
@@ -377,7 +396,7 @@
       {@render hint('start')}
     </div>
 
-    <fieldset class="days">
+    <fieldset class="days" aria-describedby="alarm-days-when">
       <legend class="label">Days</legend>
       <div class="week">
         {#each WEEK as day (day)}
@@ -415,7 +434,7 @@
           Weekends
         </button>
       </div>
-      <p class="hint when" aria-live="polite">{goesOff(form.days)}</p>
+      <p class="hint when" id="alarm-days-when">{goesOff(form.days)}</p>
     </fieldset>
 
     <div class="field">
@@ -711,6 +730,13 @@
     display: grid;
     grid-template-columns: repeat(7, 1fr);
     grid-gap: 4px;
+  }
+
+  /* Seven to a row are under 44 px wide below 400 px: four, then three. */
+  @media (max-width: 399px) {
+    .week {
+      grid-template-columns: repeat(4, 1fr);
+    }
   }
 
   .day {

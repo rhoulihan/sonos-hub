@@ -28,6 +28,7 @@ from sonos_hub.gateway import (
     UnknownRoom,
     check_alarm,
     check_alarm_room,
+    check_alarm_switch,
     check_crossfade,
     check_pair,
     check_play_mode,
@@ -665,28 +666,42 @@ class SocoGateway:
         holds may be private), at most every so often."""
         readable, unreadable = self._from_any_room(soco_alarms.alarms, ([], []))
         for alarm_id in unreadable:
+            shown = alarm_id if alarm_id.isascii() and alarm_id.isdigit() else "?"
             self._warnings.warning(
-                f"alarm {alarm_id!r}",
+                f"alarm {shown}",
                 "unreadable",
-                "alarm %r is set in a way the hub can't read: it is not shown",
-                alarm_id,
+                "alarm %s is set in a way the hub can't read: it is not shown",
+                shown,
             )
         return AlarmList(tuple(readable), len(unreadable))
 
     def save_alarm(self, alarm: Alarm) -> int:
         check_alarm(alarm)  # before any speaker is contacted
-        state = self._latest_state()
-        rooms = list(state.rooms)
-        speaker = self._asked_rooms()[:1]
-        if not speaker:  # no speaker, so no room for it
+        rooms = list(self._latest_state().rooms)
+        asked = self._asked_rooms()
+        if not asked:  # no speaker, so no room for it: InvalidAlarm
             check_alarm_room(alarm, rooms, None)
-        return self._send(speaker[0], lambda zone: soco_alarms.save_alarm(zone, alarm, rooms))
+        return self._send(asked[0], lambda zone: soco_alarms.save_alarm(zone, alarm, rooms))
+
+    def set_alarm_enabled(self, alarm_id: int, enabled: bool) -> None:
+        check_alarm_switch(enabled)
+        self._send(
+            self._alarm_room(alarm_id),
+            lambda zone: soco_alarms.set_alarm_enabled(zone, alarm_id, enabled),
+        )
 
     def delete_alarm(self, alarm_id: int) -> None:
-        speaker = self._asked_rooms()[:1]
-        if not speaker:  # no speaker, so no alarm
+        self._send(
+            self._alarm_room(alarm_id), lambda zone: soco_alarms.delete_alarm(zone, alarm_id)
+        )
+
+    def _alarm_room(self, alarm_id: int) -> str:
+        """The room a change to alarm `alarm_id` goes to: the first of _asked_rooms. With none,
+        there is no speaker, so no such alarm: UnknownItem."""
+        asked = self._asked_rooms()
+        if not asked:
             raise UnknownItem(alarm_id)
-        self._send(speaker[0], lambda zone: soco_alarms.delete_alarm(zone, alarm_id))
+        return asked[0]
 
     def _latest_state(self) -> SystemState:
         """The latest snapshot; one read now if there is none yet."""

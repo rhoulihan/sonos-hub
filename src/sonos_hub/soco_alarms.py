@@ -46,6 +46,7 @@ _DAY_OF = {digit: day for day, digit in _DIGIT.items()}
 _ON_DAYS = re.compile(r"ON_[0-6]*")
 _TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d")  # "HH:MM:SS", as the speakers have it
 _TITLE = "{http://purl.org/dc/elements/1.1/}title"
+_UI4_MAX = 2**32 - 1
 _ATTRIBUTES = (
     "ID",
     "StartTime",
@@ -154,7 +155,7 @@ def _fields(attributes: Listed) -> dict[str, Any]:
         raise SoCoException("alarm without a room")
     duration = attributes["Duration"]
     return {
-        "id": _whole(attributes["ID"], "ID"),
+        "id": _alarm_id(attributes["ID"]),
         "room_uuid": room,
         "start": _hours_minutes(attributes["StartTime"]),
         "days": days_of(attributes["Recurrence"]),
@@ -204,6 +205,13 @@ def _hours_minutes(value: str) -> str:
     return value[:5]
 
 
+def _alarm_id(value: str) -> int:
+    """An alarm's ID: the speakers' ui4, digits only."""
+    if not (value.isascii() and value.isdigit()) or int(value) > _UI4_MAX:
+        raise SoCoException("alarm ID is not a ui4")
+    return int(value)
+
+
 def _whole(value: str, name: str) -> int:
     try:
         return int(value)
@@ -251,6 +259,20 @@ def save_alarm(zone: SoCo, alarm: Alarm, rooms: Iterable[str]) -> int:
     if not isinstance(assigned, str):
         raise SoCoException("alarm created without its id")
     return _whole(assigned, "AssignedID")
+
+
+def set_alarm_enabled(zone: SoCo, alarm_id: int, enabled: bool) -> None:
+    """SonosGateway.set_alarm_enabled, through `zone`: the alarm read now, and sent back with
+    only Enabled changed, everything else as the speakers have it."""
+    saved = _readable(zone, alarm_id)
+    names = _ATTRIBUTES[2:]  # after ID and StartTime, in the order UpdateAlarm takes them
+    zone.alarmClock.UpdateAlarm(
+        [
+            ("ID", alarm_id),
+            ("StartLocalTime", saved["StartTime"]),
+            *((name, _bit(enabled) if name == "Enabled" else saved[name]) for name in names),
+        ]
+    )
 
 
 def delete_alarm(zone: SoCo, alarm_id: int) -> None:

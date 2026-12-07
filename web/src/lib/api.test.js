@@ -172,6 +172,7 @@ const routes = [
   ['addAlarm', [{ start: '07:00' }], 'POST', '/api/alarms', { start: '07:00' }],
   ['updateAlarm', [4, { start: '07:00' }], 'PUT', '/api/alarms/4', { start: '07:00' }],
   ['deleteAlarm', [4], 'DELETE', '/api/alarms/4'],
+  ['setAlarmEnabled', [4, false], 'PATCH', '/api/alarms/4', { enabled: false }],
   ['getQueue', ['R1'], 'GET', '/api/groups/R1/queue'],
   ['playFromQueue', ['R1', 3], 'POST', '/api/groups/R1/queue/play', { index: 3 }],
   ['moveInQueue', ['R1', 3, 0], 'POST', '/api/groups/R1/queue/move', { index: 3, new_index: 0 }],
