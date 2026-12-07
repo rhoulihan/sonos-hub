@@ -641,6 +641,14 @@ def test_a_context_spotify_answers_oddly_about_is_left_out(library, api, reply):
     assert ALBUM not in _uris(library.recent())
 
 
+def test_a_context_answered_oddly_is_asked_about_again_next_time(library, api):
+    # Unlike a 403 or 404, an odd reply may not last: it isn't remembered.
+    api.answers["/albums/examplealbum0000000001"] = _status(400, "Placeholder")
+    assert ALBUM not in _uris(library.recent())
+    api.answers["/albums/examplealbum0000000001"] = _fixture("album")
+    assert ALBUM in _uris(library.recent())
+
+
 def test_a_context_lookup_refused_after_a_refresh_is_not_connected(library, api):
     api.answers["/albums/examplealbum0000000001"] = _status(401)
     with pytest.raises(SpotifyNotConnected):

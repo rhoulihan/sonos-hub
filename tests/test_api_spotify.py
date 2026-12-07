@@ -229,6 +229,27 @@ def test_complete_needs_the_pasted_text(api, body):
     assert api.post("/api/spotify/complete", json=body).status_code == 422
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        json.dumps({"pasted": [f"http://127.0.0.1:8888/callback?code={CODE}"]}),
+        json.dumps({"pasted": {"code": CODE}}),
+        json.dumps([CODE]),
+        f'{{"pasted": "http://127.0.0.1:8888/callback?code={CODE}"',  # cut short: not JSON
+    ],
+    ids=["list", "object", "not-an-object", "not-json"],
+)
+def test_a_mis_shaped_paste_is_422_without_echoing_it(api, content):
+    r = api.post(
+        "/api/spotify/complete", content=content, headers={"Content-Type": "application/json"}
+    )
+    assert r.status_code == 422
+    assert CODE not in r.text
+    for error in r.json()["detail"]:
+        assert set(error) <= {"type", "loc", "msg"}
+        assert error["loc"][0] == "body" and error["msg"]
+
+
 def test_logout_signs_out(signed_in, store):
     r = signed_in.post("/api/spotify/logout")
     assert (r.status_code, r.content) == (204, b"")
@@ -612,11 +633,16 @@ class Held:
         for _ in range(200):
             self._tokens.release()
 
-    def while_held[T](self, act: Callable[[], T]) -> T:
+    def while_held[T](self, act: Callable[[], T], grace: float = 0) -> T:
         """`act()` from another thread, the held adds let through one at a time till it is done:
-        whenever it comes, the background run is mid-add or between adds."""
+        whenever it comes, the background run is mid-add or between adds. With a `grace`, none is
+        let through for that long first, so an `act` that doesn't wait for the add in flight is
+        done before it."""
         with ThreadPoolExecutor(1) as pool:
             done = pool.submit(act)
+            done_in_grace = threading.Event()
+            done.add_done_callback(lambda _: done_in_grace.set())
+            done_in_grace.wait(grace)
             while not done.done():
                 if self.started > self.finished:
                     self.let_one()
@@ -699,6 +725,78 @@ def test_a_request_for_another_group_leaves_liked_songs_being_queued(
     assert "stopped" not in caplog.text
 
 
+def test_joining_another_group_mid_run_stops_liked_songs_being_queued(
+    fake_hub, ids, monkeypatch, caplog
+):
+    caplog.set_level(logging.INFO, logger="sonos_hub.api")
+    gateway = fake_hub.app.state.gateway
+    held = Held(gateway, monkeypatch)
+    patio, living = ids["Patio"], ids["Living Room"]
+    gateway.queues[living] = [QueueItem(i, t, None, None) for i, t in enumerate("AB")]
+    assert fake_hub.post(f"/api/groups/{patio}/spotify", json={"uri": "liked"}).status_code == 204
+    _eventually(lambda: held.started == 1)
+    # Patio joins the Living Room's group, then a playlist replaces that group's queue: the
+    # adds addressed to Patio would now go to that queue. The join waits for the add in flight,
+    # which so lands in Patio's own queue, gone with the join.
+    join = held.while_held(
+        lambda: fake_hub.post(f"/api/rooms/{patio}/join", json={"coordinator": living}), grace=0.3
+    )
+    assert join.status_code == 204
+    _eventually(lambda: held.started == held.finished)
+    titles = [e["title"] for e in fake_hub.get(f"/api/groups/{living}/queue").json()]
+    assert titles == ["A", "B"]
+    call = held.while_held(lambda: _newer(fake_hub, living, "spotify-replace"))
+    held.let_all()
+    _eventually(lambda: "stopped queuing liked tracks" in caplog.text)
+    assert not any(_liked_add(c) for c in gateway.calls[gateway.calls.index(call) + 1 :])
+    titles = [e["title"] for e in fake_hub.get(f"/api/groups/{living}/queue").json()]
+    assert titles == ["Example Mix"]
+
+
+@pytest.mark.parametrize(
+    "regroup",
+    [
+        lambda c, ids: c.post(f"/api/rooms/{ids['Den']}/unjoin"),
+        lambda c, ids: c.post(f"/api/rooms/{ids['Patio']}/join", json={"coordinator": ids["Den"]}),
+        lambda c, ids: c.post("/api/party"),
+    ],
+    ids=["unjoin", "join", "party"],
+)
+def test_regrouping_the_group_through_the_hub_stops_liked_songs_being_queued(
+    fake_hub, ids, monkeypatch, caplog, regroup
+):
+    caplog.set_level(logging.INFO, logger="sonos_hub.api")
+    gateway = fake_hub.app.state.gateway
+    held = Held(gateway, monkeypatch)
+    living = ids["Living Room"]
+    assert fake_hub.post(f"/api/groups/{living}/spotify", json={"uri": "liked"}).status_code == 204
+    _eventually(lambda: held.started == 1)
+    assert held.while_held(lambda: regroup(fake_hub, ids)).status_code == 204
+    held.let_all()
+    _eventually(lambda: "stopped queuing liked tracks: newer request" in caplog.text)
+
+
+def test_a_group_changed_outside_the_hub_stops_liked_songs_being_queued(
+    fake_hub, ids, monkeypatch, caplog
+):
+    caplog.set_level(logging.INFO, logger="sonos_hub.api")
+    gateway = fake_hub.app.state.gateway
+    held = Held(gateway, monkeypatch)
+    patio, living = ids["Patio"], ids["Living Room"]
+    assert fake_hub.post(f"/api/groups/{patio}/spotify", json={"uri": "liked"}).status_code == 204
+    _eventually(lambda: held.started == 1)
+    gateway.join(patio, living)  # in the Sonos app: the hub hears of it by an event
+
+    def regrouped() -> bool:
+        groups = fake_hub.get("/api/state").json()["groups"]
+        return any(g["coordinator_uuid"] == living and patio in g["room_uuids"] for g in groups)
+
+    _eventually(regrouped)
+    held.let_all()
+    _eventually(lambda: "stopped queuing liked tracks: group changed" in caplog.text)
+    assert len([c for c in gateway.calls if _liked_add(c)]) == 1  # only the add in flight
+
+
 def test_shutdown_waits_for_the_add_in_flight_only(settings, monkeypatch, caplog, read_once):
     caplog.set_level(logging.INFO, logger="sonos_hub.api")
     app = build_app(settings)
@@ -716,6 +814,41 @@ def test_shutdown_waits_for_the_add_in_flight_only(settings, monkeypatch, caplog
     assert held.started == held.finished  # the add in flight was waited for...
     assert held.finished < 74  # ...but not the rest
     assert gateway.calls[-1] == ("close",)  # and the speakers were let go after it
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/groups/RINCON_NOPE/spotify", {"uri": MIX}),
+        ("/api/groups/RINCON_NOPE/spotify", {"uri": "liked"}),
+        ("/api/groups/RINCON_NOPE/spotify", {"uri": "liked", "mode": "end"}),
+        ("/api/groups/RINCON_NOPE/favorite", {"id": "FV:2/1"}),
+        ("/api/groups/RINCON_NOPE/queue/play", {"index": 0}),
+        ("/api/rooms/RINCON_NOPE/join", {"coordinator": "{Living Room}"}),
+        ("/api/rooms/{Patio}/join", {"coordinator": "RINCON_NOPE"}),
+        ("/api/rooms/RINCON_NOPE/unjoin", None),
+    ],
+)
+def test_a_request_for_an_unknown_room_keeps_no_count_for_it(signed_in, ids, fake, path, body):
+    def fill(text: str) -> str:
+        return text.replace("{Living Room}", ids["Living Room"]).replace("{Patio}", ids["Patio"])
+
+    body = {k: fill(v) if isinstance(v, str) else v for k, v in (body or {}).items()} or None
+    r = signed_in.post(fill(path), json=body)
+    assert (r.status_code, r.json()) == (404, {"error": "unknown_room"})
+    assert signed_in.app.state.group_requests.keys() == set()
+    assert fake.calls == []
+
+
+def test_a_request_for_an_unknown_room_to_clear_keeps_no_count(signed_in):
+    r = signed_in.delete("/api/groups/RINCON_NOPE/queue")
+    assert (r.status_code, r.json()) == (404, {"error": "unknown_room"})
+    assert signed_in.app.state.group_requests.keys() == set()
+
+
+def test_a_request_is_counted_for_the_group_by_its_coordinator(signed_in, ids):
+    assert signed_in.post(f"/api/groups/{ids['Den']}/favorite", json={"id": "FV:2/1"}).is_success
+    assert signed_in.app.state.group_requests.keys() == {ids["Living Room"]}
 
 
 # -- the guard -------------------------------------------------------------------------------------

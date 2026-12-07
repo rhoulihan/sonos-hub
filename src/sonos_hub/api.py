@@ -3,14 +3,15 @@ import contextlib
 import logging
 import os
 import threading
-from collections import defaultdict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Path, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
@@ -159,6 +160,36 @@ async def spotify_error(request: Request, exc: Exception) -> JSONResponse:
     raise exc
 
 
+async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI's 422, without each error's `input` and `ctx`: they echo what was sent, and a
+    pasted address holds a sign-in code."""
+    detail = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
+    return JSONResponse({"detail": jsonable_encoder(detail)}, status_code=422)
+
+
+class GroupRequests:
+    """Per group, by its coordinator's uuid: how many requests have changed its source, queue or
+    rooms, and the lock each such request and each of Liked Songs' background adds holds. Only
+    groups of known rooms are kept."""
+
+    def __init__(self) -> None:
+        self._counts: dict[str, int] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def bump(self, key: str) -> int:
+        self._counts[key] = self._counts.get(key, 0) + 1
+        return self._counts[key]
+
+    def count(self, key: str) -> int:
+        return self._counts.get(key, 0)
+
+    def lock(self, key: str) -> asyncio.Lock:
+        return self._locks.setdefault(key, asyncio.Lock())
+
+    def keys(self) -> set[str]:
+        return {*self._counts, *self._locks}
+
+
 def _page(page: Page) -> dict[str, Any]:
     return {"items": [item.to_dict() for item in page["items"]], "next_offset": page["next_offset"]}
 
@@ -187,12 +218,11 @@ def create_app(
         spotify_library = SpotifyLibrary(spotify_auth, spotify_http)
     auth, library = spotify_auth, spotify_library
     # Liked Songs are queued after their 204, one add at a time, until done, a newer request
-    # changes the group's source or queue, or the hub shuts down. Per group (by coordinator):
-    # the number of such requests so far, and a lock each of them and each add holds, so no
-    # liked song lands after a newer request.
+    # changes the group's source, queue or rooms, the group changes some other way, or the hub
+    # shuts down. Such requests and each add hold the group's lock, so no liked song lands after
+    # a newer request.
     background: set[asyncio.Task[None]] = set()
-    generations: defaultdict[str, int] = defaultdict(int)
-    group_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+    requests = GroupRequests()
     stopping = threading.Event()  # set at shutdown
 
     @asynccontextmanager
@@ -217,6 +247,8 @@ def create_app(
     app.state.gateway = gateway
     app.state.store = store
     app.state.settings = settings
+    app.state.group_requests = requests
+    app.add_exception_handler(RequestValidationError, validation_error)
     for error in (SpeakerUnreachable, SpeakerError, UnknownRoom, UnknownItem, NotSupported):
         app.add_exception_handler(error, gateway_error)
     app.add_exception_handler(SpotifyError, spotify_error)  # and every kind of it
@@ -256,22 +288,40 @@ def create_app(
         """The coordinator of room `uuid`'s group as the latest state has it; else `uuid`."""
         return next((g.coordinator_uuid for g in hub().state.groups if uuid in g.room_uuids), uuid)
 
-    def newer_request(coord: str) -> tuple[str, int]:
-        """Count a request that changes the group's source or queue, which stops Liked Songs
-        being queued for it; the group's key and its new count."""
-        key = leader(coord)
-        generations[key] += 1
-        return key, generations[key]
+    async def group_key(uuid: str) -> str:
+        """The key of room `uuid`'s group in `requests`: its coordinator, as the latest state
+        has it (read first if there is none yet). UnknownRoom if the state has no such room."""
+        if not hub().ready:
+            await refresh("a request before the first reading")
+        if uuid not in hub().state.rooms:
+            raise UnknownRoom(uuid)
+        return leader(uuid)
 
     async def source_command(
         action: Callable[..., None], coord: str, *args: object
     ) -> tuple[str, int]:
-        """`command` for one that changes the group's source or queue: sent once the add in
-        flight for Liked Songs being queued is done, after which they stop. As newer_request."""
-        key, generation = newer_request(coord)
-        async with group_locks[key]:
+        """`command` for one that changes the group's source or queue: counted for the group,
+        which stops Liked Songs being queued for it, and sent once their add in flight is done.
+        The group's key and new count."""
+        key = await group_key(coord)
+        generation = requests.bump(key)
+        async with requests.lock(key):
             await command(action, coord, *args)
         return key, generation
+
+    async def regroup_command(
+        keys: Iterable[str], action: Callable[..., None], *args: object
+    ) -> None:
+        """`command` for one that changes groups: counted for each group of `keys` it touches,
+        and sent once the adds in flight for Liked Songs being queued for them are done. The
+        locks are taken in one order, so two such commands can't wait on each other."""
+        keys = sorted(set(keys))
+        for key in keys:
+            requests.bump(key)
+        async with contextlib.AsyncExitStack() as locked:
+            for key in keys:
+                await locked.enter_async_context(requests.lock(key))
+            await command(action, *args)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -355,15 +405,18 @@ def create_app(
 
     @app.post("/api/rooms/{uuid}/join", status_code=204)
     async def join(uuid: str, body: JoinBody) -> None:
-        await command(gateway.join, uuid, body.coordinator)
+        groups = [await group_key(uuid), await group_key(body.coordinator)]
+        await regroup_command(groups, gateway.join, uuid, body.coordinator)
 
     @app.post("/api/rooms/{uuid}/unjoin", status_code=204)
     async def unjoin(uuid: str) -> None:
-        await command(gateway.unjoin, uuid)
+        await regroup_command([await group_key(uuid)], gateway.unjoin, uuid)
 
     @app.post("/api/party", status_code=204)
     async def party() -> None:
-        await command(gateway.party)
+        if not hub().ready:
+            await refresh("a request before the first reading")
+        await regroup_command((g.coordinator_uuid for g in hub().state.groups), gateway.party)
 
     # -- favorites and radio stations --------------------------------------
 
@@ -476,6 +529,7 @@ def create_app(
         if body.uri != "liked":
             await source_command(gateway.play_spotify, coord, [body.uri], body.mode)
             return
+        await group_key(coord)  # an unknown room is a 404 before Spotify is asked
         uris = await run_in_threadpool(library.liked_uris)
         if not uris:
             raise NotSupported("no liked songs to play")
@@ -483,20 +537,13 @@ def create_app(
             group = await source_command(gateway.play_spotify, coord, uris[:1], "replace")
             queue_liked(coord, group, uris[1:], "end", len(uris), queued=1)
         else:
-            check_reachable(coord)  # what fails after the 204 can only be logged
-            queue_liked(coord, newer_request(coord), uris, body.mode, len(uris), queued=0)
-
-    def check_reachable(uuid: str) -> None:
-        """UnknownRoom or SpeakerUnreachable, as the latest state has it, for room `uuid` and the
-        coordinator of its group; nothing before the first reading."""
-        if not hub().ready:
-            return
-        rooms = hub().state.rooms
-        if uuid not in rooms:
-            raise UnknownRoom(uuid)
-        coordinator = leader(uuid)
-        if not rooms[coordinator].online:
-            raise SpeakerUnreachable(rooms[coordinator].name)
+            key = await group_key(coord)
+            coordinator = hub().state.rooms.get(key)
+            if coordinator is not None and not coordinator.online:
+                # What fails after the 204 can only be logged.
+                raise SpeakerUnreachable(coordinator.name)
+            group = key, requests.bump(key)
+            queue_liked(coord, group, uris, body.mode, len(uris), queued=0)
 
     def queue_liked(
         coord: str,
@@ -507,21 +554,29 @@ def create_app(
         queued: int,
     ) -> None:
         """Queue `uris` (Liked Songs, `queued` of `total` already in) on the group in the
-        background, one add at a time, while the hub isn't shutting down and the group's count
-        of requests is still the one in `group` (its key and count, from newer_request). The
-        outcome is logged, never raised.
+        background, one add at a time, while the hub isn't shutting down, the group's count of
+        requests is still the one in `group` (its key and count) and room `coord` is still in
+        that group. The outcome is logged, never raised.
 
         `next` adds the last first, each right after the current track, so they keep their order
         (unless the current track changes meanwhile; stopped early, the last ones are in). A song
         the speaker refuses is skipped."""
         key, generation = group
 
+        def stop_reason() -> str | None:
+            if stopping.is_set():
+                return "shutting down"
+            if requests.count(key) != generation:
+                return "newer request"
+            if leader(coord) != key:
+                return "group changed"
+            return None
+
         async def run() -> None:
             added = queued
             for uri in reversed(uris) if mode == "next" else uris:
-                async with group_locks[key]:
-                    if stopping.is_set() or generations[key] != generation:
-                        why = "shutting down" if stopping.is_set() else "newer request"
+                async with requests.lock(key):
+                    if why := stop_reason():
                         _LOG.info(
                             "stopped queuing liked tracks: %s (%d of %d queued)", why, added, total
                         )

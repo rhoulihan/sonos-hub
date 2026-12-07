@@ -170,7 +170,7 @@ class SpotifyLibrary:
         except SpotifyError as e:
             if type(e) is not SpotifyError:  # busy, refusing the hub, signed out: all fail
                 raise
-            item = None  # an odd reply about this one (already logged): leave it out
+            return None  # an odd reply about this one (already logged): left out, not kept
         with self._contexts_lock:
             self._contexts[key] = (now, item)
         return item

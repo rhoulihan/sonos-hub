@@ -25,7 +25,30 @@ def test_main_sets_up_logging_then_runs_the_app(tmp_path, monkeypatch):
     for field in ("%(asctime)s", "%(levelname)s", "%(name)s", "%(message)s"):
         assert field in config["format"]
     # uvicorn's own loggers keep no handlers of their own, so their lines have the same format.
-    assert served == [{"host": "0.0.0.0", "port": 8099, "log_level": "warning", "log_config": None}]
+    assert served == [
+        {
+            "host": "0.0.0.0",
+            "port": 8099,
+            "log_level": "warning",
+            "log_config": None,
+            "access_log": False,
+        }
+    ]
+
+
+def test_main_leaves_request_lines_out_of_the_log(tmp_path, monkeypatch):
+    # uvicorn's access log writes each request's path and query at INFO: a Spotify search's
+    # query is what the owner typed.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SONOS_HUB_FAKE", "true")
+    monkeypatch.setenv("SONOS_HUB_DB_PATH", str(tmp_path / "hub.db"))
+    monkeypatch.setenv("SONOS_HUB_LOG_LEVEL", "DEBUG")
+    served = []
+    monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: None)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: served.append(kwargs))
+    main.main()
+    [kwargs] = served
+    assert kwargs["access_log"] is False
 
 
 @pytest.fixture(autouse=True)

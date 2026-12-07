@@ -57,6 +57,7 @@ def main() -> None:
         port=settings.port,
         log_level=settings.log_level.lower(),
         log_config=None,  # uvicorn's lines go to the root handler above, in the same format
+        access_log=False,  # its lines hold each request's query: a search's is what was typed
     )
 
 
