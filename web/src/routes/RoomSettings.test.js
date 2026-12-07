@@ -20,12 +20,21 @@ const FLAT = {
   status_light: true,
   buttons_locked: false,
 }
+// As a hub that offers autoplay reads it (gateway.AUTOPLAY_VERIFIED).
 const LINE_IN = {
   name: 'Audio Component',
   level: 4,
   autoplay_room_uuid: null,
   autoplay_volume: null,
   autoplay_include_linked: false,
+  autoplay_stored_volume: 40,
+}
+// As one that doesn't yet: autoplay is not read.
+const UNREAD = {
+  autoplay_room_uuid: null,
+  autoplay_volume: null,
+  autoplay_include_linked: null,
+  autoplay_stored_volume: null,
 }
 const ROOMS = [
   room('DEN', 'Den'),
@@ -208,6 +217,16 @@ describe('opening', () => {
     expect(control('Set the volume')).toBeNull()
   })
 
+  test("no autoplay rows while the hub doesn't offer autoplay", async () => {
+    speakers.PAT.line_in = { ...LINE_IN, ...UNREAD }
+    render()
+    await open(PATIO)
+    expect(control('Source level').value).toBe('4')
+    expect(control('Autoplay room')).toBeNull()
+    expect(control('Include grouped rooms')).toBeNull()
+    expect(control('Set the volume')).toBeNull()
+  })
+
   test("autoplay's room, volume and grouped rooms as the speaker has them", async () => {
     speakers.PAT.line_in = {
       ...LINE_IN,
@@ -381,6 +400,22 @@ describe('changing them', () => {
     expect(alert()).toBe('') // the next change clears it
   })
 
+  test('if it then cannot be read either, its values are not shown, only why', async () => {
+    api.updateRoomSettings.mockRejectedValue(new ApiError(503, 'unreachable', 'Patio'))
+    render()
+    await open(PATIO)
+    api.getRoomSettings.mockRejectedValue(new ApiError(503, 'unreachable', 'Patio'))
+    click(control('Loudness'))
+    await settle()
+    expect(control('Loudness')).toBeNull() // not the value it was asked to take
+    expect(text(dialog())).toContain("Patio isn't responding. Try again")
+    expect(alert()).toBe('') // said once
+    api.getRoomSettings.mockImplementation(async (uuid) => structuredClone(speakers[uuid]))
+    click(button('Try again'))
+    await settle()
+    expect(control('Loudness').checked).toBe(true)
+  })
+
   test('a setting the speaker refuses (409) says so', async () => {
     api.updateRoomSettings.mockRejectedValue(new ApiError(409, 'not_supported'))
     render()
@@ -400,6 +435,30 @@ describe('changing them', () => {
     reply.reject(new ApiError(503, 'unreachable', 'Patio'))
     await settle()
     expect(appToast.text).toBe("Patio isn't responding")
+  })
+
+  test('a value still waiting when the sheet reopens on its room, unread yet, still goes', async () => {
+    const first = deferred()
+    api.updateRoomSettings.mockReturnValueOnce(first.promise)
+    render()
+    await open(PATIO)
+    const bass = control('Bass')
+    slide(bass, 2) // sent; slow to answer
+    slide(bass, 6) // waits for it
+    click(button('Done'))
+    const reading = deferred()
+    api.getRoomSettings.mockReturnValueOnce(reading.promise)
+    component.open(PATIO) // its settings not read yet
+    await settle()
+    first.resolve(null)
+    await settle()
+    expect(sent()).toEqual([
+      ['PAT', { bass: 2 }],
+      ['PAT', { bass: 6 }],
+    ])
+    reading.resolve({ ...speakers.PAT, bass: 6 })
+    await settle()
+    expect(control('Bass').value).toBe('6')
   })
 
   test('a value still waiting when the sheet moves to another room goes to its own', async () => {
@@ -474,20 +533,20 @@ describe('the line-in', () => {
     expect(control('Include grouped rooms')).toBeNull()
   })
 
-  test('autoplay volume: on sends 50 and shows its slider, off sends null', async () => {
+  test("autoplay volume: on starts from the speaker's own, off sends null", async () => {
     speakers.PAT.line_in = { ...LINE_IN, autoplay_room_uuid: 'LR' }
     render()
     await open(PATIO)
     click(control('Set the volume'))
     await settle()
-    expect(control('Autoplay volume').value).toBe('50')
+    expect(control('Autoplay volume').value).toBe('40')
     slide(control('Autoplay volume'), 30)
     click(control('Include grouped rooms'))
     await settle()
     click(control('Set the volume'))
     await settle()
     expect(sent()).toEqual([
-      ['PAT', { line_in: { autoplay_volume: 50 } }],
+      ['PAT', { line_in: { autoplay_volume: 40 } }],
       ['PAT', { line_in: { autoplay_volume: 30 } }],
       ['PAT', { line_in: { autoplay_include_linked: true } }],
       ['PAT', { line_in: { autoplay_volume: null } }],

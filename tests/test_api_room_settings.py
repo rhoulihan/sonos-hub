@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from sonos_hub import gateway as gateway_module
 from sonos_hub.gateway import NotSupported, SpeakerError
 
 FLAT = {
@@ -21,7 +22,17 @@ LINE_IN = {
     "autoplay_room_uuid": None,
     "autoplay_volume": None,
     "autoplay_include_linked": False,
+    "autoplay_stored_volume": 50,
 }
+UNREAD = dict.fromkeys(  # autoplay's fields while the hub doesn't offer it
+    ("autoplay_room_uuid", "autoplay_volume", "autoplay_include_linked", "autoplay_stored_volume")
+)
+
+
+@pytest.fixture
+def autoplay(monkeypatch):
+    """As once the owner has checked the autoplay actions' Source against the Sonos app."""
+    monkeypatch.setattr(gateway_module, "AUTOPLAY_VERIFIED", True)
 
 
 def _patch(client, uuid: str, body: object):
@@ -30,18 +41,40 @@ def _patch(client, uuid: str, body: object):
     return client.patch(f"/api/rooms/{uuid}/settings", content=json.dumps(body), headers=headers)
 
 
-def test_settings_of_a_room_with_and_without_a_line_in(client, ids):
+def test_settings_of_a_room_with_and_without_a_line_in(client, ids, autoplay):
     r = client.get(f"/api/rooms/{ids['Patio']}/settings")  # a Connect:Amp
     assert (r.status_code, r.json()) == (200, FLAT | {"line_in": LINE_IN})
     r = client.get(f"/api/rooms/{ids['Den']}/settings")  # a Play:3: no line-in, so none shown
     assert (r.status_code, r.json()) == (200, FLAT | {"line_in": None})
 
 
+def test_until_autoplay_is_offered_it_reads_null_and_changing_it_is_409(client, ids, fake):
+    patio = ids["Patio"]
+    r = client.get(f"/api/rooms/{patio}/settings")
+    assert r.json()["line_in"] == LINE_IN | UNREAD
+    for line_in in (
+        {"autoplay_room_uuid": ids["Den"]},
+        {"autoplay_volume": 30},
+        {"autoplay_volume": None},
+        {"autoplay_include_linked": True},
+    ):
+        r = _patch(client, patio, {"bass": 3, "line_in": {"level": 6} | line_in})
+        assert (r.status_code, r.json()) == (409, {"error": "not_supported"})
+    after = client.get(f"/api/rooms/{patio}/settings").json()
+    assert (after["bass"], after["line_in"]["level"]) == (0, 4)  # nothing changed
+    assert _patch(client, patio, {"line_in": {"level": 6}}).status_code == 204
+
+
+def test_the_stored_autoplay_volume_cannot_be_patched(client, ids, autoplay):
+    r = _patch(client, ids["Patio"], {"line_in": {"autoplay_stored_volume": 30}})
+    assert r.status_code == 422
+
+
 def test_settings_are_not_in_the_state(client):
     assert "bass" not in json.dumps(client.get("/api/state").json())
 
 
-def test_patch_any_subset_204_and_a_read_shows_it(client, ids, fake):
+def test_patch_any_subset_204_and_a_read_shows_it(client, ids, fake, autoplay):
     patio, living = ids["Patio"], ids["Living Room"]
     line_in = {"autoplay_room_uuid": living, "autoplay_volume": 30}
     r = _patch(client, patio, {"treble": -3, "balance": -100, "line_in": line_in})
@@ -52,17 +85,19 @@ def test_patch_any_subset_204_and_a_read_shows_it(client, ids, fake):
         {"treble": -3, "balance": -100, "line_in": line_in},  # only what was sent
     )
     after = client.get(f"/api/rooms/{patio}/settings").json()
-    assert after == FLAT | {"treble": -3, "balance": -100, "line_in": LINE_IN | line_in}
+    stored = {"autoplay_stored_volume": 30}  # the speaker keeps the volume autoplay sets
+    assert after == FLAT | {"treble": -3, "balance": -100, "line_in": LINE_IN | line_in | stored}
 
 
-def test_null_turns_autoplay_off_and_leaves_its_volume_alone(client, ids, fake):
+def test_null_turns_autoplay_off_and_leaves_its_volume_alone(client, ids, fake, autoplay):
     patio = ids["Patio"]
     on = {"autoplay_room_uuid": ids["Den"], "autoplay_volume": 40}
     assert _patch(client, patio, {"line_in": on}).status_code == 204
     off = {"autoplay_room_uuid": None, "autoplay_volume": None}
     assert _patch(client, patio, {"line_in": off}).status_code == 204
     assert fake.calls[-1] == ("update_room_settings", patio, {"line_in": off})
-    assert client.get(f"/api/rooms/{patio}/settings").json()["line_in"] == LINE_IN
+    after = client.get(f"/api/rooms/{patio}/settings").json()["line_in"]
+    assert after == LINE_IN | {"autoplay_stored_volume": 40}
 
 
 @pytest.mark.parametrize(
@@ -81,7 +116,7 @@ def test_null_turns_autoplay_off_and_leaves_its_volume_alone(client, ids, fake):
     ],
     ids=repr,
 )
-def test_values_at_the_ends_of_their_ranges_are_taken(client, ids, fake, body):
+def test_values_at_the_ends_of_their_ranges_are_taken(client, ids, fake, autoplay, body):
     assert _patch(client, ids["Patio"], body).status_code == 204
     if "name" in body.get("line_in", {}):
         name = client.get(f"/api/rooms/{ids['Patio']}/settings").json()["line_in"]["name"]

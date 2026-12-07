@@ -97,13 +97,18 @@ class SpotifyItem(_ToDict):
 
 @dataclass(frozen=True)
 class LineIn(_ToDict):
-    """A speaker's line-in socket, as the Sonos app's line-in settings have it."""
+    """A speaker's line-in socket, as the Sonos app's line-in settings have it.
+
+    The four autoplay fields are all None while the hub doesn't offer autoplay
+    (gateway.AUTOPLAY_VERIFIED): they are not read.
+    """
 
     name: str  # what the Sonos app calls the source, e.g. "Audio Component"
     level: int  # the source level, 1-10: higher for a quieter source
     autoplay_room_uuid: str | None  # the room it plays in when a signal comes; None: no autoplay
     autoplay_volume: int | None  # the volume autoplay sets, 0-100; None: it leaves it as it is
-    autoplay_include_linked: bool  # autoplay plays in the rooms grouped with that room too
+    autoplay_include_linked: bool | None  # autoplay plays in the rooms grouped with that room too
+    autoplay_stored_volume: int | None  # the volume the speaker keeps for autoplay, used or not
 
 
 @dataclass(frozen=True)

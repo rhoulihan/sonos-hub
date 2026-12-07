@@ -26,6 +26,7 @@ from sonos_hub.gateway import (
     UnknownRoom,
     check_room_settings,
     check_spotify,
+    offers_autoplay,
 )
 from sonos_hub.log_limit import LimitedWarnings
 from sonos_hub.model import (
@@ -60,7 +61,8 @@ _TRANSPORT_ARGS = [("InstanceID", 0), ("Speed", 1)]
 _INSTANCE = ("InstanceID", 0)
 _MASTER = ("Channel", "Master")
 # The autoplay actions' Source. S1 speakers take any value and echo its first 4 characters; which
-# one the Sonos app sends is not documented. The hub reads and writes under "".
+# one the Sonos app sends is not documented, so these actions are used only once the owner has
+# checked "" against the app (gateway.AUTOPLAY_VERIFIED).
 _AUTOPLAY_SOURCE = ("Source", "")
 _DEVICE = "{urn:schemas-upnp-org:device-1-0}"
 # RoomSettings sent to both speakers of a stereo pair; the rest go to its visible one only.
@@ -411,7 +413,7 @@ class SocoGateway:
     def room_settings(self, uuid: str) -> RoomSettings:
         target = self._target(uuid)  # UnknownRoom before anything is sent
         line_in = self._has_line_in(uuid, target)
-        return self._send_to(target, partial(_read_settings, line_in))
+        return self._send_to(target, partial(_read_settings, line_in, offers_autoplay()))
 
     def update_room_settings(self, uuid: str, changes: dict[str, Any]) -> None:
         """SonosGateway.update_room_settings, with explicit arguments. A stereo partner is the
@@ -822,7 +824,7 @@ def _lists_line_in(zone: SoCo) -> bool:
         raise SoCoException(f"unreadable device description: {e!r}") from e
 
 
-def _read_settings(line_in: bool, zone: SoCo) -> RoomSettings:
+def _read_settings(line_in: bool, autoplay: bool, zone: SoCo) -> RoomSettings:
     rendering, device = zone.renderingControl, zone.deviceProperties
     bass = _number(rendering.GetBass([_INSTANCE]), "CurrentBass")
     treble = _number(rendering.GetTreble([_INSTANCE]), "CurrentTreble")
@@ -838,21 +840,23 @@ def _read_settings(line_in: bool, zone: SoCo) -> RoomSettings:
         balance=right - left,  # SoCo's balance, (left, right) volumes, as one number
         status_light=light,
         buttons_locked=locked,
-        line_in=_read_line_in(zone) if line_in else None,
+        line_in=_read_line_in(zone, autoplay) if line_in else None,
     )
 
 
-def _read_line_in(zone: SoCo) -> LineIn:
+def _read_line_in(zone: SoCo, autoplay: bool) -> LineIn:
     audio_in, device = zone.audioIn, zone.deviceProperties
     name = _field(audio_in.GetAudioInputAttributes([]), "CurrentName")
     # The Sonos app sets both channels' levels to one source level: the left one is it.
     level = _number(audio_in.GetLineInLevel([]), "CurrentLeftLineInLevel")
+    if not autoplay:
+        return LineIn(name, level, None, None, None, None)
     room = _field(device.GetAutoplayRoomUUID([_AUTOPLAY_SOURCE]), "RoomUUID")
-    volume = None
-    if _flag(device.GetUseAutoplayVolume([_AUTOPLAY_SOURCE]), "UseVolume"):
-        volume = _number(device.GetAutoplayVolume([_AUTOPLAY_SOURCE]), "CurrentVolume")
+    # Kept whether autoplay sets it or not, so setting it again can start from it.
+    stored = _number(device.GetAutoplayVolume([_AUTOPLAY_SOURCE]), "CurrentVolume")
+    used = _flag(device.GetUseAutoplayVolume([_AUTOPLAY_SOURCE]), "UseVolume")
     linked = _flag(device.GetAutoplayLinkedZones([_AUTOPLAY_SOURCE]), "IncludeLinkedZones")
-    return LineIn(name, level, room or None, volume, linked)
+    return LineIn(name, level, room or None, stored if used else None, linked, stored)
 
 
 def _write_settings(changes: dict[str, Any], zone: SoCo) -> None:

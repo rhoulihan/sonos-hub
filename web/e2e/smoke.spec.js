@@ -517,11 +517,10 @@ test.describe('settings', () => {
     ])
     await expect(bass).toHaveValue('0')
 
-    await sheet.getByLabel('Autoplay room').selectOption('Den')
-    await expect.poll(async () => (await read(patio)).line_in.autoplay_room_uuid).toBe(den.uuid)
-    await sheet.getByRole('switch', { name: 'Set the volume' }).click()
-    await expect(sheet.getByRole('slider', { name: 'Autoplay volume' })).toHaveValue('50')
-    await expect.poll(async () => (await read(patio)).line_in.autoplay_volume).toBe(50)
+    await sheet.getByRole('slider', { name: 'Source level' }).fill('7')
+    await expect.poll(async () => (await read(patio)).line_in.level).toBe(7)
+    // Autoplay is not offered until its Source is checked against the Sonos app: no rows for it.
+    await expect(sheet.getByLabel('Autoplay room')).toHaveCount(0)
 
     await button(sheet, 'Done').click()
     await expect(sheet).toBeHidden()

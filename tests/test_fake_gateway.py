@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from sonos_hub import gateway as gateway_module
 from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.fake_gateway import FakeGateway
 from sonos_hub.gateway import (
@@ -95,14 +96,15 @@ def test_room_settings_start_flat_and_only_line_in_speakers_have_a_line_in():
     # As its device description would say: the Play:5 (Kitchen) and Connect:Amp (Patio) list
     # AudioIn, the Play:3s don't.
     g = FakeGateway()
-    line_in = LineIn("Audio Component", 4, None, None, False)
+    line_in = LineIn("Audio Component", 4, None, None, None, None)  # autoplay unread: not offered
     assert g.room_settings(_uuid(g, "Den")) == FLAT
     assert g.room_settings(_uuid(g, "Living Room")) == FLAT
     assert g.room_settings(_uuid(g, "Kitchen")).line_in == line_in
     assert g.room_settings(_uuid(g, "Patio")) == RoomSettings(0, 0, True, 0, True, False, line_in)
 
 
-def test_update_room_settings_changes_only_what_it_names_records_and_notifies():
+def test_update_room_settings_changes_only_what_it_names_records_and_notifies(monkeypatch):
+    monkeypatch.setattr(gateway_module, "AUTOPLAY_VERIFIED", True)
     g = FakeGateway()
     changes = []
     g.subscribe(lambda: changes.append(1))
@@ -111,7 +113,7 @@ def test_update_room_settings_changes_only_what_it_names_records_and_notifies():
     g.update_room_settings(patio, {"line_in": {"autoplay_room_uuid": den, "autoplay_volume": 25}})
     after = g.room_settings(patio)
     assert (after.bass, after.treble, after.balance) == (-4, 0, 30)
-    assert after.line_in == LineIn("Audio Component", 8, den, 25, False)
+    assert after.line_in == LineIn("Audio Component", 8, den, 25, False, 25)
     assert g.calls == [
         ("update_room_settings", patio, {"bass": -4, "balance": 30, "line_in": {"level": 8}}),
         (
@@ -122,6 +124,14 @@ def test_update_room_settings_changes_only_what_it_names_records_and_notifies():
     ]
     assert changes == [1, 1]
     assert g.room_settings(den) == FLAT  # each room has its own
+
+
+def test_autoplay_is_not_supported_until_it_is_offered():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    with pytest.raises(NotSupported):
+        g.update_room_settings(patio, {"bass": 2, "line_in": {"autoplay_volume": None}})
+    assert g.room_settings(patio).bass == 0 and g.calls == []
 
 
 def test_line_in_settings_for_a_room_without_one_are_not_supported():

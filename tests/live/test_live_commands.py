@@ -11,7 +11,7 @@ import pytest
 import requests
 from soco import SoCo
 
-from sonos_hub.gateway import SETTING_RANGES, SpeakerUnreachable
+from sonos_hub.gateway import SETTING_RANGES, SpeakerUnreachable, offers_autoplay
 from sonos_hub.soco_gateway import REQUEST_TIMEOUT, lists_line_in
 
 pytestmark = pytest.mark.live
@@ -107,12 +107,13 @@ def test_writing_a_rooms_settings_as_they_are_leaves_them_as_they_were(live_gate
         changes["balance"] = before.balance  # else it is not as the hub would set it: left alone
     if before.line_in is not None:
         line_in = before.line_in
-        changes["line_in"] = {
-            "name": line_in.name,
-            "autoplay_room_uuid": line_in.autoplay_room_uuid,
-            "autoplay_volume": line_in.autoplay_volume,
-            "autoplay_include_linked": line_in.autoplay_include_linked,
-        }
+        changes["line_in"] = {"name": line_in.name}
+        if offers_autoplay():
+            changes["line_in"] |= {
+                "autoplay_room_uuid": line_in.autoplay_room_uuid,
+                "autoplay_volume": line_in.autoplay_volume,
+                "autoplay_include_linked": line_in.autoplay_include_linked,
+            }
         levels = zone.audioIn.GetLineInLevel([])
         if levels["CurrentLeftLineInLevel"] == levels["CurrentRightLineInLevel"]:
             changes["line_in"]["level"] = line_in.level

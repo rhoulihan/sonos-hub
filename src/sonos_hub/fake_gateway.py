@@ -15,6 +15,7 @@ from sonos_hub.gateway import (
     UnknownRoom,
     check_room_settings,
     check_spotify,
+    offers_autoplay,
 )
 from sonos_hub.model import (
     Favorite,
@@ -43,7 +44,7 @@ _FAVORITES = [
 # have a line-in socket. Every room starts with these settings.
 _LINE_IN_SPEAKERS = {"RINCON_000E58A1B2C501400", "RINCON_000E58A1B2C601400"}
 _SETTINGS = RoomSettings(0, 0, True, 0, True, False, None)
-_LINE_IN = LineIn("Audio Component", 4, None, None, False)
+_LINE_IN = LineIn("Audio Component", 4, None, None, False, 50)
 
 
 def _clamp(volume: int) -> int:
@@ -73,7 +74,7 @@ class FakeGateway:
     would: one alone is NotSupported, one of several is skipped.
 
     Each room's settings are kept in `settings`; Kitchen (a Play:5) and Patio (a Connect:Amp)
-    have a line-in.
+    have a line-in. Its autoplay is read and set only while the hub offers it, as the speakers'.
     """
 
     def __init__(self, seed: str = "home") -> None:
@@ -128,7 +129,11 @@ class FakeGateway:
     def room_settings(self, uuid: str) -> RoomSettings:
         with self._lock:
             self._check(uuid)
-            return self.settings[uuid]
+            settings = self.settings[uuid]
+        if settings.line_in is None or offers_autoplay():
+            return settings
+        unread = LineIn(settings.line_in.name, settings.line_in.level, None, None, None, None)
+        return replace(settings, line_in=unread)
 
     def discover(self, subnet: str) -> list[SpeakerInfo]:
         """Discover for FAKE mode, without the network: every speaker that answers (not
@@ -195,6 +200,8 @@ class FakeGateway:
                 if line_in is None:
                     raise NotSupported("this room's speaker has no line-in")
                 line_in = replace(line_in, **changes["line_in"])
+                if line_in.autoplay_volume is not None:  # the speaker keeps it
+                    line_in = replace(line_in, autoplay_stored_volume=line_in.autoplay_volume)
             rest = {key: value for key, value in changes.items() if key != "line_in"}
             self.settings[uuid] = replace(current, **rest, line_in=line_in)
 

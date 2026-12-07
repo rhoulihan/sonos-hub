@@ -17,6 +17,7 @@ import soco.events
 from requests.exceptions import ConnectTimeout, HTTPError
 from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 
+from sonos_hub import gateway as gateway_module
 from sonos_hub import soco_events, soco_gateway, soco_library
 from sonos_hub.config import Settings
 from sonos_hub.gateway import (
@@ -1213,7 +1214,9 @@ def test_renames_go_one_at_a_time(network):
 # -- room settings -----------------------------------------------------------------------------
 
 INSTANCE = ("InstanceID", 0)
-SOURCE = ("Source", "")  # the autoplay actions' source: "" as the speakers answer it
+# The autoplay actions' Source as the hub sends it. Which value the Sonos app sends is undocumented
+# (see gateway.AUTOPLAY_VERIFIED): these tests pin what the hub does, not what the app does.
+SOURCE = ("Source", "")
 READ_SETTINGS = [
     ("GetBass", [INSTANCE]),
     ("GetTreble", [INSTANCE]),
@@ -1230,6 +1233,25 @@ LINE_IN_ACTIONS = {
     "SetLineInLevel",
 }
 PAIRED = _zgs((KITCHEN, _member(KITCHEN, PAIR) + _member(KITCHEN_R, INVISIBLE + PAIR)))
+AUTOPLAY_ACTIONS = {
+    f"{verb}{what}"
+    for verb in ("Get", "Set")
+    for what in ("AutoplayRoomUUID", "AutoplayVolume", "UseAutoplayVolume", "AutoplayLinkedZones")
+}
+
+
+@pytest.fixture
+def autoplay(monkeypatch):
+    """As once the owner has checked the autoplay actions' Source against the Sonos app."""
+    monkeypatch.setattr(gateway_module, "AUTOPLAY_VERIFIED", True)
+
+
+def test_a_reading_of_the_house_asks_for_no_settings(network):
+    gateway = _gateway(network)
+    network[IP[PATIO]].line_in = True
+    gateway.snapshot()
+    for zone in network.values():
+        assert zone.asked == [] and zone.description_timeouts == []
 
 
 def test_lists_line_in_by_the_audio_in_service_only():
@@ -1274,28 +1296,49 @@ def test_balance_is_the_right_channels_volume_less_the_lefts(network, left, righ
     assert gateway.room_settings(DEN).balance == balance
 
 
-def test_room_settings_of_a_speaker_with_a_line_in(network):
+def test_room_settings_of_a_speaker_with_a_line_in(network, autoplay):
     gateway = _gateway(network)
     patio = network[IP[PATIO]]
     patio.line_in = True
-    assert gateway.room_settings(PATIO).line_in == LineIn("Audio Component", 4, None, None, False)
+    patio.settings["CurrentVolume"] = "35"  # kept for autoplay, which leaves the volume alone
+    assert gateway.room_settings(PATIO).line_in == LineIn(
+        "Audio Component", 4, None, None, False, 35
+    )
     assert patio.asked[len(READ_SETTINGS) :] == [
         ("GetAudioInputAttributes", []),
         ("GetLineInLevel", []),
         ("GetAutoplayRoomUUID", [SOURCE]),
-        ("GetUseAutoplayVolume", [SOURCE]),  # the volume is read only when autoplay sets it
+        ("GetAutoplayVolume", [SOURCE]),  # whether autoplay sets it or not
+        ("GetUseAutoplayVolume", [SOURCE]),
         ("GetAutoplayLinkedZones", [SOURCE]),
     ]
     patio.settings |= {
         "RoomUUID": LIVING,
         "UseVolume": "1",
-        "CurrentVolume": "35",
         "IncludeLinkedZones": "1",
         "CurrentLeftLineInLevel": "9",
     }
-    patio.asked.clear()
-    assert gateway.room_settings(PATIO).line_in == LineIn("Audio Component", 9, LIVING, 35, True)
-    assert ("GetAutoplayVolume", [SOURCE]) in patio.asked
+    assert gateway.room_settings(PATIO).line_in == LineIn(
+        "Audio Component", 9, LIVING, 35, True, 35
+    )
+
+
+def test_until_autoplay_is_verified_it_is_neither_read_nor_written(network):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.line_in = True
+    assert gateway.room_settings(PATIO).line_in == LineIn(
+        "Audio Component", 4, None, None, None, None
+    )
+    for changes in (
+        {"autoplay_room_uuid": LIVING},
+        {"autoplay_volume": None},
+        {"autoplay_include_linked": False},
+    ):
+        with pytest.raises(NotSupported):
+            gateway.update_room_settings(PATIO, {"bass": 1, "line_in": {"level": 5} | changes})
+    assert not AUTOPLAY_ACTIONS & set(patio.calls)
+    assert patio.sent == []  # not even the bass or the level
 
 
 def test_whether_a_speaker_has_a_line_in_is_read_once(network):
@@ -1340,7 +1383,7 @@ def test_room_settings_of_an_unplugged_room_name_it(network):
     ],
     ids=lambda r: next(iter(r)),
 )
-def test_room_settings_that_cannot_be_read_are_a_speaker_error(network, caplog, reply):
+def test_room_settings_that_cannot_be_read_are_a_speaker_error(network, reply):
     gateway = _gateway(network)
     network[IP[DEN]].settings |= reply
     with pytest.raises(SpeakerError) as e:
@@ -1349,7 +1392,7 @@ def test_room_settings_that_cannot_be_read_are_a_speaker_error(network, caplog, 
 
 
 @pytest.mark.parametrize("action", ["GetBass", "GetLEDState", "GetAutoplayRoomUUID"])
-def test_a_settings_reply_without_values_is_a_speaker_error(network, action):
+def test_a_settings_reply_without_values_is_a_speaker_error(network, autoplay, action):
     gateway = _gateway(network)
     patio = network[IP[PATIO]]
     patio.line_in = True
@@ -1483,7 +1526,7 @@ def test_a_stereo_partner_that_does_not_answer_names_the_room(network):
     assert e.value.room_name == "Kitchen"
 
 
-def test_line_in_settings_are_written_with_explicit_args_and_read_back(network):
+def test_line_in_settings_are_written_with_explicit_args_and_read_back(network, autoplay):
     gateway = _gateway(network)
     patio = network[IP[PATIO]]
     patio.line_in = True
@@ -1508,10 +1551,10 @@ def test_line_in_settings_are_written_with_explicit_args_and_read_back(network):
         ("SetAutoplayLinkedZones", [("IncludeLinkedZones", "1"), SOURCE]),
     ]
     assert patio.asked == [("GetAudioInputAttributes", [])]  # for the icon it keeps
-    assert gateway.room_settings(PATIO).line_in == LineIn("Record Player", 7, LIVING, 30, True)
+    assert gateway.room_settings(PATIO).line_in == LineIn("Record Player", 7, LIVING, 30, True, 30)
 
 
-def test_line_in_autoplay_off_and_volume_left_alone(network):
+def test_line_in_autoplay_off_and_volume_left_alone(network, autoplay):
     gateway = _gateway(network)
     patio = network[IP[PATIO]]
     patio.line_in = True
@@ -1527,7 +1570,9 @@ def test_line_in_autoplay_off_and_volume_left_alone(network):
         ("SetUseAutoplayVolume", [("UseVolume", "0"), SOURCE]),
         ("SetAutoplayLinkedZones", [("IncludeLinkedZones", "0"), SOURCE]),
     ]
-    assert gateway.room_settings(PATIO).line_in == LineIn("Audio Component", 4, None, None, False)
+    assert gateway.room_settings(PATIO).line_in == LineIn(
+        "Audio Component", 4, None, None, False, 50
+    )  # the volume it keeps for autoplay is kept
 
 
 def test_line_in_settings_for_a_speaker_without_one_are_not_supported(network):

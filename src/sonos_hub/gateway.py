@@ -16,6 +16,17 @@ _SPOTIFY_URI = re.compile(r"spotify:(?:track|album|playlist):[0-9A-Za-z]+")
 SETTING_RANGES = {"bass": (-10, 10), "treble": (-10, 10), "balance": (-100, 100)}
 SETTING_SWITCHES = ("loudness", "status_light", "buttons_locked")
 LINE_IN_LEVELS = (1, 10)
+# Whether the hub reads and writes a line-in's autoplay. Each autoplay action takes a Source whose
+# value the Sonos app sends is undocumented (S1 speakers take any): until the owner checks the
+# hub's "" against the app, autoplay is neither read (its fields are None) nor written
+# (NotSupported). Offering it is then this one line.
+AUTOPLAY_VERIFIED = False
+AUTOPLAY_SETTINGS = ("autoplay_room_uuid", "autoplay_volume", "autoplay_include_linked")
+
+
+def offers_autoplay() -> bool:
+    """AUTOPLAY_VERIFIED, as it is now."""
+    return AUTOPLAY_VERIFIED
 
 
 class SpeakerUnreachable(Exception):
@@ -78,7 +89,15 @@ def check_spotify(uris: list[str], mode: str) -> None:
 
 def check_room_settings(changes: dict[str, Any]) -> None:
     """ValueError unless `changes` holds only RoomSettings' fields, each of its type and in
-    range, with `line_in` (if any) a dict of only LineIn's fields."""
+    range, with `line_in` (if any) a dict of only the LineIn fields that can be set. Then
+    NotSupported for an autoplay setting while the hub doesn't offer autoplay."""
+    _check_settings(changes)
+    line_in = changes.get("line_in", {})
+    if not offers_autoplay() and any(key in line_in for key in AUTOPLAY_SETTINGS):
+        raise NotSupported("line-in autoplay is not offered yet")
+
+
+def _check_settings(changes: dict[str, Any]) -> None:
     for key, value in changes.items():
         if key in SETTING_RANGES:
             _check_number(key, value, *SETTING_RANGES[key])
@@ -204,8 +223,8 @@ class SonosGateway(Protocol):
         controls lock and the line-in go to its visible speaker, whose balance is the pair's and
         whose lock locks both. A speaker folded in by its name (a satellite) keeps its own.
 
-        Settings check_room_settings refuses raise ValueError, and `line_in` for a speaker
-        without one NotSupported, with nothing sent. The changes are sent one by one, and the
+        Settings check_room_settings refuses raise its ValueError or NotSupported, and
+        `line_in` for a speaker without one NotSupported, with nothing sent. The changes are sent one by one, and the
         ones sent before a failure stay.
         """
 

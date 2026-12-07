@@ -2,11 +2,13 @@
   // Settings › Rooms › Settings…: a room's sound and speaker settings in a sheet. They are read
   // from the room's speaker each time it opens (the hub keeps no copy) and sent as they change, so
   // the Sonos app shows them too: sliders as the volume's are (150 ms, the last value always),
-  // the rest at once. The Line-in section is there only when the speaker has a line-in socket.
+  // the rest at once. The Line-in section is there only when the speaker has a line-in socket,
+  // and its autoplay rows only when the hub offers autoplay (it reads them, not null).
   //
   // A change that fails is said in the sheet (a toast would be under it), and the speaker is read
-  // again, so the sheet shows what it has. One that fails after the sheet has closed, or moved
-  // on to another room, is a toast.
+  // again, so the sheet shows what it has; if that read fails too, it shows none of its values,
+  // only why, with Try again. One that fails after the sheet has closed, or moved on to another
+  // room, is a toast.
   import * as api from '../lib/api.js'
   import { ApiError } from '../lib/api.js'
   import { errorText, invalidFields } from '../lib/format.js'
@@ -24,7 +26,6 @@
   const MAX = 30 // characters in a line-in's name, as the hub allows
   const PROBLEM = `Enter a name of 1 to ${MAX} characters`
   const CONTROL = "Names can't contain tabs or other control characters"
-  const AUTOPLAY_VOLUME = 50 // where "Set the volume" starts: the speakers' own default
   const ID = 'room-settings' // one sheet in the page: its elements' ids start so
 
   let dialog
@@ -62,8 +63,8 @@
     return mounted() && dialog.open && room?.uuid === uuid
   }
 
-  /** Read the room's settings. The first read of an opening shows its failure; a read again
-   * after a failed change only shows what it reads (the change's error says what went wrong). */
+  /** Read the room's settings: on opening (`first`), or again after a change failed. One that
+   * fails leaves none of them shown (not what a failed change asked for), only why. */
   async function read(first) {
     const uuid = room.uuid
     const mine = (reads += 1)
@@ -74,13 +75,17 @@
       settings = reply
       if (first) draft = reply.line_in?.name ?? ''
     } catch (e) {
-      if (first && mine === reads && shows(uuid)) failed = errorText(e)
+      if (mine !== reads || !shows(uuid)) return
+      settings = null
+      failed = errorText(e)
+      if (error === failed) error = '' // said once
     }
   }
 
-  /** Send `changes` to room `uuid`, shown in the sheet at once if it is open on that room. */
+  /** Send `changes` to room `uuid`, shown in the sheet at once if it is open on that room with
+   * its settings read (a slider's last value may come after it has reopened, still reading). */
   async function change(uuid, changes) {
-    if (shows(uuid)) {
+    if (shows(uuid) && settings) {
       error = ''
       const { line_in: lineIn, ...rest } = changes
       Object.assign(settings, rest)
@@ -259,6 +264,8 @@
 
       {#if settings.line_in}
         {@const lineIn = settings.line_in}
+        <!-- A hub that doesn't offer autoplay yet reads none of it: all null. -->
+        {@const offersAutoplay = lineIn.autoplay_include_linked !== null}
         <section class="section" aria-labelledby="{ID}-line-in">
           <h3 class="subheading" id="{ID}-line-in">Line-in</h3>
           <form class="field" novalidate onsubmit={saveName}>
@@ -289,24 +296,26 @@
             max={10}
             onvalue={lineInSender(uuid, 'level')}
           />
-          <div class="field">
-            <label class="label" for="{ID}-autoplay">Autoplay room</label>
-            <select
-              class="input"
-              id="{ID}-autoplay"
-              value={lineIn.autoplay_room_uuid ?? ''}
-              onchange={chooseAutoplay}
-            >
-              <option value="">Off</option>
-              {#each rooms as other (other.uuid)}
-                <option value={other.uuid}>{other.name}</option>
-              {/each}
-              {#if !autoplayKnown}
-                <option value={lineIn.autoplay_room_uuid}>A room not found</option>
-              {/if}
-            </select>
-          </div>
-          {#if lineIn.autoplay_room_uuid}
+          {#if offersAutoplay}
+            <div class="field">
+              <label class="label" for="{ID}-autoplay">Autoplay room</label>
+              <select
+                class="input"
+                id="{ID}-autoplay"
+                value={lineIn.autoplay_room_uuid ?? ''}
+                onchange={chooseAutoplay}
+              >
+                <option value="">Off</option>
+                {#each rooms as other (other.uuid)}
+                  <option value={other.uuid}>{other.name}</option>
+                {/each}
+                {#if !autoplayKnown}
+                  <option value={lineIn.autoplay_room_uuid}>A room not found</option>
+                {/if}
+              </select>
+            </div>
+          {/if}
+          {#if offersAutoplay && lineIn.autoplay_room_uuid}
             {@render toggle(
               uuid,
               'autoplay_include_linked',
@@ -319,7 +328,7 @@
               'autoplay_volume',
               'Set the volume',
               lineIn.autoplay_volume !== null,
-              (on) => ({ line_in: { autoplay_volume: on ? AUTOPLAY_VOLUME : null } }),
+              (on) => ({ line_in: { autoplay_volume: on ? lineIn.autoplay_stored_volume : null } }),
             )}
             {#if lineIn.autoplay_volume !== null}
               <SettingSlider
