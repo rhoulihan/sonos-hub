@@ -1,6 +1,8 @@
 """In-memory SonosGateway for tests and SONOS_HUB_FAKE=1 (placeholder home, no network)."""
 
+import math
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -13,7 +15,10 @@ from sonos_hub.gateway import (
     SpeakerUnreachable,
     UnknownItem,
     UnknownRoom,
+    check_crossfade,
+    check_play_mode,
     check_room_settings,
+    check_sleep_timer,
     check_spotify,
     offers_autoplay,
 )
@@ -22,6 +27,7 @@ from sonos_hub.model import (
     Group,
     LineIn,
     QueueItem,
+    Repeat,
     Room,
     RoomSettings,
     SystemState,
@@ -58,6 +64,10 @@ class _Group:
     transport: Transport = "STOPPED"
     track: Track = field(default_factory=Track)
     queue_index: int | None = None  # the queue entry playing, while the queue is the source
+    shuffle: bool = False
+    repeat: Repeat = "off"
+    crossfade: bool = False
+    sleep_ends: float | None = None  # when its sleep timer runs out, by the fake's clock
 
 
 class FakeGateway:
@@ -75,9 +85,12 @@ class FakeGateway:
 
     Each room's settings are kept in `settings`; Kitchen (a Play:5) and Patio (a Connect:Amp)
     have a line-in. Its autoplay is read and set only while the hub offers it, as the speakers'.
+
+    Each group has its play modes, all off at first. A stream (radio) has no shuffle or repeat. A
+    sleep timer runs by `clock`; once it has run out, a snapshot shows the group paused.
     """
 
-    def __init__(self, seed: str = "home") -> None:
+    def __init__(self, seed: str = "home", clock: Callable[[], float] = time.monotonic) -> None:
         if seed != "home":
             raise ValueError(f"unknown seed: {seed!r}")
         self.offline: set[str] = set()
@@ -98,6 +111,7 @@ class FakeGateway:
         self._groups = [_Group(living, [living, den, kitchen]), _Group(patio, [patio])]
         self._listeners: list[Callable[[], None]] = []
         self._lock = threading.RLock()
+        self._clock = clock
 
     # -- reads -------------------------------------------------------------
 
@@ -105,6 +119,7 @@ class FakeGateway:
         """`offline` rooms are shown offline; there is no network to probe, so `probe_down` is
         ignored."""
         with self._lock:
+            now = self._run_sleep_timers()
             rooms = {u: replace(r, online=u not in self.offline) for u, r in self._rooms.items()}
             groups = tuple(
                 Group(
@@ -113,6 +128,12 @@ class FakeGateway:
                     transport=g.transport,
                     track=g.track,
                     group_volume=round(sum(rooms[m].volume for m in g.members) / len(g.members)),
+                    shuffle=g.shuffle,
+                    repeat=g.repeat,
+                    crossfade=g.crossfade,
+                    sleep_remaining_s=(
+                        None if g.sleep_ends is None else math.ceil(g.sleep_ends - now)
+                    ),
                 )
                 for g in self._groups
             )
@@ -231,7 +252,26 @@ class FakeGateway:
                     self._detach(uuid)
                     target.members.append(uuid)
 
-    # Favorites, streams and the queue are the group's, so these go to its coordinator.
+    # Play modes, favorites, streams and the queue are the group's, so these go to its coordinator.
+
+    def set_play_mode(self, coord: str, shuffle: bool, repeat: Repeat) -> None:
+        with self._mutation("set_play_mode", coord, shuffle, repeat):
+            check_play_mode(shuffle, repeat)
+            group = self._group_of(self._leader(coord))
+            if group.track.station is not None:
+                raise NotSupported("a stream has no shuffle or repeat")
+            group.shuffle, group.repeat = shuffle, repeat
+
+    def set_crossfade(self, coord: str, on: bool) -> None:
+        with self._mutation("set_crossfade", coord, on):
+            check_crossfade(on)
+            self._group_of(self._leader(coord)).crossfade = on
+
+    def set_sleep_timer(self, coord: str, minutes: int | None) -> None:
+        with self._mutation("set_sleep_timer", coord, minutes):
+            check_sleep_timer(minutes)
+            group = self._group_of(self._leader(coord))
+            group.sleep_ends = None if minutes is None else self._clock() + minutes * 60
 
     def play_favorite(self, coord: str, favorite_id: str) -> None:
         with self._mutation("play_favorite", coord, favorite_id):
@@ -318,11 +358,22 @@ class FakeGateway:
     def _mutation(self, name: str, *args: object, rooms: tuple[str, ...] = ()) -> Iterator[None]:
         """Validate rooms, apply the body under the lock, record the call, then notify."""
         with self._lock:
+            self._run_sleep_timers()  # before the change: one that ran out did so first
             self._check(*rooms)
             yield
             self.calls.append((name, *args))
         for listener in list(self._listeners):
             listener()
+
+    def _run_sleep_timers(self) -> float:
+        """Pause each group whose sleep timer has run out, and end the timer; the time now."""
+        now = self._clock()
+        for g in self._groups:
+            if g.sleep_ends is not None and g.sleep_ends <= now:
+                g.sleep_ends = None
+                if g.transport == "PLAYING":
+                    g.transport = "PAUSED_PLAYBACK"
+        return now
 
     def _check(self, *uuids: str) -> None:
         for uuid in uuids:

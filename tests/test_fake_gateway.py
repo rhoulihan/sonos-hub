@@ -92,9 +92,10 @@ def test_rename_room_renames_it_records_the_call_and_notifies():
 FLAT = RoomSettings(0, 0, True, 0, True, False, None)  # every room's settings at the start
 
 
-def test_room_settings_start_flat_and_only_line_in_speakers_have_a_line_in():
+def test_room_settings_start_flat_and_only_line_in_speakers_have_a_line_in(monkeypatch):
     # As its device description would say: the Play:5 (Kitchen) and Connect:Amp (Patio) list
-    # AudioIn, the Play:3s don't.
+    # AudioIn, the Play:3s don't. Autoplay is not offered, so it is not read.
+    monkeypatch.setattr(gateway_module, "AUTOPLAY_VERIFIED", False)
     g = FakeGateway()
     line_in = LineIn("Audio Component", 4, None, None, None, None)  # autoplay unread: not offered
     assert g.room_settings(_uuid(g, "Den")) == FLAT
@@ -126,7 +127,8 @@ def test_update_room_settings_changes_only_what_it_names_records_and_notifies(mo
     assert g.room_settings(den) == FLAT  # each room has its own
 
 
-def test_autoplay_is_not_supported_until_it_is_offered():
+def test_autoplay_is_not_supported_until_it_is_offered(monkeypatch):
+    monkeypatch.setattr(gateway_module, "AUTOPLAY_VERIFIED", False)
     g = FakeGateway()
     patio = _uuid(g, "Patio")
     with pytest.raises(NotSupported):
@@ -564,3 +566,124 @@ def test_play_spotify_skips_a_uri_the_fake_speaker_refuses_among_several(mode, t
     assert g.calls == [("play_spotify", patio, [MIX, SONG, third], mode)]
     if mode == "replace":
         assert _group(g, patio).track.title == "Example Song"
+
+
+# -- play modes and the sleep timer ------------------------------------------------------------
+
+
+class Clock:
+    """A monotonic clock for the sleep timer that moves only when told."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _modes(g: FakeGateway, coord: str) -> tuple:
+    group = _group(g, coord)
+    return group.shuffle, group.repeat, group.crossfade, group.sleep_remaining_s
+
+
+def test_every_group_starts_with_its_play_modes_off_and_no_sleep_timer():
+    g = FakeGateway()
+    assert [_modes(g, grp.coordinator_uuid) for grp in g.snapshot().groups] == [
+        (False, "off", False, None)
+    ] * 2
+
+
+def test_play_modes_and_the_sleep_timer_are_the_groups_recorded_and_notified():
+    clock = Clock()
+    g = FakeGateway(clock=clock)
+    changes = []
+    g.subscribe(lambda: changes.append(1))
+    living, den, patio = (_uuid(g, n) for n in ("Living Room", "Den", "Patio"))
+    g.set_play_mode(den, True, "one")  # any room of the group: its coordinator's
+    g.set_crossfade(living, True)
+    g.set_sleep_timer(den, 30)
+    assert _modes(g, living) == (True, "one", True, 1800)
+    clock.now += 61
+    assert _modes(g, living) == (True, "one", True, 1739)  # as read now
+    g.set_sleep_timer(living, None)
+    assert _modes(g, living) == (True, "one", True, None)
+    assert _modes(g, patio) == (False, "off", False, None)  # each group has its own
+    assert g.calls == [
+        ("set_play_mode", den, True, "one"),
+        ("set_crossfade", living, True),
+        ("set_sleep_timer", den, 30),
+        ("set_sleep_timer", living, None),
+    ]
+    assert changes == [1] * 4
+
+
+def test_a_sleep_timer_that_runs_out_pauses_the_group():
+    clock = Clock()
+    g = FakeGateway(clock=clock)
+    patio = _uuid(g, "Patio")
+    g.play(patio)
+    g.set_sleep_timer(patio, 1)
+    clock.now += 59.5
+    assert (_group(g, patio).transport, _modes(g, patio)[3]) == ("PLAYING", 1)
+    clock.now += 0.5
+    assert (_group(g, patio).transport, _modes(g, patio)[3]) == ("PAUSED_PLAYBACK", None)
+    g.play(patio)
+    assert _group(g, patio).transport == "PLAYING"  # gone: it pauses it no more
+
+
+def test_a_sleep_timer_that_ran_out_unseen_pauses_nothing_played_after():
+    clock = Clock()
+    g = FakeGateway(clock=clock)
+    patio = _uuid(g, "Patio")
+    g.set_sleep_timer(patio, 1)
+    clock.now += 120  # no snapshot meanwhile
+    g.play(patio)
+    assert (_group(g, patio).transport, _modes(g, patio)[3]) == ("PLAYING", None)
+
+
+def test_a_stream_has_no_shuffle_or_repeat_but_crossfades_and_sleeps():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    g.play_uri(patio, "http://example.com/stream", "Example FM", True)
+    with pytest.raises(NotSupported):
+        g.set_play_mode(patio, True, "off")
+    g.set_crossfade(patio, True)
+    g.set_sleep_timer(patio, 15)
+    assert _modes(g, patio) == (False, "off", True, 900)
+    assert [call[0] for call in g.calls] == ["play_uri", "set_crossfade", "set_sleep_timer"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda g, coord: g.set_play_mode(coord, 1, "all"),
+        lambda g, coord: g.set_play_mode(coord, True, "both"),
+        lambda g, coord: g.set_crossfade(coord, "on"),
+        lambda g, coord: g.set_sleep_timer(coord, 0),
+        lambda g, coord: g.set_sleep_timer(coord, 181),
+        lambda g, coord: g.set_sleep_timer(coord, False),
+    ],
+)
+def test_play_modes_out_of_range_are_a_value_error_and_change_nothing(call):
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    with pytest.raises(ValueError):
+        call(g, patio)
+    assert _modes(g, patio) == (False, "off", False, None) and g.calls == []
+
+
+def test_play_modes_of_a_group_whose_coordinator_is_offline_name_it():
+    g = FakeGateway()
+    g.offline.add(_uuid(g, "Living Room"))
+    with pytest.raises(SpeakerUnreachable) as e:
+        g.set_crossfade(_uuid(g, "Den"), True)
+    assert e.value.room_name == "Living Room" and g.calls == []
+
+
+def test_a_room_that_leaves_its_group_takes_none_of_its_play_modes():
+    g = FakeGateway()
+    living, kitchen = _uuid(g, "Living Room"), _uuid(g, "Kitchen")
+    g.set_play_mode(living, True, "all")
+    g.unjoin(kitchen)
+    assert _modes(g, living)[:2] == (True, "all")
+    assert _modes(g, kitchen)[:2] == (False, "off")

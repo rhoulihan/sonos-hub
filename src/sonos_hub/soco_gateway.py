@@ -24,7 +24,10 @@ from sonos_hub.gateway import (
     SpeakerError,
     SpeakerUnreachable,
     UnknownRoom,
+    check_crossfade,
+    check_play_mode,
     check_room_settings,
+    check_sleep_timer,
     check_spotify,
     offers_autoplay,
 )
@@ -34,6 +37,7 @@ from sonos_hub.model import (
     Group,
     LineIn,
     QueueItem,
+    Repeat,
     Room,
     RoomSettings,
     SystemState,
@@ -67,6 +71,16 @@ _AUTOPLAY_SOURCE = ("Source", "")
 _DEVICE = "{urn:schemas-upnp-org:device-1-0}"
 # RoomSettings sent to both speakers of a stereo pair; the rest go to its visible one only.
 _PAIR_SETTINGS = ("bass", "treble", "loudness", "status_light")
+# AVTransport's play modes, each a group's shuffle and repeat.
+_PLAY_MODES: dict[str, tuple[bool, Repeat]] = {
+    "NORMAL": (False, "off"),
+    "REPEAT_ALL": (False, "all"),
+    "REPEAT_ONE": (False, "one"),
+    "SHUFFLE_NOREPEAT": (True, "off"),
+    "SHUFFLE": (True, "all"),
+    "SHUFFLE_REPEAT_ONE": (True, "one"),
+}
+_PLAY_MODE_OF = {modes: name for name, modes in _PLAY_MODES.items()}
 
 
 @dataclass(frozen=True)
@@ -86,7 +100,8 @@ class RawSpeaker:
 
 @dataclass(frozen=True)
 class RawGroup:
-    """One zone group, with SoCo's transport/track/media dicts read from its coordinator."""
+    """One zone group, with SoCo's transport/track/media dicts read from its coordinator, and its
+    play modes (each None if unread)."""
 
     coordinator_uuid: str
     member_uuids: list[str]
@@ -94,6 +109,10 @@ class RawGroup:
     track_info: dict
     media_info: dict
     group_volume: int
+    shuffle: bool | None = None
+    repeat: Repeat | None = None
+    crossfade: bool | None = None
+    sleep_remaining_s: int | None = None
 
 
 def build_state(speakers: list[RawSpeaker], groups: list[RawGroup]) -> SystemState:
@@ -124,7 +143,17 @@ def build_state(speakers: list[RawSpeaker], groups: list[RawGroup]) -> SystemSta
             transport = cast(Transport, g.transport)  # SoCo reports one of the four states
             track = _track(g.track_info, g.media_info)
             state_groups.append(
-                Group(g.coordinator_uuid, room_uuids, transport, track, g.group_volume)
+                Group(
+                    g.coordinator_uuid,
+                    room_uuids,
+                    transport,
+                    track,
+                    g.group_volume,
+                    g.shuffle,
+                    g.repeat,
+                    g.crossfade,
+                    g.sleep_remaining_s,
+                )
             )
     grouped = {u for g in groups for u in g.member_uuids}
     room_named: dict[str, str] = {}
@@ -327,6 +356,36 @@ class SocoGateway:
 
     def set_mute(self, uuid: str, muted: bool) -> None:
         self._send(uuid, lambda zone: setattr(zone, "mute", muted))
+
+    # Play modes are the group's, so they go to its coordinator, whichever room they are addressed
+    # to; checked before it is contacted (_send takes a ValueError for an unreadable reply).
+
+    def set_play_mode(self, coord: str, shuffle: bool, repeat: Repeat) -> None:
+        check_play_mode(shuffle, repeat)
+        mode = _PLAY_MODE_OF[(shuffle, repeat)]
+        self._to_group(
+            coord, lambda zone, _: zone.avTransport.SetPlayMode([_INSTANCE, ("NewPlayMode", mode)])
+        )
+
+    def set_crossfade(self, coord: str, on: bool) -> None:
+        check_crossfade(on)
+        self._to_group(
+            coord,
+            lambda zone, _: zone.avTransport.SetCrossfadeMode(
+                [_INSTANCE, ("CrossfadeMode", _bit(on))]
+            ),
+        )
+
+    def set_sleep_timer(self, coord: str, minutes: int | None) -> None:
+        check_sleep_timer(minutes)
+        # "HH:MM:SS", as SoCo's set_sleep_timer sends it; "" cancels it.
+        length = "" if minutes is None else f"{minutes // 60:02d}:{minutes % 60:02d}:00"
+        self._to_group(
+            coord,
+            lambda zone, _: zone.avTransport.ConfigureSleepTimer(
+                [_INSTANCE, ("NewSleepTimerDuration", length)]
+            ),
+        )
 
     def join(self, uuid: str, coord: str) -> None:
         self._target(uuid)  # an unknown member fails before anything is sent
@@ -640,9 +699,22 @@ class _Reading:
         name, ip = (leader.name, leader.ip) if leader else (group.coordinator_uuid, None)
         reading = self._attempt(name, ip, _read_group, group.coordinator_uuid)
         transport, track_info, media_info, volume = reading or _idle()
+        # Reads of their own, so one the speaker refuses or garbles leaves only its own unknown.
+        shuffle, repeat = self._attempt(name, ip, _read_play_mode) or (None, None)
+        crossfade = self._attempt(name, ip, _read_crossfade)
+        sleep_remaining_s = self._attempt(name, ip, _read_sleep_timer)
         member_uuids = [m.uuid for m in group.members]
         return RawGroup(
-            group.coordinator_uuid, member_uuids, transport, track_info, media_info, volume
+            group.coordinator_uuid,
+            member_uuids,
+            transport,
+            track_info,
+            media_info,
+            volume,
+            shuffle,
+            repeat,
+            crossfade,
+            sleep_remaining_s,
         )
 
     def _speaker(self, m: TopologyMember) -> RawSpeaker:
@@ -766,6 +838,31 @@ def _read_group(zone: SoCo, coordinator_uuid: str) -> tuple[str, dict, dict, int
         # ZoneGroup.volume asks only the coordinator, so SoCo doesn't poll its own topology.
         ZoneGroup(coordinator_uuid, zone).volume,
     )
+
+
+def _read_play_mode(zone: SoCo) -> tuple[bool, Repeat]:
+    """The group's shuffle and repeat, read from its coordinator."""
+    mode = _field(zone.avTransport.GetTransportSettings([_INSTANCE]), "PlayMode")
+    if mode not in _PLAY_MODES:
+        raise SoCoException(f"unknown play mode: {mode!r}")
+    return _PLAY_MODES[mode]
+
+
+def _read_crossfade(zone: SoCo) -> bool:
+    return _flag(zone.avTransport.GetCrossfadeMode([_INSTANCE]), "CrossfadeMode")
+
+
+def _read_sleep_timer(zone: SoCo) -> int | None:
+    """The seconds left on the group's sleep timer; None if there is none."""
+    reply = zone.avTransport.GetRemainingSleepTimerDuration([_INSTANCE])
+    left = _field(reply, "RemainingSleepTimerDuration")  # "H:MM:SS", or "" for none
+    if not left:
+        return None
+    parts = left.split(":")
+    if len(parts) != 3 or not all(part.isascii() and part.isdigit() for part in parts):
+        raise SoCoException(f"sleep timer is not H:MM:SS: {left!r}")
+    hours, minutes, seconds = (int(part) for part in parts)
+    return hours * 3600 + minutes * 60 + seconds
 
 
 def _zone_attributes(zone: SoCo) -> ZoneAttributes:

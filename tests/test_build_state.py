@@ -80,6 +80,32 @@ def test_room_and_group_fields():
     (group,) = st.groups
     assert (group.coordinator_uuid, group.room_uuids) == ("LR", ("LR", "D"))
     assert (group.transport, group.group_volume) == ("PAUSED_PLAYBACK", 24)
+    assert (group.shuffle, group.repeat, group.crossfade, group.sleep_remaining_s) == (None,) * 4
+
+
+def test_a_groups_play_modes_are_its_coordinators():
+    st = build_state(
+        [RawSpeaker("P", "3", "Patio", "Connect:Amp", 10, False, True, True)],
+        [RawGroup("P", ["P"], "PLAYING", {}, {}, 10, True, "one", False, 1500)],
+    )
+    group = st.groups[0]
+    assert (group.shuffle, group.repeat, group.crossfade, group.sleep_remaining_s) == (
+        True,
+        "one",
+        False,
+        1500,
+    )
+    assert st.to_dict()["groups"][0] | {"track": None} == {
+        "coordinator_uuid": "P",
+        "room_uuids": ["P"],
+        "transport": "PLAYING",
+        "track": None,
+        "group_volume": 10,
+        "shuffle": True,
+        "repeat": "one",
+        "crossfade": False,
+        "sleep_remaining_s": 1500,
+    }
 
 
 def test_track_fields_map_and_every_empty_string_is_none():

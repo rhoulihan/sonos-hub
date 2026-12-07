@@ -17,6 +17,9 @@ vi.mock('../lib/api.js', async (importOriginal) => {
     next: stub(),
     previous: stub(),
     setGroupVolume: stub(),
+    setPlayMode: stub(),
+    setCrossfade: stub(),
+    setSleepTimer: stub(),
     setRoomVolume: stub(),
     setMute: stub(),
     join: stub(),
@@ -379,5 +382,167 @@ describe('group volume slider', () => {
     live.set(home({ patio: { group_volume: 42 } }))
     flushSync()
     expect(labelled(card('Patio'), 'Group volume, Patio').value).toBe('42')
+  })
+})
+
+describe('play modes and the sleep timer', () => {
+  const pressed = (root, label) => labelled(root, label).getAttribute('aria-pressed')
+  const sleepButton = (root) => root.querySelector('[aria-label^="Sleep timer"]')
+  const sleepAfter = (root) => root.querySelector('[role="group"][aria-label="Sleep after"]')
+
+  async function settled() {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    flushSync()
+  }
+
+  test("show the group's: shuffle, repeat, crossfade and the time left", () => {
+    render(
+      home({ living: { shuffle: true, repeat: 'one', crossfade: true, sleep_remaining_s: 1500 } }),
+    )
+    const living = card('Living Room')
+    expect(pressed(living, 'Shuffle')).toBe('true')
+    expect(labelled(living, 'Repeat one')).not.toBeNull()
+    expect(pressed(living, 'Crossfade')).toBe('true')
+    expect(sleepButton(living).getAttribute('aria-label')).toBe('Sleep timer, 25 min left')
+    expect(sleepButton(living).textContent.trim()).toBe('25 min')
+
+    const patio = card('Patio')
+    expect(pressed(patio, 'Shuffle')).toBe('false')
+    expect(labelled(patio, 'Repeat off')).not.toBeNull()
+    expect(pressed(patio, 'Crossfade')).toBe('false')
+    expect(sleepButton(patio).getAttribute('aria-label')).toBe('Sleep timer')
+    expect(sleepButton(patio).textContent.trim()).toBe('Sleep')
+  })
+
+  test('shuffle and crossfade toggle; repeat goes off, all, one, off; each keeps the other', async () => {
+    const living = () => card('Living Room')
+    /** Tap `label`; once its request has settled, the hub's reading is `after`. */
+    async function tap(label, after) {
+      click(labelled(living(), label))
+      await settled()
+      live.set(home({ living: after }))
+      flushSync()
+    }
+    render(home({ living: { shuffle: true, repeat: 'all' } }))
+    await tap('Shuffle', { shuffle: false, repeat: 'all' })
+    expect(api.setPlayMode).toHaveBeenLastCalledWith('LR', false, 'all')
+    expect(pressed(living(), 'Shuffle')).toBe('false')
+    await tap('Crossfade', { repeat: 'off', crossfade: true })
+    expect(api.setCrossfade).toHaveBeenLastCalledWith('LR', true)
+    expect(pressed(living(), 'Crossfade')).toBe('true')
+
+    await tap('Repeat off', { repeat: 'all' })
+    expect(api.setPlayMode).toHaveBeenLastCalledWith('LR', false, 'all')
+    await tap('Repeat all', { shuffle: true, repeat: 'one' })
+    expect(api.setPlayMode).toHaveBeenLastCalledWith('LR', false, 'one')
+    await tap('Repeat one', { shuffle: true, repeat: 'off' })
+    expect(api.setPlayMode).toHaveBeenLastCalledWith('LR', true, 'off')
+    expect(labelled(living(), 'Repeat off')).not.toBeNull()
+  })
+
+  test('a tap shows at once, and the next tap builds on it while it is in flight', async () => {
+    const first = deferred()
+    api.setPlayMode.mockReturnValueOnce(first.promise).mockReturnValueOnce(deferred().promise)
+    render(home())
+    const patio = card('Patio')
+    click(labelled(patio, 'Shuffle'))
+    expect(pressed(patio, 'Shuffle')).toBe('true') // before the hub has said a thing
+    click(labelled(patio, 'Repeat off'))
+    expect(api.setPlayMode.mock.calls).toEqual([
+      ['PAT', true, 'off'],
+      ['PAT', true, 'all'],
+    ])
+    expect(labelled(patio, 'Repeat all')).not.toBeNull()
+  })
+
+  test('a play mode that fails goes back to the state and says why', async () => {
+    const request = deferred()
+    api.setCrossfade.mockReturnValueOnce(request.promise)
+    render(home())
+    click(labelled(card('Patio'), 'Crossfade'))
+    expect(pressed(card('Patio'), 'Crossfade')).toBe('true')
+    request.reject(new ApiError(503, 'unreachable', 'Patio'))
+    await settled()
+    expect(pressed(card('Patio'), 'Crossfade')).toBe('false')
+    expect(toast()).toBe("Patio isn't responding")
+  })
+
+  test('a station has no shuffle or repeat; crossfade and the sleep timer still work', () => {
+    render(home({ patio: { track: track({ station: 'Example FM' }) } }))
+    const patio = card('Patio')
+    expect(labelled(patio, 'Shuffle').disabled).toBe(true)
+    expect(labelled(patio, 'Repeat off').disabled).toBe(true)
+    expect(labelled(patio, 'Crossfade').disabled).toBe(false)
+    expect(sleepButton(patio).disabled).toBe(false)
+    expect(labelled(card('Living Room'), 'Shuffle').disabled).toBe(false)
+  })
+
+  test('a mode the hub could not read (null) is off limits, the others are not', () => {
+    render(home({ patio: { shuffle: null, repeat: null, crossfade: null } }))
+    const patio = card('Patio')
+    expect(labelled(patio, 'Shuffle').disabled).toBe(true)
+    expect(pressed(patio, 'Shuffle')).toBe('false')
+    expect(labelled(patio, 'Repeat').disabled).toBe(true)
+    expect(labelled(patio, 'Crossfade').disabled).toBe(true)
+    expect(sleepButton(patio).disabled).toBe(false)
+  })
+
+  test('an offline coordinator: they are all off limits', () => {
+    render(home({ rooms: { LR: { online: false } } }))
+    const living = card('Living Room')
+    for (const label of ['Shuffle', 'Repeat off', 'Crossfade']) {
+      expect(labelled(living, label).disabled).toBe(true)
+    }
+    expect(sleepButton(living).disabled).toBe(true)
+  })
+
+  test('Sleep offers 15 to 90 minutes; one is sent, shown at once, and the choice closes', () => {
+    render(home())
+    const living = card('Living Room')
+    expect(sleepAfter(living)).toBeNull()
+    click(sleepButton(living))
+    expect(sleepButton(living).getAttribute('aria-expanded')).toBe('true')
+    const choices = [...sleepAfter(living).querySelectorAll('button')].map((b) => b.textContent)
+    expect(choices).toEqual(['15 min', '30 min', '45 min', '60 min', '90 min']) // no timer to cancel
+    api.setSleepTimer.mockReturnValueOnce(deferred().promise)
+    click(withText(sleepAfter(living), 'button', '30 min'))
+    expect(api.setSleepTimer).toHaveBeenCalledWith('LR', 30)
+    expect(sleepAfter(living)).toBeNull()
+    expect(sleepButton(living).getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(sleepButton(living))
+    expect(sleepButton(living).textContent.trim()).toBe('30 min')
+  })
+
+  test('a running timer can be cancelled', () => {
+    render(home({ living: { sleep_remaining_s: 600 } }))
+    const living = card('Living Room')
+    click(sleepButton(living))
+    const cancel = labelled(sleepAfter(living), 'Cancel timer')
+    expect(cancel.textContent.trim()).toBe('Cancel')
+    click(cancel)
+    expect(api.setSleepTimer).toHaveBeenCalledWith('LR', null)
+  })
+
+  test('the time left counts down between readings, and each reading starts it again', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    render(home({ living: { sleep_remaining_s: 125 } }))
+    const label = () => sleepButton(card('Living Room')).textContent.trim()
+    expect(label()).toBe('3 min')
+    vi.advanceTimersByTime(6000)
+    flushSync()
+    expect(label()).toBe('2 min') // 119 s left
+    vi.advanceTimersByTime(119000)
+    flushSync()
+    expect(label()).toBe('Sleep') // run out: the speakers stop
+
+    live.set(home({ living: { sleep_remaining_s: 1800 } }))
+    flushSync()
+    expect(label()).toBe('30 min')
+    vi.advanceTimersByTime(300000)
+    flushSync()
+    expect(label()).toBe('25 min')
+    live.set(home({ living: { sleep_remaining_s: 1800 } })) // set again: the same value, later
+    flushSync()
+    expect(label()).toBe('30 min')
   })
 })

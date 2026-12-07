@@ -151,7 +151,42 @@ test.describe('transport and volume', () => {
     await expect(card(page, 'Patio')).toContainText('Example FM')
     await expect(button(card(page, 'Patio'), 'Next track')).toBeDisabled()
     await expect(button(card(page, 'Patio'), 'Previous track')).toBeDisabled()
+    await expect(button(card(page, 'Patio'), 'Shuffle')).toBeDisabled()
+    await expect(button(card(page, 'Patio'), 'Repeat off')).toBeDisabled()
+    await expect(button(card(page, 'Patio'), 'Crossfade')).toBeEnabled()
     await expect(button(card(page, 'Living Room'), 'Next track')).toBeEnabled()
+    await expect(button(card(page, 'Living Room'), 'Shuffle')).toBeEnabled()
+  })
+
+  test('shuffle, repeat and crossfade are set on the group', async ({ page, hub }) => {
+    const living = card(page, 'Living Room')
+    await button(living, 'Shuffle').click()
+    await expect(button(living, 'Shuffle')).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(async () => (await hub.groupOf('Den')).shuffle).toBe(true)
+    await button(living, 'Repeat off').click()
+    await button(living, 'Repeat all').click()
+    await expect(button(living, 'Repeat one')).toBeVisible()
+    await expect.poll(async () => (await hub.groupOf('Den')).repeat).toBe('one')
+    expect((await hub.groupOf('Den')).shuffle).toBe(true) // repeat kept it
+    await button(living, 'Crossfade').click()
+    await expect(button(living, 'Crossfade')).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(async () => (await hub.groupOf('Den')).crossfade).toBe(true)
+    expect((await hub.groupOf('Patio')).shuffle).toBe(false) // each group has its own
+  })
+
+  test('a sleep timer shows its time left, and Cancel timer ends it', async ({ page, hub }) => {
+    const patio = card(page, 'Patio')
+    const lengths = patio.getByRole('group', { name: 'Sleep after' })
+    await button(patio, 'Sleep timer').click()
+    await button(lengths, '30 min').click()
+    await expect(lengths).toBeHidden()
+    await expect(button(patio, 'Sleep timer, 30 min left')).toBeFocused()
+    expect((await hub.groupOf('Patio')).sleep_remaining_s).toBeGreaterThan(29 * 60)
+
+    await button(patio, 'Sleep timer, 30 min left').click()
+    await button(lengths, 'Cancel timer').click()
+    await expect(button(patio, 'Sleep timer')).toBeVisible()
+    expect((await hub.groupOf('Patio')).sleep_remaining_s).toBeNull()
   })
 
   test('the group slider sets the group volume', async ({ page, hub }) => {
@@ -519,8 +554,10 @@ test.describe('settings', () => {
 
     await sheet.getByRole('slider', { name: 'Source level' }).fill('7')
     await expect.poll(async () => (await read(patio)).line_in.level).toBe(7)
-    // Autoplay is not offered until its Source is checked against the Sonos app: no rows for it.
-    await expect(sheet.getByLabel('Autoplay room')).toHaveCount(0)
+    // Autoplay's rows show only while the hub offers it (gateway.AUTOPLAY_VERIFIED), as its read
+    // says: until its Source is checked against the Sonos app, its fields are null.
+    const offered = (await read(patio)).line_in.autoplay_include_linked !== null
+    await expect(sheet.getByLabel('Autoplay room')).toHaveCount(offered ? 1 : 0)
 
     await button(sheet, 'Done').click()
     await expect(sheet).toBeHidden()

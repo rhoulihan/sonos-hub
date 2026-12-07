@@ -35,6 +35,12 @@ def autoplay(monkeypatch):
     monkeypatch.setattr(gateway_module, "AUTOPLAY_VERIFIED", True)
 
 
+@pytest.fixture
+def no_autoplay(monkeypatch):
+    """As until then: set here, so the tests of it still hold once the constant is flipped."""
+    monkeypatch.setattr(gateway_module, "AUTOPLAY_VERIFIED", False)
+
+
 def _patch(client, uuid: str, body: object):
     # json.dumps, so a body can hold what httpx's json= would refuse or reshape.
     headers = {"Content-Type": "application/json"}
@@ -48,7 +54,9 @@ def test_settings_of_a_room_with_and_without_a_line_in(client, ids, autoplay):
     assert (r.status_code, r.json()) == (200, FLAT | {"line_in": None})
 
 
-def test_until_autoplay_is_offered_it_reads_null_and_changing_it_is_409(client, ids, fake):
+def test_until_autoplay_is_offered_it_reads_null_and_changing_it_is_409(
+    client, ids, fake, no_autoplay
+):
     patio = ids["Patio"]
     r = client.get(f"/api/rooms/{patio}/settings")
     assert r.json()["line_in"] == LINE_IN | UNREAD

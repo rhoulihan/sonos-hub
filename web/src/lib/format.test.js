@@ -1,6 +1,14 @@
 import { describe, expect, test } from 'vitest'
 import { ApiError } from './api.js'
-import { errorText, humanDate, invalidFields, nowPlaying, plural, spotifyStatus } from './format.js'
+import {
+  errorText,
+  humanDate,
+  invalidFields,
+  nowPlaying,
+  plural,
+  sleepLeft,
+  spotifyStatus,
+} from './format.js'
 
 describe('nowPlaying', () => {
   test('station first', () =>
@@ -127,6 +135,19 @@ describe('plural', () => {
     [1, '1 speaker'],
     [4, '4 speakers'],
   ])('%i', (n, text) => expect(plural(n, 'speaker')).toBe(text))
+})
+
+describe('sleepLeft', () => {
+  test.each([
+    [1800, '30 min'],
+    [1741, '30 min'],
+    [1740, '29 min'],
+    [5400, '90 min'],
+    [61, '2 min'],
+    [60, '1 min'],
+    [1, '1 min'],
+  ])('%i s is "%s": whole minutes, rounded up', (seconds, text) =>
+    expect(sleepLeft(seconds)).toBe(text))
 })
 
 describe('humanDate', () => {

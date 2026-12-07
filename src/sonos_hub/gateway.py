@@ -4,7 +4,7 @@ import re
 from collections.abc import Callable
 from typing import Any, Literal, Protocol, get_args, runtime_checkable
 
-from sonos_hub.model import Favorite, QueueItem, RoomSettings, SystemState
+from sonos_hub.model import Favorite, QueueItem, Repeat, RoomSettings, SystemState
 
 PlayMode = Literal["replace", "next", "end"]
 # What play_spotify adds: a track, album or playlist URI as Spotify's Web API gives it. Sonos's
@@ -22,6 +22,8 @@ LINE_IN_LEVELS = (1, 10)
 # (NotSupported). Offering it is then this one line.
 AUTOPLAY_VERIFIED = False
 AUTOPLAY_SETTINGS = ("autoplay_room_uuid", "autoplay_volume", "autoplay_include_linked")
+# A sleep timer's length in minutes, as the hub offers it.
+SLEEP_MINUTES = (1, 180)
 
 
 def offers_autoplay() -> bool:
@@ -87,6 +89,24 @@ def check_spotify(uris: list[str], mode: str) -> None:
             )
 
 
+def check_play_mode(shuffle: object, repeat: object) -> None:
+    """ValueError unless `shuffle` is True or False and `repeat` is "off", "all" or "one"."""
+    _check_switch("shuffle", shuffle)
+    if not isinstance(repeat, str) or repeat not in get_args(Repeat):
+        raise ValueError('repeat must be "off", "all" or "one"')
+
+
+def check_crossfade(on: object) -> None:
+    """ValueError unless `on` is True or False."""
+    _check_switch("on", on)
+
+
+def check_sleep_timer(minutes: object) -> None:
+    """ValueError unless `minutes` is None (no timer) or a whole number within SLEEP_MINUTES."""
+    if minutes is not None:
+        _check_number("minutes", minutes, *SLEEP_MINUTES)
+
+
 def check_room_settings(changes: dict[str, Any]) -> None:
     """ValueError unless `changes` holds only RoomSettings' fields, each of its type and in
     range, with `line_in` (if any) a dict of only the LineIn fields that can be set. Then
@@ -145,8 +165,9 @@ class SonosGateway(Protocol):
     """Synchronous speaker control; the API calls it via run_in_threadpool.
 
     `coord` is a group coordinator's UUID, `uuid` any room's UUID. Volumes are clamped to 0-100.
-    Favorites, play_uri and the queue calls also take any room of a group: they act on the group,
-    through its coordinator, and a coordinator that can't be reached is the room a 503 names.
+    Favorites, play_uri, the queue and the play mode calls also take any room of a group: they act
+    on the group, through its coordinator, and a coordinator that can't be reached is the room a
+    503 names.
     Network failures raise SpeakerUnreachable; a reply that can't be read raises SpeakerError; an
     unknown room UUID raises UnknownRoom; an unknown favorite id or out-of-range queue index raises
     UnknownItem; an action the speaker refuses in its current state raises NotSupported.
@@ -202,6 +223,20 @@ class SonosGateway(Protocol):
         it was.
         """
 
+    def set_play_mode(self, coord: str, shuffle: bool, repeat: Repeat) -> None:
+        """Set the group's shuffle and repeat, which the speakers keep as one play mode. A
+        stream (radio) has neither: the speaker refuses it, NotSupported. Values check_play_mode
+        refuses raise its ValueError, with nothing sent."""
+
+    def set_crossfade(self, coord: str, on: bool) -> None:
+        """Turn crossfading between the group's tracks on or off. ValueError unless `on` is a
+        bool, with nothing sent."""
+
+    def set_sleep_timer(self, coord: str, minutes: int | None) -> None:
+        """Start the group's sleep timer, `minutes` (SLEEP_MINUTES) from now, in place of any
+        running; None cancels it. When it runs out the group stops playing. Values
+        check_sleep_timer refuses raise its ValueError, with nothing sent."""
+
     def rename_room(self, uuid: str, name: str) -> None:
         """Rename the room on the speakers themselves, so the Sonos app shows the new name too:
         every speaker of it (a stereo pair's partner, a home theatre's satellites) is given
@@ -224,8 +259,8 @@ class SonosGateway(Protocol):
         whose lock locks both. A speaker folded in by its name (a satellite) keeps its own.
 
         Settings check_room_settings refuses raise its ValueError or NotSupported, and
-        `line_in` for a speaker without one NotSupported, with nothing sent. The changes are sent one by one, and the
-        ones sent before a failure stay.
+        `line_in` for a speaker without one NotSupported, with nothing sent. The changes are sent
+        one by one, and the ones sent before a failure stay.
         """
 
     def subscribe(self, on_change: Callable[[], None]) -> None: ...

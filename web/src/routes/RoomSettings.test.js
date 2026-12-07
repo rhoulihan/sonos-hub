@@ -503,6 +503,28 @@ describe('the line-in', () => {
     expect(name.maxLength).toBe(30)
   })
 
+  test('a name saved as the sheet reopens on its room, unread yet, is no error', async () => {
+    const saving = deferred()
+    api.updateRoomSettings.mockReturnValueOnce(saving.promise)
+    render()
+    await open(PATIO)
+    type(control('Name'), 'Record Player')
+    click(button('Save'))
+    click(button('Done'))
+    const reading = deferred()
+    api.getRoomSettings.mockReturnValueOnce(reading.promise)
+    component.open(PATIO) // its settings not read yet
+    await settle()
+    saving.resolve(null)
+    await settle()
+    expect(alert()).toBe('')
+    reading.resolve({ ...speakers.PAT, line_in: { ...LINE_IN, name: 'Record Player' } })
+    await settle()
+    expect(control('Name').value).toBe('Record Player')
+    expect(alert()).toBe('')
+    expect(api.getRoomSettings).toHaveBeenCalledTimes(2) // on each opening, and only then
+  })
+
   test('a name the hub refuses (422) is flagged on the field', async () => {
     api.updateRoomSettings.mockRejectedValue(
       new ApiError(422, 'http_error', null, [

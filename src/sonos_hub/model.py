@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 Transport = Literal["PLAYING", "PAUSED_PLAYBACK", "STOPPED", "TRANSITIONING"]
+Repeat = Literal["off", "all", "one"]  # "one": the track playing, again and again
 
 
 def _plain(value: Any) -> Any:
@@ -44,11 +45,18 @@ class Room(_ToDict):
 
 @dataclass(frozen=True)
 class Group(_ToDict):
+    """A group of rooms. Its play modes are its coordinator's, each None when it couldn't be read
+    (shuffle and repeat are one reading)."""
+
     coordinator_uuid: str
     room_uuids: tuple[str, ...]
     transport: Transport
     track: Track
     group_volume: int
+    shuffle: bool | None = None
+    repeat: Repeat | None = None
+    crossfade: bool | None = None
+    sleep_remaining_s: int | None = None  # the sleep timer's time left when read; None: no timer
 
 
 @dataclass(frozen=True)

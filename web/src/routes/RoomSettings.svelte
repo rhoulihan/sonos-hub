@@ -148,7 +148,8 @@
     error = ''
     try {
       await api.updateRoomSettings(uuid, { line_in: { name: value } })
-      if (!shows(uuid)) return
+      // Gone, or reopened on the room and still reading it: the reading has the name.
+      if (!(shows(uuid) && settings)) return
       settings.line_in.name = value
       draft = value
       saved = true

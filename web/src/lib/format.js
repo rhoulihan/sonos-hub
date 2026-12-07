@@ -42,6 +42,9 @@ export function errorText(error) {
   return (error.status === 409 && CONFLICTS.get(error.error)) || 'Something went wrong'
 }
 
+/** A sleep timer's time left, in whole minutes rounded up: sleepLeft(1741) is "30 min". */
+export const sleepLeft = (seconds) => `${Math.ceil(seconds / 60)} min`
+
 /** A count and its noun: plural(1, 'speaker') is "1 speaker", plural(4, 'speaker') "4 speakers". */
 export const plural = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
 

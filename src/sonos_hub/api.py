@@ -36,6 +36,7 @@ from sonos_hub.fake_spotify import FakeSpotifyAuth, FakeSpotifyLibrary
 from sonos_hub.gateway import (
     LINE_IN_LEVELS,
     SETTING_RANGES,
+    SLEEP_MINUTES,
     NotSupported,
     PartlyRenamed,
     PlayMode,
@@ -46,7 +47,7 @@ from sonos_hub.gateway import (
     UnknownRoom,
 )
 from sonos_hub.guard import HostOriginGuard
-from sonos_hub.model import Station
+from sonos_hub.model import Repeat, Station
 from sonos_hub.spotify_auth import SpotifyAuth, http_client
 from sonos_hub.spotify_errors import (
     SpotifyBusy,
@@ -146,6 +147,19 @@ class RoomSettingsPatch(_Patch):
     _no_null = field_validator(
         "bass", "treble", "loudness", "balance", "status_light", "buttons_locked", "line_in"
     )(_not_null)
+
+
+class PlayModeBody(_Body):
+    shuffle: bool
+    repeat: Repeat
+
+
+class CrossfadeBody(_Body):
+    on: bool
+
+
+class SleepBody(_Body):
+    minutes: Annotated[int, _range(SLEEP_MINUTES)] | None  # required: null cancels the timer
 
 
 class FavoriteBody(_Body):
@@ -471,6 +485,24 @@ def create_app(
     @app.post("/api/groups/{coord}/volume", status_code=204)
     async def set_group_volume(coord: str, body: VolumeBody) -> None:
         await command(gateway.set_group_volume, coord, body.volume)
+
+    # Play modes and the sleep timer change how the group plays, not what: they neither wait for
+    # nor stop Liked Songs being queued.
+
+    @app.post("/api/groups/{coord}/playmode", status_code=204)
+    async def set_play_mode(coord: str, body: PlayModeBody) -> None:
+        """Shuffle and repeat, both at once: the speakers keep them as one play mode. A stream
+        has neither: 409."""
+        await command(gateway.set_play_mode, coord, body.shuffle, body.repeat)
+
+    @app.post("/api/groups/{coord}/crossfade", status_code=204)
+    async def set_crossfade(coord: str, body: CrossfadeBody) -> None:
+        await command(gateway.set_crossfade, coord, body.on)
+
+    @app.post("/api/groups/{coord}/sleep", status_code=204)
+    async def set_sleep_timer(coord: str, body: SleepBody) -> None:
+        """Start the sleep timer, `minutes` from now in place of any running; null cancels it."""
+        await command(gateway.set_sleep_timer, coord, body.minutes)
 
     # -- room commands -----------------------------------------------------
 

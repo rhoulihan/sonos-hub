@@ -174,6 +174,13 @@ class FakeZone:
             "IncludeLinkedZones": "0",
         }
         self.line_in = False  # whether its device description lists AudioIn (a line-in socket)
+        # Its group's play modes, kept by AVTransport while it leads one: UPnP's strings.
+        self.modes = {
+            "PlayMode": "NORMAL",
+            "CrossfadeMode": "0",
+            "RemainingSleepTimerDuration": "",  # no sleep timer
+        }
+        self.modes_asked: list[tuple[str, object]] = []  # play modes read, with their args
         self.calls: list[str] = []
         self.sent: list[tuple[str, object]] = []  # commands that went through, with their args
         self.asked: list[tuple[str, object]] = []  # settings read, with their args
@@ -233,6 +240,27 @@ class FakeZone:
         self.avTransport = SimpleNamespace(
             **{a: partial(self._send, a) for a in ("Play", "Pause", "Next", "Previous")},
             subscribe=partial(self._subscribe, "avTransport"),
+            # Each read's reply has its other values too, as a Play:3's has.
+            GetTransportSettings=partial(
+                self._ask_mode, "GetTransportSettings", "PlayMode", RecQualityMode="NOT_IMPLEMENTED"
+            ),
+            GetCrossfadeMode=partial(self._ask_mode, "GetCrossfadeMode", "CrossfadeMode"),
+            GetRemainingSleepTimerDuration=partial(
+                self._ask_mode,
+                "GetRemainingSleepTimerDuration",
+                "RemainingSleepTimerDuration",
+                CurrentSleepTimerGeneration="0",
+            ),
+            SetPlayMode=partial(self._keep_mode, "SetPlayMode", "NewPlayMode", "PlayMode"),
+            SetCrossfadeMode=partial(
+                self._keep_mode, "SetCrossfadeMode", "CrossfadeMode", "CrossfadeMode"
+            ),
+            ConfigureSleepTimer=partial(
+                self._keep_mode,
+                "ConfigureSleepTimer",
+                "NewSleepTimerDuration",
+                "RemainingSleepTimerDuration",
+            ),
         )
         self.deviceProperties = SimpleNamespace(
             GetZoneAttributes=lambda args: self._call(
@@ -276,6 +304,20 @@ class FakeZone:
         self._call(action, None)
         self.asked.append((action, args))
         return {key: self.settings[key] for key in keys}
+
+    def _ask_mode(
+        self, action: str, key: str, args: list[tuple[str, object]], **others: str
+    ) -> dict:
+        """A play mode read: `key` of `modes`, with the reply's `others`."""
+        self._call(action, None)
+        self.modes_asked.append((action, args))
+        return {key: self.modes[key], **others}
+
+    def _keep_mode(self, action: str, arg: str, key: str, args: list[tuple[str, object]]) -> bool:
+        """A play mode write: argument `arg` is kept, as a string, as `modes[key]`."""
+        self._send(action, args)
+        self.modes[key] = str(dict(args)[arg])
+        return True
 
     def _ask_autoplay(self, action: str, keys: list[str], args: list[tuple[str, object]]) -> dict:
         return self._ask(action, keys, args) | {"Source": str(dict(args).get("Source", ""))[:4]}
@@ -486,8 +528,8 @@ def test_snapshot_reads_rooms_and_groups(network):
         "Song", "Band", None, "http://192.168.1.21:1400/getaa?u=x", "x-file-cifs://nas/song.mp3"
     )
     assert state.groups == (
-        Group(LIVING, (LIVING, DEN, KITCHEN), "PLAYING", song, 31),
-        Group(PATIO, (PATIO,), "STOPPED", Track(station="Example FM"), 20),
+        Group(LIVING, (LIVING, DEN, KITCHEN), "PLAYING", song, 31, False, "off", False, None),
+        Group(PATIO, (PATIO,), "STOPPED", Track(station="Example FM"), 20, False, "off", False),
     )
     assert den.info_timeouts == [3]  # the device-description fetch is bounded too
     assert "GetTransportInfo" not in den.calls  # only coordinators are asked about playback
@@ -594,7 +636,9 @@ def test_unreadable_playback_leaves_the_room_online_and_its_group_idle(network, 
     network[IP[LIVING]].refuse["GetPositionInfo"] = error  # SoCo's get_current_track_info
     state = gateway.snapshot()
     assert state.rooms[LIVING].online and state.rooms[LIVING].volume == 20
-    assert state.groups[0] == Group(LIVING, (LIVING, DEN, KITCHEN), "STOPPED", Track(), 0)
+    # Its play modes are reads of their own, and read as usual.
+    idle = Group(LIVING, (LIVING, DEN, KITCHEN), "STOPPED", Track(), 0, False, "off", False)
+    assert state.groups[0] == idle
     assert state.groups[1].coordinator_uuid == PATIO  # the rest of the house is read as usual
 
 
@@ -1211,9 +1255,186 @@ def test_renames_go_one_at_a_time(network):
     assert left.zone_name == network[IP[KITCHEN_R]].zone_name == "Study"
 
 
-# -- room settings -----------------------------------------------------------------------------
+# -- play modes and the sleep timer ------------------------------------------------------------
+# A group's, kept by its coordinator's AVTransport: read with every snapshot, one action each.
 
 INSTANCE = ("InstanceID", 0)
+MODE_READS = [
+    ("GetTransportSettings", [INSTANCE]),
+    ("GetCrossfadeMode", [INSTANCE]),
+    ("GetRemainingSleepTimerDuration", [INSTANCE]),
+]
+PLAY_MODES = [  # AVTransport's PlayMode for each (shuffle, repeat)
+    ("NORMAL", False, "off"),
+    ("REPEAT_ALL", False, "all"),
+    ("REPEAT_ONE", False, "one"),
+    ("SHUFFLE_NOREPEAT", True, "off"),
+    ("SHUFFLE", True, "all"),
+    ("SHUFFLE_REPEAT_ONE", True, "one"),
+]
+
+
+def test_a_reading_has_each_groups_play_modes_from_its_coordinator_only(network):
+    gateway = _gateway(network)
+    living = network[IP[LIVING]]
+    living.modes = {
+        "PlayMode": "SHUFFLE",
+        "CrossfadeMode": "1",
+        "RemainingSleepTimerDuration": "0:29:41",
+    }
+    living_group, patio_group = gateway.snapshot().groups
+    assert (living_group.shuffle, living_group.repeat) == (True, "all")
+    assert (living_group.crossfade, living_group.sleep_remaining_s) == (True, 29 * 60 + 41)
+    assert (patio_group.shuffle, patio_group.repeat) == (False, "off")
+    assert (patio_group.crossfade, patio_group.sleep_remaining_s) == (False, None)  # no timer
+    assert living.modes_asked == MODE_READS  # one read each, with explicit arguments
+    assert network[IP[DEN]].modes_asked == [] and network[IP[KITCHEN]].modes_asked == []
+
+
+@pytest.mark.parametrize(("mode", "shuffle", "repeat"), PLAY_MODES)
+def test_each_play_mode_reads_as_its_shuffle_and_repeat(network, mode, shuffle, repeat):
+    gateway = _gateway(network)
+    network[IP[PATIO]].modes["PlayMode"] = mode
+    group = gateway.snapshot().groups[1]
+    assert (group.shuffle, group.repeat) == (shuffle, repeat)
+
+
+@pytest.mark.parametrize(
+    ("left", "seconds"), [("00:30:00", 1800), ("1:30:00", 5400), ("0:00:07", 7), ("", None)]
+)
+def test_the_sleep_timer_reads_as_the_seconds_left(network, left, seconds):
+    gateway = _gateway(network)
+    network[IP[PATIO]].modes["RemainingSleepTimerDuration"] = left
+    assert gateway.snapshot().groups[1].sleep_remaining_s == seconds
+
+
+@pytest.mark.parametrize(
+    ("action", "key", "unknown"),
+    [
+        ("GetTransportSettings", "PlayMode", ("shuffle", "repeat")),
+        ("GetCrossfadeMode", "CrossfadeMode", ("crossfade",)),
+        ("GetRemainingSleepTimerDuration", "RemainingSleepTimerDuration", ("sleep_remaining_s",)),
+    ],
+)
+@pytest.mark.parametrize("failure", ["refused", "garbled"])
+def test_a_play_mode_the_speaker_refuses_or_garbles_is_unknown_and_the_rest_is_read(
+    network, action, key, unknown, failure
+):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.transport = "PLAYING"
+    patio.modes |= {
+        "PlayMode": "REPEAT_ONE",
+        "CrossfadeMode": "1",
+        "RemainingSleepTimerDuration": "0:10:00",
+    }
+    if failure == "refused":
+        patio.refuse[action] = SoCoUPnPException("UPnP Error 402", "402", "<x/>")
+    else:
+        patio.modes[key] = "PARTY:1:2:3"
+    state = gateway.snapshot()
+    group = state.groups[1]
+    read = {"shuffle": False, "repeat": "one", "crossfade": True, "sleep_remaining_s": 600}
+    assert {field: getattr(group, field) for field in read} == read | dict.fromkeys(unknown)
+    assert group.transport == "PLAYING" and state.rooms[PATIO].online
+
+
+def test_an_unreachable_coordinator_costs_its_play_modes_no_request(network):
+    state = _gateway(network, offline={PATIO}).snapshot()
+    group = state.groups[1]
+    assert (group.shuffle, group.repeat, group.crossfade, group.sleep_remaining_s) == (None,) * 4
+    assert network[IP[PATIO]].calls == ["GetTransportInfo"]  # the one timeout
+
+
+@pytest.mark.parametrize(("mode", "shuffle", "repeat"), PLAY_MODES)
+def test_set_play_mode_sends_shuffle_and_repeat_as_one_play_mode(network, mode, shuffle, repeat):
+    gateway = _gateway(network)
+    gateway.set_play_mode(PATIO, shuffle, repeat)
+    patio = network[IP[PATIO]]
+    assert patio.sent == [("SetPlayMode", [INSTANCE, ("NewPlayMode", mode)])]
+    assert patio.calls == ["SetPlayMode"]  # no household or topology lookup first
+
+
+def test_play_modes_crossfade_and_sleep_go_to_the_groups_coordinator(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    gateway.set_play_mode(DEN, True, "off")
+    gateway.set_crossfade(KITCHEN, True)
+    gateway.set_crossfade(LIVING, False)
+    gateway.set_sleep_timer(DEN, 30)
+    assert network[IP[LIVING]].sent == [
+        ("SetPlayMode", [INSTANCE, ("NewPlayMode", "SHUFFLE_NOREPEAT")]),
+        ("SetCrossfadeMode", [INSTANCE, ("CrossfadeMode", "1")]),
+        ("SetCrossfadeMode", [INSTANCE, ("CrossfadeMode", "0")]),
+        ("ConfigureSleepTimer", [INSTANCE, ("NewSleepTimerDuration", "00:30:00")]),
+    ]
+    assert network[IP[DEN]].sent == [] and network[IP[KITCHEN]].sent == []
+    group = gateway.snapshot().groups[0]
+    assert (group.shuffle, group.repeat, group.crossfade) == (True, "off", False)
+
+
+@pytest.mark.parametrize(
+    ("minutes", "duration"),
+    [(1, "00:01:00"), (15, "00:15:00"), (90, "01:30:00"), (180, "03:00:00"), (None, "")],
+)
+def test_a_sleep_timer_is_sent_as_its_length_and_none_cancels_it(network, minutes, duration):
+    gateway = _gateway(network)
+    gateway.set_sleep_timer(PATIO, minutes)
+    assert network[IP[PATIO]].sent == [
+        ("ConfigureSleepTimer", [INSTANCE, ("NewSleepTimerDuration", duration)])
+    ]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda g: g.set_play_mode(PATIO, 1, "all"),
+        lambda g: g.set_play_mode(PATIO, None, "off"),
+        lambda g: g.set_play_mode(PATIO, True, "both"),
+        lambda g: g.set_play_mode(PATIO, False, None),
+        lambda g: g.set_crossfade(PATIO, "1"),
+        lambda g: g.set_crossfade(PATIO, None),
+        lambda g: g.set_sleep_timer(PATIO, 0),
+        lambda g: g.set_sleep_timer(PATIO, 181),
+        lambda g: g.set_sleep_timer(PATIO, True),
+        lambda g: g.set_sleep_timer(PATIO, 1.5),
+        lambda g: g.set_sleep_timer(PATIO, "30"),
+    ],
+)
+def test_play_modes_out_of_range_are_a_value_error_and_send_nothing(network, call):
+    gateway = _gateway(network)
+    with pytest.raises(ValueError):
+        call(gateway)
+    assert network[IP[PATIO]].calls == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda g: g.set_play_mode(PATIO, True, "all"),
+        lambda g: g.set_crossfade(PATIO, True),
+        lambda g: g.set_sleep_timer(PATIO, 15),
+    ],
+)
+def test_a_play_mode_the_speaker_refuses_is_not_supported(network, call):
+    # As on a stream: a radio station has no shuffle or repeat.
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    for action in ("SetPlayMode", "SetCrossfadeMode", "ConfigureSleepTimer"):
+        patio.refuse[action] = SoCoUPnPException("UPnP Error 712", "712", "<x/>")
+    with pytest.raises(NotSupported):
+        call(gateway)
+
+
+def test_play_modes_for_an_unplugged_coordinator_name_it(network):
+    gateway = _gateway(network, offline={PATIO})
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.set_sleep_timer(PATIO, None)
+    assert e.value.room_name == "Patio"
+
+
+# -- room settings -----------------------------------------------------------------------------
+
 # The autoplay actions' Source as the hub sends it. Which value the Sonos app sends is undocumented
 # (see gateway.AUTOPLAY_VERIFIED): these tests pin what the hub does, not what the app does.
 SOURCE = ("Source", "")
@@ -1244,6 +1465,12 @@ AUTOPLAY_ACTIONS = {
 def autoplay(monkeypatch):
     """As once the owner has checked the autoplay actions' Source against the Sonos app."""
     monkeypatch.setattr(gateway_module, "AUTOPLAY_VERIFIED", True)
+
+
+@pytest.fixture
+def no_autoplay(monkeypatch):
+    """As until then: set here, so the tests of it still hold once the constant is flipped."""
+    monkeypatch.setattr(gateway_module, "AUTOPLAY_VERIFIED", False)
 
 
 def test_a_reading_of_the_house_asks_for_no_settings(network):
@@ -1323,7 +1550,7 @@ def test_room_settings_of_a_speaker_with_a_line_in(network, autoplay):
     )
 
 
-def test_until_autoplay_is_verified_it_is_neither_read_nor_written(network):
+def test_until_autoplay_is_verified_it_is_neither_read_nor_written(network, no_autoplay):
     gateway = _gateway(network)
     patio = network[IP[PATIO]]
     patio.line_in = True

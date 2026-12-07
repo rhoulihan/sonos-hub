@@ -71,6 +71,14 @@ export const next = (coord) => call('POST', path`/api/groups/${coord}/next`)
 export const previous = (coord) => call('POST', path`/api/groups/${coord}/previous`)
 export const setGroupVolume = (coord, volume) =>
   call('POST', path`/api/groups/${coord}/volume`, { volume })
+// A group's play modes, as the state has them: shuffle (true or false) and repeat ('off', 'all' or
+// 'one': the track playing) go together, and a stream has neither (409 not_supported); crossfade
+// is on or off. A sleep timer runs 1 to 180 minutes from now; null cancels it.
+export const setPlayMode = (coord, shuffle, repeat) =>
+  call('POST', path`/api/groups/${coord}/playmode`, { shuffle, repeat })
+export const setCrossfade = (coord, on) => call('POST', path`/api/groups/${coord}/crossfade`, { on })
+export const setSleepTimer = (coord, minutes) =>
+  call('POST', path`/api/groups/${coord}/sleep`, { minutes })
 
 export const setRoomVolume = (uuid, volume) =>
   call('POST', path`/api/rooms/${uuid}/volume`, { volume })
