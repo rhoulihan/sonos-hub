@@ -200,7 +200,7 @@ class ArtProxy:
         art = self._kept(key)
         if art is None:
             if target.look_up:
-                self._check_addresses(target.host)
+                self._check_addresses(target)
             art = self._get(target)
             self._keep(key, art)
         return art.body, art.content_type
@@ -254,10 +254,17 @@ class ArtProxy:
         address = _literal(host)
         return address is None or _global(address)
 
-    def _check_addresses(self, host: str) -> None:
-        """A station logo's host name must resolve, and to global addresses only."""
+    def _check_addresses(self, target: _Target) -> None:
+        """A station logo's host name must resolve, and to global addresses only.
+
+        The name looked up is the one httpx connects to: its IDNA 2008 ASCII form (raw_host). The
+        decoded host would be encoded again by getaddrinfo with IDNA 2003, which spells some
+        names otherwise ("faß" is "xn--fa-hia" to one and "fass" to the other).
+        """
+        host = target.host
         try:
-            found = [_literal(a) for a in (self._resolve or addresses)(host)]
+            name = target.url.raw_host.decode("ascii")
+            found = [_literal(a) for a in (self._resolve or addresses)(name)]
         except (OSError, UnicodeError) as e:
             _LOG.info("art from %s unavailable: %s", host, type(e).__name__)
             raise ArtUnavailable from None

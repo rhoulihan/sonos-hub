@@ -232,6 +232,9 @@ def test_a_port_out_of_range_is_not_allowed_even_for_a_saved_host(web, clock, dn
         "http://2130706433/x.png",  # 127.0.0.1, all in one number
         "http://0x7f.1/x.png",  # and in hex
         "http://127.1/x.png",
+        "http://0177.1/x.png",  # octal
+        "http://017700000001/x.png",
+        "http://0177.0.0.1/x.png",  # octal, refused by httpx itself
         "http://192.168.1.1/x.png",
         "http://10.0.0.5/x.png",
         "http://169.254.169.254/x.png",  # link-local: a cloud's metadata service
@@ -242,6 +245,7 @@ def test_a_port_out_of_range_is_not_allowed_even_for_a_saved_host(web, clock, dn
         "http://[::1]/x.png",
         "http://[::ffff:127.0.0.1]/x.png",
         "http://[fe80::1]/x.png",
+        "http://[fd12:3456::1]/x.png",  # unique local (a LAN's own IPv6)
     ],
 )
 def test_a_logo_host_that_is_no_global_address_is_not_allowed(web, clock, dns, logo):
@@ -262,6 +266,17 @@ def test_a_logo_host_whose_name_leads_into_the_lan_is_not_allowed(web, clock, dn
     with pytest.raises(ArtNotAllowed):
         proxy.fetch("https://inside.example/logo.png")
     assert web.requests == []
+
+
+def test_a_logo_host_is_looked_up_by_the_name_httpx_connects_to(web, clock, dns):
+    """IDNA 2003 and 2008 spell some names apart: httpx connects to "faß" as xn--fa-hia, where
+    the older encoding getaddrinfo uses for a Unicode name gives "fass"."""
+    dns.names["xn--fa-hia.example"] = ["192.168.1.5"]
+    dns.names["fass.example"] = [PUBLIC]
+    proxy = _proxy(web, clock, dns, logos=["http://faß.example/logo.png"])
+    with pytest.raises(ArtNotAllowed):
+        proxy.fetch("http://faß.example/logo.png")
+    assert dns.asked == ["xn--fa-hia.example"] and web.requests == []
 
 
 def test_a_global_logo_address_is_fetched_without_a_lookup(web, clock, dns):
