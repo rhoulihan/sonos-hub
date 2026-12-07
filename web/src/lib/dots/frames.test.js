@@ -40,8 +40,8 @@ describe('glyphArt', () => {
     const note = glyphArt('note')
     const radio = glyphArt('radio')
     for (const art of [note, radio]) {
-      expect(art).toBeInstanceOf(Uint8Array)
       expect(art).toHaveLength(1024)
+      expect(new Set(art)).toEqual(new Set([0, 1]))
       const n = art.reduce((s, v) => s + v, 0)
       expect(n).toBeGreaterThan(60)
       expect(n).toBeLessThan(700)
@@ -50,7 +50,13 @@ describe('glyphArt', () => {
   })
 
   test('anything else is the note', () => {
-    expect([...glyphArt(null)]).toEqual([...glyphArt('note')])
+    expect(glyphArt(null)).toBe(glyphArt('note'))
+  })
+
+  test('drawn once and shared, so it cannot be changed', () => {
+    expect(glyphArt('radio')).toBe(glyphArt('radio'))
+    expect(Object.isFrozen(glyphArt('note'))).toBe(true)
+    expect(Object.isFrozen(glyphArt('radio'))).toBe(true)
   })
 })
 
@@ -168,10 +174,15 @@ describe('nowPlayingFrame', () => {
       durationS: null,
       transport: null,
     }
-    const buf = createBuffer(128, 32)
-    expect(() => nowPlayingFrame(buf, empty, 0)).not.toThrow()
-    expect(() => nowPlayingFrame(buf, null, 0)).not.toThrow()
-    expect(lit(buf, 0, 0, 32, 32)).toBeGreaterThan(0)
+    for (const np of [empty, null]) {
+      const buf = createBuffer(128, 32)
+      expect(() => nowPlayingFrame(buf, np, 0)).not.toThrow()
+      expect(lit(buf, 0, 0, 32, 32)).toBeGreaterThan(0)
+      expect(picture(buf, 36, 1, 48, 8)).toBe(textPicture(buf, '■', 36, 1, [36, 1, 48, 8]))
+      expect(lit(buf, 48, 0, 128, 9)).toBe(0)
+      expect(lit(buf, 36, 9, 128, 29)).toBe(0)
+      expect(lit(buf, 36, 30, 128, 31, 0.9)).toBe(0)
+    }
   })
 
   test('only the rooms known (line-in, TV): the rooms are drawn', () => {
@@ -216,12 +227,22 @@ describe('nowPlayingFrame', () => {
 describe('spectrumFrame', () => {
   const s = (extra = {}) => ({ bpm: 120, phaseS: 0, positionS: 10, playing: true, volume: 50, ...extra })
 
-  /** Runs n frames from `prev`, 20 a second from t0, returning the last state. */
-  function run(buf, n, state, prev = null, t0 = 0) {
+  /** The state a frame at time t leaves, with n bars at height h and peaks at p. */
+  const state = (t, { n = 16, h = 0, p = h } = {}) => ({
+    t,
+    bars: Array.from({ length: n }, () => ({ h, p, pv: 0 })),
+  })
+
+  /** The bars one frame (dt seconds) after dark ones. */
+  const first = (buf, input, t, dt = 0.05) =>
+    spectrumFrame(buf, input, t, state(t - dt, { n: Math.floor(buf.cols / 8) })).bars
+
+  /** Runs n frames dt apart from t0 (the first one dt after prev), returning the last state. */
+  function run(buf, n, input, prev = null, t0 = 0, dt = 0.05) {
     let next = prev
     for (let i = 0; i < n; i++) {
-      const t = t0 + i / 20
-      next = spectrumFrame(buf, { ...state(t) }, t, next)
+      const t = t0 + i * dt
+      next = spectrumFrame(buf, { ...input(t) }, t, next)
     }
     return next
   }
@@ -234,11 +255,23 @@ describe('spectrumFrame', () => {
     }
   })
 
+  test('the state carries the time of its frame', () => {
+    const buf = createBuffer(128, 32)
+    expect(spectrumFrame(buf, s(), 3.5, null).t).toBe(3.5)
+  })
+
+  test('the first frame has had no time to move: dark', () => {
+    const buf = createBuffer(128, 32)
+    const next = spectrumFrame(buf, s({ volume: 100 }), 7, null)
+    for (const bar of next.bars) expect(bar.h).toBe(0)
+    expect(lit(buf)).toBe(0)
+  })
+
   test('does not change the previous state', () => {
     const buf = createBuffer(128, 32)
-    const prev = spectrumFrame(buf, s(), 0, null)
+    const prev = run(buf, 3, () => s())
     const copy = JSON.parse(JSON.stringify(prev))
-    spectrumFrame(buf, s({ positionS: 10.2 }), 0.05, prev)
+    spectrumFrame(buf, s({ positionS: 10.2 }), 0.15, prev)
     expect(prev).toEqual(copy)
   })
 
@@ -252,23 +285,23 @@ describe('spectrumFrame', () => {
 
   test('bass bars peak on the beat, treble bars on the half beat', () => {
     const buf = createBuffer(128, 32)
-    const onBeat = spectrumFrame(buf, s({ positionS: 10 }), 0, null).bars
-    const halfBeat = spectrumFrame(buf, s({ positionS: 10.25 }), 0, null).bars
+    const onBeat = first(buf, s({ positionS: 10 }), 0)
+    const halfBeat = first(buf, s({ positionS: 10.25 }), 0)
     expect(onBeat[0].h).toBeGreaterThan(2 * halfBeat[0].h)
     expect(halfBeat[15].h).toBeGreaterThan(2 * onBeat[15].h)
   })
 
   test('the beat follows the phase', () => {
     const buf = createBuffer(128, 32)
-    const onBeat = spectrumFrame(buf, s({ phaseS: 0.25, positionS: 10.25 }), 0, null).bars
-    const offBeat = spectrumFrame(buf, s({ phaseS: 0.25, positionS: 10 }), 0, null).bars
+    const onBeat = first(buf, s({ phaseS: 0.25, positionS: 10.25 }), 0)
+    const offBeat = first(buf, s({ phaseS: 0.25, positionS: 10 }), 0)
     expect(onBeat[0].h).toBeGreaterThan(2 * offBeat[0].h)
   })
 
   test('louder volume, taller bars', () => {
     const buf = createBuffer(128, 32)
-    const loud = spectrumFrame(buf, s({ volume: 100 }), 0, null).bars
-    const quiet = spectrumFrame(buf, s({ volume: 5 }), 0, null).bars
+    const loud = first(buf, s({ volume: 100 }), 0)
+    const quiet = first(buf, s({ volume: 5 }), 0)
     loud.forEach((bar, i) => expect(bar.h).toBeGreaterThan(quiet[i].h))
   })
 
@@ -289,34 +322,82 @@ describe('spectrumFrame', () => {
     const a = createBuffer(128, 32)
     const b = createBuffer(128, 32)
     const quiet = () => s({ bpm: null, positionS: null })
-    spectrumFrame(a, quiet(0), 0, run(a, 20, quiet))
-    spectrumFrame(b, quiet(0), 4, run(b, 20, quiet, null, 3))
+    spectrumFrame(a, quiet(), 1, run(a, 20, quiet))
+    spectrumFrame(b, quiet(), 4, run(b, 20, quiet, null, 2.95))
     expect(picture(a)).not.toBe(picture(b))
   })
 
   test('a tempo with no position still pulses, on its own clock', () => {
     const buf = createBuffer(128, 32)
-    const onBeat = spectrumFrame(buf, s({ positionS: null }), 10, null).bars
-    const halfBeat = spectrumFrame(buf, s({ positionS: null }), 10.25, null).bars
+    const onBeat = first(buf, s({ positionS: null }), 10)
+    const halfBeat = first(buf, s({ positionS: null }), 10.25)
     expect(onBeat[0].h).toBeGreaterThan(2 * halfBeat[0].h)
   })
 
-  test('peaks fall with gravity 0.015 a frame²', () => {
+  test('peaks fall under gravity of 54 dots/s², whatever the frame times', () => {
     const buf = createBuffer(128, 32)
-    const bars = Array.from({ length: 16 }, () => ({ h: 0, p: 20, pv: 0 }))
     const quiet = s({ volume: 0, positionS: 10.4 })
-    const one = spectrumFrame(buf, quiet, 0, { bars })
-    expect(one.bars[0].p).toBeCloseTo(20 - 0.015)
-    const two = spectrumFrame(buf, quiet, 0.05, one)
-    expect(two.bars[0].p).toBeCloseTo(20 - 0.015 - 0.03)
-    const three = spectrumFrame(buf, quiet, 0.1, two)
-    expect(three.bars[0].p).toBeCloseTo(20 - 0.015 - 0.03 - 0.045)
+    let prev = state(0, { p: 20 })
+    for (const t of [0.05, 0.1, 0.2, 0.35, 0.4]) {
+      prev = spectrumFrame(buf, quiet, t, prev)
+      expect(prev.bars[0].p).toBeCloseTo(20 - 27 * t * t)
+    }
+  })
+
+  test('a peak lifted to 20 dots falls to its bar within 1.0 s, at 20 and at 10 fps', () => {
+    for (const dt of [0.05, 0.1]) {
+      const buf = createBuffer(128, 32)
+      let prev = state(0, { p: 20 })
+      let landed = null
+      for (let i = 1; landed == null && i <= 40; i++) {
+        prev = spectrumFrame(buf, s({ volume: 0, bpm: null }), i * dt, prev)
+        if (prev.bars[0].p <= prev.bars[0].h) landed = i * dt
+      }
+      expect(landed).toBeGreaterThan(0.6)
+      expect(landed).toBeLessThanOrEqual(1.0 + dt)
+    }
+  })
+
+  test('the frame rate does not change the motion', () => {
+    for (const input of [s({ positionS: 10.1, volume: 80 }), s({ bpm: null, volume: 80 })]) {
+      const a = createBuffer(128, 32)
+      const b = createBuffer(128, 32)
+      const start = state(0, { h: 3, p: 20 })
+      const at20 = run(a, 20, () => input, start, 0.05, 0.05)
+      const at10 = run(b, 10, () => input, start, 0.1, 0.1)
+      at20.bars.forEach((bar, i) => {
+        expect(Math.abs(bar.h - at10.bars[i].h)).toBeLessThanOrEqual(1)
+        expect(Math.abs(bar.p - at10.bars[i].p)).toBeLessThanOrEqual(1)
+      })
+    }
+  })
+
+  test('a long gap between frames counts as a quarter second', () => {
+    const steady = s({ positionS: 10.1 })
+    const a = createBuffer(128, 32)
+    const b = createBuffer(128, 32)
+    const late = spectrumFrame(a, steady, 10, state(0)).bars
+    const quarter = spectrumFrame(b, steady, 0.25, state(0)).bars
+    late.forEach((bar, i) => expect(bar.h).toBeCloseTo(quarter[i].h))
+    expect(late[0].h).toBeGreaterThan(0)
+  })
+
+  test('time running backwards moves nothing', () => {
+    const buf = createBuffer(128, 32)
+    const next = spectrumFrame(buf, s({ volume: 100 }), 4, state(5, { h: 10 }))
+    for (const bar of next.bars) expect([bar.h, bar.p]).toEqual([10, 10])
   })
 
   test('a peak rides on top of its bar', () => {
     const buf = createBuffer(128, 32)
-    const next = spectrumFrame(buf, s({ volume: 100 }), 0, null)
+    const next = run(buf, 10, (t) => s({ volume: 100, positionS: 10 + t }))
     for (const bar of next.bars) expect(bar.p).toBeGreaterThanOrEqual(bar.h)
+  })
+
+  test('not playing: the bars halve every 0.05 s, their peaks with them', () => {
+    const buf = createBuffer(128, 32)
+    const next = spectrumFrame(buf, s({ playing: false }), 0.1, state(0, { h: 16, p: 24 }))
+    for (const bar of next.bars) expect([bar.h, bar.p]).toEqual([4, 4])
   })
 
   test('not playing: every dot dark within 10 frames', () => {
@@ -338,12 +419,12 @@ describe('spectrumFrame', () => {
     const narrow = createBuffer(128, 32)
     const wide = createBuffer(256, 32)
     const prev = spectrumFrame(narrow, s(), 0, null)
-    expect(spectrumFrame(wide, s(), 0, prev).bars).toHaveLength(32)
+    expect(spectrumFrame(wide, s(), 0.05, prev).bars).toHaveLength(32)
   })
 
   test('bars sit in the middle of a width that is not a multiple of 8', () => {
     const buf = createBuffer(132, 32)
-    spectrumFrame(buf, s({ volume: 100 }), 0, null)
+    first(buf, s({ volume: 100 }), 0)
     expect(lit(buf, 0, 0, 3, 32)).toBe(0)
     expect(lit(buf, 129, 0, 132, 32)).toBe(0)
     expect(lit(buf, 3, 0, 9, 32)).toBeGreaterThan(0)
@@ -402,6 +483,15 @@ describe('clockFrame', () => {
     expect(picture(buf, ...top, 0.5)).toBe(textPicture(buf, '09 05', x, 2, top, { scale: 2 }))
   })
 
+  test('no date: only the scan line, and no throw', () => {
+    for (const bad of [null, undefined, new Date(NaN)]) {
+      const buf = createBuffer(128, 32)
+      expect(() => clockFrame(buf, bad, 1)).not.toThrow()
+      expect(lit(buf)).toBeGreaterThan(0)
+      expect(lit(buf, 0, 0, 128, 32, 0.3)).toBe(0)
+    }
+  })
+
   test('a dim scan line sweeps across', () => {
     const a = createBuffer(128, 32)
     const b = createBuffer(128, 32)
@@ -421,6 +511,16 @@ describe('rollCallFrame', () => {
     expect(() => rollCallFrame(buf, null, date, 0)).not.toThrow()
     expect(() => rollCallFrame(buf, [null, { name: null, status: null }], date, 0)).not.toThrow()
     expect(lit(buf)).toBeGreaterThan(0)
+  })
+
+  test('no date: the badge and the rooms, without the clock or the date', () => {
+    for (const bad of [null, new Date(NaN)]) {
+      const buf = createBuffer(128, 32)
+      expect(() => rollCallFrame(buf, [{ name: 'Den', status: null }], bad, 0)).not.toThrow()
+      expect(picture(buf, 0, 0, 128, 10)).toBe(textPicture(buf, 'SH-1400', 2, 1, [0, 0, 128, 10]))
+      expect(picture(buf, 0, 12, 128, 21)).toBe(textPicture(buf, 'Den', 2, 14, [0, 12, 128, 21]))
+      expect(lit(buf, 0, 22, 128, 32)).toBe(0)
+    }
   })
 
   test('the badge and the clock on top', () => {

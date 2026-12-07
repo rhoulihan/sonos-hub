@@ -35,6 +35,9 @@ const pad2 = (n) => String(n).padStart(2, '0')
 /** Seconds as m:ss: 161 is '2:41'; an hour or more stays in minutes, 3725 is '62:05'. */
 const mmss = (s) => `${Math.floor(s / 60)}:${pad2(Math.floor(s % 60))}`
 
+/** Whether date is a Date that holds a time. */
+const isDate = (date) => typeof date?.getTime === 'function' && Number.isFinite(date.getTime())
+
 /** The time as HH:MM, its colon lit for the first half of each second. */
 const clockText = (date) =>
   `${pad2(date.getHours())}${date.getMilliseconds() < 500 ? ':' : ' '}${pad2(date.getMinutes())}`
@@ -97,14 +100,10 @@ function drawRadio(buf) {
   }
 }
 
-/**
- * The picture shown when there is no art: 'radio' (a mast) or else a note, as a 32 × 32 bitmap
- * like ditherBayer's. The shape is dithered over a dim glow, with a dark edge to keep it clear.
- */
-export function glyphArt(kind) {
+/** A shape as a 32 × 32 bitmap, dithered over a dim glow, with a dark edge to keep it clear. */
+function renderGlyph(draw) {
   const shape = createBuffer(ART, ART)
-  if (kind === 'radio') drawRadio(shape)
-  else drawNote(shape)
+  draw(shape)
   const on = (x, y) => x >= 0 && x < ART && y >= 0 && y < ART && shape.data[y * ART + x] > 0
   const AROUND = [-1, 0, 1]
   const edge = (x, y) => AROUND.some((dy) => AROUND.some((dx) => on(x + dx, y + dy)))
@@ -115,8 +114,17 @@ export function glyphArt(kind) {
       luma[y * ART + x] = on(x, y) ? 1 : edge(x, y) ? 0 : glow
     }
   }
-  return ditherBayer(luma, ART)
+  return Object.freeze(Array.from(ditherBayer(luma, ART)))
 }
+
+// Drawn once: they never change.
+const GLYPH_ART = Object.freeze({ note: renderGlyph(drawNote), radio: renderGlyph(drawRadio) })
+
+/**
+ * The picture shown when there is no art: 'radio' (a mast) or else a note, as 1024 dots of 0 or 1
+ * like ditherBayer's 32 × 32 bitmap. Shared and frozen.
+ */
+export const glyphArt = (kind) => (kind === 'radio' ? GLYPH_ART.radio : GLYPH_ART.note)
 
 /** A 32 × 32 bitmap in columns and rows 0–31. */
 function drawArt(buf, art) {
@@ -163,8 +171,14 @@ export function nowPlayingFrame(buf, np, t) {
 
 // ---- Spectrum ------------------------------------------------------------------------------
 
-/** How fast a peak falls: dots a frame, a frame. */
-const GRAVITY = 0.015
+/** How fast a peak falls, in dots/s²: the mockup's 0.015 a frame² at 60 fps. */
+const GRAVITY = 54
+/** The longest a frame's step may be, so a pause (a hidden page) is not one huge jump. */
+const MAX_STEP_S = 0.25
+/** How fast a bar closes on its target: 1 − e^(−RATE·dt) of the gap in a step of dt. */
+const RATE = 15
+/** A stopped bar halves every HALF_LIFE_S seconds. */
+const HALF_LIFE_S = 0.05
 
 /** Bar i of n's share of the height: bass a little taller than treble, slightly uneven. */
 function weight(i, n) {
@@ -178,14 +192,16 @@ const noise = (i, t) => Math.abs(Math.sin(t * (1.3 + i * 0.17) + i) * Math.cos(t
 /**
  * Spectrum bars, an animation that follows the tempo (Sonos doesn't report the sound itself), for
  * s = {bpm, phaseS, positionS, playing, volume}. prev is the last call's result (or null), and
- * the return value, {bars: [{h, p, pv}]}, is the next one's prev: each bar's height, its peak and
- * the peak's falling speed, in dots.
+ * the return value, {t, bars: [{h, p, pv}]}, is the next one's prev: the frame's time, each bar's
+ * height and peak in dots, and the peak's falling speed in dots/s. Motion follows the time between
+ * frames, dt = t − prev.t (0 on the first frame, at most 0.25 s), so 20 fps and 10 fps look alike.
  * - floor(cols / 8) bars, 6 dots wide, centred.
- * - Height: volumeScale × (0.35 + 0.65 × pulse) × weight[i] of the tallest bar. Bass bars pulse
- *   on the beat and treble bars on the half beat, the bars between blending the two. Without a
- *   bpm the pulse is smooth noise; without a position, the beat runs on t.
- * - Peaks ride on the bars and fall with gravity 0.015 a frame².
- * - Not playing: the bars halve each frame, their peaks with them, so all is dark within 10.
+ * - Height: volumeScale × (0.35 + 0.65 × pulse) × weight[i] of the tallest bar, closed on by
+ *   1 − e^(−15·dt) of the gap. Bass bars pulse on the beat and treble bars on the half beat, the
+ *   bars between blending the two. Without a bpm the pulse is smooth noise; without a position,
+ *   the beat runs on t.
+ * - Peaks ride on the bars and fall under gravity of 54 dots/s².
+ * - Not playing: the bars halve every 0.05 s, their peaks with them; under half a dot is dark.
  */
 export function spectrumFrame(buf, s, t, prev) {
   const { bpm, phaseS, positionS, playing, volume } = s ?? {}
@@ -195,6 +211,10 @@ export function spectrumFrame(buf, s, t, prev) {
   const left = Math.floor((cols - n * 8) / 2)
   const tallest = rows - 3 // room above for the peak
   const old = prev?.bars?.length === n ? prev.bars : []
+  const since = t - prev?.t
+  const dt = Number.isFinite(since) ? Math.min(Math.max(since, 0), MAX_STEP_S) : 0
+  const close = 1 - Math.exp(-RATE * dt)
+  const fade = 0.5 ** (dt / HALF_LIFE_S)
   const volumeScale = volume == null ? 1 : 0.15 + 0.85 * Math.sqrt(clamp01(volume / 100))
   const at = positionS ?? t
   const onBeat = beatPulse(bpm, phaseS, at)
@@ -208,14 +228,15 @@ export function spectrumFrame(buf, s, t, prev) {
       const u = n > 1 ? i / (n - 1) : 0
       const pulse = bpm > 0 ? (1 - u) * onBeat + u * halfBeat : noise(i, t)
       const target = tallest * volumeScale * (0.35 + 0.65 * pulse) * weight(i, n)
-      const height = h + (target - h) * (target > h ? 0.6 : 0.3)
-      const speed = pv + GRAVITY
+      const height = h + (target - h) * close
+      // Falling from p at pv under gravity for dt: exact, so the frame rate doesn't matter.
+      const peak = p - pv * dt - 0.5 * GRAVITY * dt * dt
       bar =
-        p - speed > height
-          ? { h: height, p: p - speed, pv: speed }
+        peak > height
+          ? { h: height, p: peak, pv: pv + GRAVITY * dt }
           : { h: height, p: height, pv: 0 }
     } else {
-      const height = h / 2 < 0.5 ? 0 : h / 2
+      const height = h * fade < 0.5 ? 0 : h * fade
       bar = { h: height, p: height, pv: 0 }
     }
     bars.push(bar)
@@ -227,7 +248,7 @@ export function spectrumFrame(buf, s, t, prev) {
       if (bar.p >= 0.5) setDot(buf, x, rows - 1 - Math.round(bar.p), 1)
     }
   }
-  return { bars }
+  return { t, bars }
 }
 
 // ---- Idle ----------------------------------------------------------------------------------
@@ -258,35 +279,42 @@ export function reelsFrame(buf, t, counter = t / 3) {
   drawText(buf, 'STBY', mid - 12, 15, { v: Math.floor(t) % 2 ? 0.4 : 0.9 })
 }
 
-/** A big clock (its colon blinking) with the date under it, and a dim scan line sweeping by. */
+/**
+ * A big clock (its colon blinking) with the date under it, and a dim scan line sweeping by.
+ * Without a date, just the scan line.
+ */
 export function clockFrame(buf, date, t) {
   const { cols, rows } = buf
   clear(buf)
-  const time = clockText(date)
-  drawText(buf, time, Math.floor((cols - textWidth(time, 2)) / 2), 2, { scale: 2 })
-  const day = dayText(date)
-  drawText(buf, day, Math.floor((cols - textWidth(day)) / 2), 22, { v: 0.8 })
+  if (isDate(date)) {
+    const time = clockText(date)
+    drawText(buf, time, Math.floor((cols - textWidth(time, 2)) / 2), 2, { scale: 2 })
+    const day = dayText(date)
+    drawText(buf, day, Math.floor((cols - textWidth(day)) / 2), 22, { v: 0.8 })
+  }
   const sx = (Math.floor(t * 30) % (cols + 20)) - 10
   for (let y = 0; y < rows; y++) for (let k = 0; k < 4; k++) setDot(buf, sx - k, y, 0.25 - k * 0.05)
 }
 
 /**
  * The badge and the clock; under a rule, each room and its status (free text, which may start
- * with a transport glyph), scrolling when too long; and the date.
+ * with a transport glyph), scrolling when too long; and the date. Without a date, no clock or date.
  */
 export function rollCallFrame(buf, rooms, date, t) {
   const { cols } = buf
   clear(buf)
   drawText(buf, 'SH-1400', MARGIN, 1, { v: 0.7 })
-  const time = clockText(date)
-  drawText(buf, time, cols - textWidth(time) - MARGIN, 1, { v: 0.7 })
+  if (isDate(date)) {
+    const time = clockText(date)
+    drawText(buf, time, cols - textWidth(time) - MARGIN, 1, { v: 0.7 })
+    drawText(buf, dayText(date), MARGIN, 24, { v: 0.6 })
+  }
   for (let x = 0; x < cols; x += 2) setDot(buf, x, 10, 0.35)
   const roll = (rooms ?? [])
     .filter(Boolean)
     .map(({ name, status }) => (status ? `${name ?? ''} ${status}` : (name ?? '')))
     .join('  ·  ')
   drawFitted(buf, roll || 'NO ROOMS', MARGIN, cols, 14, t, { speed: 20 })
-  drawText(buf, dayText(date), MARGIN, 24, { v: 0.6 })
 }
 
 // ---- Messages, context and values -----------------------------------------------------------

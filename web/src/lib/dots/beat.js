@@ -7,14 +7,18 @@
  *   time since this screen received it (nowMs − receivedAtMs, this screen's clock).
  * - Otherwise it stays at position_s.
  * - It is clamped to 0..duration_s. A missing duration, or 0 (as streams report), is no limit.
+ * A time that is missing (or not a number) adds nothing, so the result is never NaN.
  */
 export function trackPosition(group, sentAt, receivedAtMs, nowMs) {
-  if (group?.position_s == null) return null
+  if (!Number.isFinite(group?.position_s)) return null
   let position = group.position_s
   if (group.transport === 'PLAYING') {
-    const readAt = group.position_at
-    if (readAt != null) position += (sentAt ?? readAt) - readAt
-    position += (nowMs - receivedAtMs) / 1000
+    if (Number.isFinite(sentAt) && Number.isFinite(group.position_at)) {
+      position += sentAt - group.position_at
+    }
+    if (Number.isFinite(nowMs) && Number.isFinite(receivedAtMs)) {
+      position += (nowMs - receivedAtMs) / 1000
+    }
   }
   const end = group.duration_s > 0 ? group.duration_s : Infinity
   return Math.min(Math.max(position, 0), end)

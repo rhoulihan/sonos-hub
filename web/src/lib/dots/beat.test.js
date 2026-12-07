@@ -19,6 +19,15 @@ describe('trackPosition', () => {
     expect(trackPosition(playing, null, 5000, 8000)).toBe(13)
   })
 
+  test('missing receipt or current time adds no elapsed time, and is never NaN', () => {
+    expect(trackPosition(playing, 1002, undefined, 8000)).toBe(12)
+    expect(trackPosition(playing, 1002, 5000, null)).toBe(12)
+    expect(trackPosition(playing, 1002, NaN, NaN)).toBe(12)
+    expect(trackPosition({ ...playing, position_at: null }, 1002, 5000, 8000)).toBe(13)
+    expect(trackPosition(playing, NaN, 5000, 8000)).toBe(13)
+    expect(trackPosition({ ...playing, position_s: NaN }, 1002, 5000, 8000)).toBeNull()
+  })
+
   test('clamped to the duration', () => {
     expect(trackPosition({ ...playing, duration_s: 12 }, 1002, 5000, 8000)).toBe(12)
   })

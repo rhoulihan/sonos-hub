@@ -204,6 +204,15 @@ describe('line', () => {
     expect(lit(buf)).toBe(6)
   })
 
+  test('a fractional length still reaches its end', () => {
+    const buf = createBuffer(16, 8)
+    line(buf, 0, 0, 7.6, 0)
+    expect(dot(buf, 8, 0)).toBe(1)
+    expect(lit(buf)).toBe(9)
+    line(buf, 0, 2, 2.5, 6.4)
+    expect(dot(buf, 3, 6)).toBe(1)
+  })
+
   test('a point', () => {
     const buf = createBuffer(16, 8)
     line(buf, 4, 4, 4, 4)

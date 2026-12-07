@@ -29,18 +29,28 @@ export function setDot(buf, x, y, v = 1) {
 /** The width of text in columns: six a glyph (five dots and a gap), times the scale. */
 export const textWidth = (text, scale = 1) => foldText(text).length * 6 * scale
 
+/** A scrolling line's offset at time t, for a loop period columns wide. */
+const scrolled = (period, t, speed) =>
+  period ? ((Math.floor(t * speed) % period) + period) % period : 0
+
 /**
  * Draws text (folded to the font) with its top-left dot at (x, y), each dot a scale × scale block
  * of brightness v, lighting only columns clip0 ≤ x < clip1. Returns the x after the last glyph,
  * x + 6n × scale, however much was clipped.
  */
-export function drawText(buf, text, x, y, { scale = 1, v = 1, clip0 = 0, clip1 = buf.cols } = {}) {
+export function drawText(buf, text, x, y, opts = {}) {
+  return drawGlyphs(buf, foldText(text), x, y, opts)
+}
+
+/**
+ * drawText for text already folded, which is all single UTF-16 units and so can be indexed.
+ * Drawing starts at the first glyph that can reach the clip.
+ */
+function drawGlyphs(buf, glyphs, x, y, { scale = 1, v = 1, clip0 = 0, clip1 = buf.cols } = {}) {
   const lo = Math.max(0, clip0)
   const hi = Math.min(buf.cols, clip1)
   const step = 6 * scale
-  // Folded text is all single UTF-16 units, so it can be indexed.
-  const glyphs = foldText(text)
-  for (let i = 0; i < glyphs.length; i++) {
+  for (let i = Math.max(0, Math.floor((lo - x) / step)); i < glyphs.length; i++) {
     const left = x + i * step
     if (left >= hi) break
     if (left + 5 * scale <= lo) continue
@@ -64,9 +74,7 @@ export function drawText(buf, text, x, y, { scale = 1, v = 1, clip0 = 0, clip1 =
  * and periodic in textWidth(text + gap spaces), so the loop is seamless.
  */
 export function marqueeX(text, t, speed = 16, gap = MARQUEE_GAP) {
-  const period = textWidth(text + ' '.repeat(gap))
-  if (!period) return 0
-  return ((Math.floor(t * speed) % period) + period) % period
+  return scrolled(textWidth(text + ' '.repeat(gap)), t, speed)
 }
 
 /**
@@ -74,15 +82,17 @@ export function marqueeX(text, t, speed = 16, gap = MARQUEE_GAP) {
  * (marqueeX) and clipped to those columns. A fixed t gives a still, truncated line.
  */
 export function drawFitted(buf, text, x0, x1, y, t, { speed = 16, v = 1 } = {}) {
+  const glyphs = foldText(text)
+  const clip = { v, clip0: x0, clip1: x1 }
   // The last glyph's gap column may fall outside.
-  if (textWidth(text) - 1 <= x1 - x0) {
-    drawText(buf, text, x0, y, { v, clip0: x0, clip1: x1 })
+  if (glyphs.length * 6 - 1 <= x1 - x0) {
+    drawGlyphs(buf, glyphs, x0, y, clip)
     return
   }
-  const loop = `${text}${' '.repeat(MARQUEE_GAP)}`
-  const period = textWidth(loop)
-  for (let x = x0 - marqueeX(text, t, speed); x < x1; x += period) {
-    drawText(buf, loop, x, y, { v, clip0: x0, clip1: x1 })
+  const loop = glyphs + ' '.repeat(MARQUEE_GAP)
+  const period = loop.length * 6
+  for (let x = x0 - scrolled(period, t, speed); x < x1; x += period) {
+    drawGlyphs(buf, loop, x, y, clip)
   }
 }
 
@@ -115,9 +125,9 @@ export function wrapText(text, cols) {
   return lines
 }
 
-/** A straight line of dots from (x0, y0) to (x1, y1), both ends lit. */
+/** A straight line of dots from (x0, y0) to (x1, y1), both ends lit (rounded). */
 export function line(buf, x0, y0, x1, y1, v = 1) {
-  const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) || 1
+  const n = Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))) || 1
   for (let i = 0; i <= n; i++) setDot(buf, x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n, v)
 }
 
