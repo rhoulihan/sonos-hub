@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from sonos_hub.model import Group, SystemState, Track
+from sonos_hub.model import Group, SystemState, TempoSource, Track
 from sonos_hub.store import Store
 
 _LOG = logging.getLogger(__name__)
@@ -190,7 +190,7 @@ class _Tap:
 
     track: tuple[str | None, str | None, str | None]
     bpm: float
-    source: Any  # "tap" or "deezer"
+    source: TempoSource
     beat_epoch: float | None
 
 
