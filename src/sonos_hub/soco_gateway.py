@@ -228,19 +228,18 @@ def _plays_the_queue(media_info: dict) -> bool:
 def _timing(track_info: dict, media_info: dict, read_at: float | None) -> dict[str, Any]:
     """A group's position_s and position_at, duration_s and queue_position (Group's fields).
 
-    The length and the queue entry count only while the queue is the source: a stream's length
-    reads 0:00:00, so None, and its track number is no place in the queue.
+    A stream's length reads 0:00:00, so None. The track number is a place in the queue only while
+    the queue is the source.
     """
     position = soco_library.parse_hms(track_info.get("position"))
-    duration, entry = None, 0
+    entry = 0
     if _plays_the_queue(media_info):
-        duration = soco_library.parse_hms(track_info.get("duration"))
         number = track_info.get("playlist_position") or ""
         entry = int(number) if number.isascii() and number.isdigit() else 0
     return {
         "position_s": position,
         "position_at": read_at if position is not None else None,
-        "duration_s": duration or None,
+        "duration_s": soco_library.parse_hms(track_info.get("duration")) or None,
         "queue_position": entry or None,
     }
 

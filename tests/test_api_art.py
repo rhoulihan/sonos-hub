@@ -15,6 +15,8 @@ HUB = "192.168.1.10:8080"
 LIVING_ROOM = "192.168.1.21"  # the placeholder home's Living Room speaker
 GETAA = f"http://{LIVING_ROOM}:1400/getaa?s=1&u=x-sonos-spotify%3aspotify%253atrack%253aEXAMPLE"
 PNG = b"\x89PNG\r\n\x1a\n" + b"art" * 50
+LOGO_HOST = "logos.example.org"
+PUBLIC = "93.184.215.14"  # a global address
 
 
 class Web:
@@ -37,7 +39,16 @@ def web() -> Web:
 
 
 @pytest.fixture
-def hub(settings, fake, store, web, read_once):
+def hub(settings, fake, store, web, read_once, monkeypatch):
+    # The resolver: the logo host is out on the internet; no other name resolves (no DNS here).
+    names = {LOGO_HOST: [PUBLIC]}
+
+    def addresses(host: str) -> list[str]:
+        if host not in names:
+            raise OSError("Name or service not known")
+        return names[host]
+
+    monkeypatch.setattr(art_proxy, "addresses", addresses)
     http = httpx.Client(transport=httpx.MockTransport(web))
     app = create_app(fake, store, settings, art_http=http)
     with TestClient(app, base_url=f"http://{HUB}") as c:
@@ -53,18 +64,54 @@ def test_a_speakers_art_comes_back_as_the_image_it_is(hub, web):
     assert str(request.url) == GETAA
 
 
-def test_the_image_is_never_run_as_a_page_of_the_hubs(hub):
-    """An SVG logo opened as a page of the hub's must not run its scripts there."""
+def test_the_image_is_never_run_as_a_page_of_the_hubs_nor_read_by_another_site(hub):
+    """An SVG logo opened as a page of the hub's must not run its scripts there; another site's
+    page that shows it in an <img> (which sends no Origin) gets no bytes."""
     r = hub.get("/api/art", params={"u": GETAA})
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     assert "sandbox" in r.headers["Content-Security-Policy"]
     assert "default-src 'none'" in r.headers["Content-Security-Policy"]
+    assert r.headers["Cross-Origin-Resource-Policy"] == "same-origin"
 
 
 def test_a_saved_stations_logo_host_is_allowed(hub, web, store):
-    store.add_station("Example FM", "http://example.com/stream", "https://logos.example.org/fm.png")
-    r = hub.get("/api/art", params={"u": "https://logos.example.org/fm-large.png"})
+    store.add_station("Example FM", "http://example.com/stream", f"https://{LOGO_HOST}/fm.png")
+    r = hub.get("/api/art", params={"u": f"https://{LOGO_HOST}/fm-large.png"})
     assert r.status_code == 200 and len(web.requests) == 1
+
+
+def test_a_logo_whose_host_cant_be_read_breaks_no_other_stations_logo(hub, web, store):
+    store.add_station("Odd FM", "http://example.com/odd", "https://xn--a/logo.png")
+    store.add_station("Example FM", "http://example.com/stream", f"https://{LOGO_HOST}/fm.png")
+    assert hub.get("/api/art", params={"u": f"https://{LOGO_HOST}/fm.png"}).status_code == 200
+    for url in ("https://xn--a/logo.png", "https://example.com/cover.jpg"):
+        r = hub.get("/api/art", params={"u": url})
+        assert (r.status_code, r.json()) == (403, {"error": "art_not_allowed"})
+    assert len(web.requests) == 1
+
+
+def test_a_logo_on_a_port_out_of_range_is_refused_not_a_server_error(hub, web, store):
+    store.add_station("Example FM", "http://example.com/stream", f"https://{LOGO_HOST}:99999/x.png")
+    r = hub.get("/api/art", params={"u": f"https://{LOGO_HOST}:99999/x.png"})
+    assert r.status_code in (403, 502) and web.requests == []
+
+
+@pytest.mark.parametrize(
+    "logo",
+    ["http://127.0.0.1:8080/x.png", "http://localhost/x.png", "http://2130706433/x.png"],
+)
+def test_a_logo_that_points_the_hub_at_itself_or_the_lan_is_403(hub, web, store, logo):
+    """Any LAN client can save a station: its logo must not make the hub fetch from the LAN."""
+    store.add_station("Example FM", "http://example.com/stream", logo)
+    r = hub.get("/api/art", params={"u": logo})
+    assert (r.status_code, r.json()) == (403, {"error": "art_not_allowed"})
+    assert web.requests == []
+
+
+def test_a_logo_host_that_doesnt_resolve_is_502(hub, web, store):
+    store.add_station("Example FM", "http://example.com/stream", "https://gone.example/fm.png")
+    r = hub.get("/api/art", params={"u": "https://gone.example/fm.png"})
+    assert (r.status_code, r.json()) == (502, {"error": "art_unavailable"})
 
 
 @pytest.mark.parametrize(
@@ -74,6 +121,7 @@ def test_a_saved_stations_logo_host_is_allowed(hub, web, store):
         f"http://{LIVING_ROOM}:1400/status",
         "https://example.com/cover.jpg",
         "https://logos.example.org/fm.png",  # no station has this logo host
+        "https://xn--a/x",  # a host that can't be read
     ],
 )
 def test_any_other_url_is_403_and_never_fetched(hub, web, url):
@@ -112,7 +160,9 @@ def test_a_speaker_that_times_out_is_502_and_logged_by_its_host_only(hub, web, c
 
 
 def test_a_foreign_origin_is_403_from_the_guard_and_nothing_is_fetched(hub, web):
-    """The pass-through makes the hub fetch: unlike other reads, another page may not use it."""
+    """The pass-through makes the hub fetch, so unlike other reads it is checked for Origin: a
+    foreign page's fetch() sends one and is refused. (An <img> sends none: it gets an image only
+    from the allowlist, and Cross-Origin-Resource-Policy keeps the bytes from that page.)"""
     r = hub.get("/api/art", params={"u": GETAA}, headers={"Origin": "http://evil.example"})
     assert (r.status_code, r.json()) == (403, {"error": "forbidden_origin"})
     assert web.requests == []

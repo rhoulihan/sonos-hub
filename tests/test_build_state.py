@@ -278,6 +278,13 @@ def test_a_stream_has_a_position_but_no_length_and_no_queue_position():
     assert _timing("PLAYING", info, {"uri": STREAM}) == (312, None, 1_700_000_000.5, None)
 
 
+def test_a_track_played_on_its_own_has_its_length_but_no_queue_position():
+    """A file or a single track played straight from its URI, not from the queue."""
+    info = {"position": "0:00:30", "duration": "0:03:00", "playlist_position": "1"}
+    media = {"uri": "x-file-cifs://nas.example/music/track.mp3"}
+    assert _timing("PLAYING", info, media) == (30, 180, 1_700_000_000.5, None)
+
+
 def test_a_queue_track_of_no_length_has_none():
     info = {"position": "0:00:04", "duration": "0:00:00", "playlist_position": "2"}
     assert _timing("PLAYING", info, {"uri": QUEUE}) == (4, None, 1_700_000_000.5, 2)

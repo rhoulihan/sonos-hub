@@ -94,8 +94,7 @@ def test_each_groups_position_and_length_are_read(live_gateway):
             assert group.position_s <= position + 1, coordinator.name
             if group.transport != "PLAYING":
                 assert group.position_s == position, coordinator.name
-        length = parse_hms(info["TrackDuration"]) if queue else None
-        assert group.duration_s == (length or None), coordinator.name
+        assert group.duration_s == (parse_hms(info["TrackDuration"]) or None), coordinator.name
         track = int(info["Track"]) if queue and info["Track"].isdigit() else 0
         assert group.queue_position == (track or None), coordinator.name
         print(

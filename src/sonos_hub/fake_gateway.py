@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
 from sonos_hub.discovery import SpeakerInfo
@@ -110,6 +111,7 @@ class _Group:
     duration_s: int | None = None  # the track's length; None for a stream
     position: float | None = None  # seconds into the track at `since`; None: nothing started
     since: float = 0.0  # when `position` was taken, by the fake's clock
+    course: int = 0  # counts changes to how the position runs, so an end no longer due is known
 
 
 class FakeGateway:
@@ -133,9 +135,11 @@ class FakeGateway:
     as a speaker's event would: `wake(delay, call)` has `call()` made when it is due.
 
     `clock` is the wall clock (epoch seconds): a group's position runs by it while it plays, from
-    0 when something starts, and stands while it doesn't; each reading is stamped with it. A
-    track is PLACEHOLDER_LENGTH_S long, or its queue entry's length, and runs round to its start
-    again; a stream has no length. Spotify entries are queued with the placeholder length.
+    0 when something starts or on next and previous, and stands while it doesn't; each reading is
+    stamped with it. A track is PLACEHOLDER_LENGTH_S long, or its queue entry's length, and runs
+    round to its start again, which the listeners are told when it is due (by `wake`), as a
+    speaker's event would; a stream has no length. Spotify entries are queued with the
+    placeholder length.
 
     Two rooms paired become one, the left one: the right one's speaker is kept in `_partners`,
     under the left one's uuid, until the pair is separated, and is no room meanwhile.
@@ -239,11 +243,11 @@ class FakeGateway:
 
     def next(self, coord: str) -> None:
         with self._mutation("next", coord, rooms=(coord,)):
-            pass
+            self._from_the_top(self._group_of(coord))
 
     def previous(self, coord: str) -> None:
         with self._mutation("previous", coord, rooms=(coord,)):
-            pass
+            self._from_the_top(self._group_of(coord))
 
     def set_volume(self, uuid: str, volume: int) -> None:
         with self._mutation("set_volume", uuid, volume, rooms=(uuid,)):
@@ -591,6 +595,32 @@ class FakeGateway:
     def _set_transport(self, g: _Group, transport: Transport, at: float) -> None:
         """Group `g` plays, or stops playing, from `at`: its position so far is kept."""
         g.position, g.since, g.transport = self._position(g, at), at, transport
+        self._new_course(g)
+
+    def _from_the_top(self, g: _Group) -> None:
+        """Group `g`'s track starts again from its beginning (a stand-in for the next or the
+        previous one), if it has one."""
+        if g.position is not None:
+            g.position, g.since = 0.0, self._clock()
+            self._new_course(g)
+
+    def _new_course(self, g: _Group) -> None:
+        """Group `g`'s position runs another way from now: an end due before is due no more, and
+        while it plays a track, its end is woken for."""
+        g.course += 1
+        if g.transport == "PLAYING" and g.duration_s and g.position is not None:
+            left = g.duration_s - g.position
+            self._wake(left, partial(self._track_end_due, g, g.course))
+
+    def _track_end_due(self, g: _Group, course: int) -> None:
+        """Group `g`'s track is due to run round to its start: tell the listeners, unless it has
+        gone or its position has run another way since."""
+        with self._lock:
+            due = any(x is g for x in self._groups) and g.course == course
+            if due:
+                self._set_transport(g, g.transport, self._clock())  # wakes for the next end
+        if due:
+            self._notify()
 
     def _check(self, *uuids: str) -> None:
         for uuid in uuids:
@@ -644,3 +674,4 @@ class FakeGateway:
         stream = track.station is not None
         group.duration_s = None if stream else (duration_s or PLACEHOLDER_LENGTH_S)
         group.position, group.since = 0.0, self._clock()
+        self._new_course(group)

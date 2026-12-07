@@ -2,6 +2,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.responses import JSONResponse
 from starlette.websockets import WebSocketDisconnect
 
 from sonos_hub.api import create_app
@@ -69,6 +70,21 @@ def test_reads_are_not_checked_for_origin(hub):
     """A foreign page's browser keeps the reply from it: the hub sends no CORS headers."""
     r = hub.get("/api/state", headers={"Origin": EVIL})
     assert r.status_code == 200 and "access-control-allow-origin" not in r.headers
+
+
+def test_reads_on_an_origin_checked_path_are_checked_for_origin():
+    """For a read that makes the hub fetch from the network (GET /api/art)."""
+
+    async def app(scope, receive, send):
+        await JSONResponse({"path": scope["path"]})(scope, receive, send)
+
+    c = TestClient(HostOriginGuard(app, origin_checked_paths=("/checked",)), f"http://{HUB}")
+    r = c.get("/checked", headers={"Origin": EVIL})
+    assert (r.status_code, r.json()) == (403, {"error": "forbidden_origin"})
+    assert c.get("/checked").status_code == 200  # no Origin: curl, or the page's own <img>
+    assert c.get("/checked", headers={"Origin": f"http://{HUB}"}).status_code == 200
+    assert c.get("/other", headers={"Origin": EVIL}).status_code == 200
+    assert c.get("/checked/more", headers={"Origin": EVIL}).status_code == 200  # exact path
 
 
 def test_default_ports_match_an_origin_without_one(settings, fake, store):

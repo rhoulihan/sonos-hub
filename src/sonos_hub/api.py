@@ -84,12 +84,14 @@ DiscoverSpeakers = Callable[[str], list[SpeakerInfo]]  # subnet -> the speakers 
 
 WS_PING_S = 20  # /ws sends {"type": "ping"} after this many seconds without a message
 ART_URL_MAX = 2000  # characters in GET /api/art's `u`
-# GET /api/art's headers: the browser may keep the image as long as the hub does, and never runs
-# it as a page of the hub's (an SVG logo opened on its own could otherwise run its scripts).
+# GET /api/art's headers: the browser may keep the image as long as the hub does, never runs it
+# as a page of the hub's (an SVG logo opened on its own could otherwise run its scripts), and
+# gives it to the hub's own pages only (another site's <img> of it sends no Origin to check).
 _ART_HEADERS = {
     "Cache-Control": f"max-age={art_proxy.CACHE_S}",
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    "Cross-Origin-Resource-Policy": "same-origin",
 }
 
 

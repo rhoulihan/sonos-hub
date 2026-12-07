@@ -1,6 +1,7 @@
 """ArtProxy against httpx.MockTransport: only the hub's own art sources, within its limits."""
 
 import logging
+import socket
 from collections.abc import Callable, Iterator
 
 import httpx
@@ -8,6 +9,7 @@ import pytest
 
 from sonos_hub import art_proxy
 from sonos_hub.art_proxy import (
+    CACHE_BYTES,
     CACHE_S,
     CACHE_SIZE,
     MAX_BYTES,
@@ -21,6 +23,7 @@ from sonos_hub.art_proxy import (
 SPEAKER = "192.168.1.21"
 GETAA = f"http://{SPEAKER}:1400/getaa?s=1&u=x-sonos-spotify%3aspotify%253atrack%253aEXAMPLE"
 LOGO_HOST = "logos.example.org"
+PUBLIC = "93.184.215.14"  # a global address, as a logo host's name resolves to
 JPEG = b"\xff\xd8\xff\xe0" + b"art" * 100
 
 
@@ -46,9 +49,29 @@ class Web:
         return self.reply(request)
 
 
+class DNS:
+    """The resolver: each name's addresses, every name asked kept. A name it lacks fails, as an
+    unknown name does."""
+
+    def __init__(self) -> None:
+        self.names = {LOGO_HOST: [PUBLIC], "radio.example": [PUBLIC]}
+        self.asked: list[str] = []
+
+    def __call__(self, host: str) -> list[str]:
+        self.asked.append(host)
+        if host not in self.names:
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        return self.names[host]
+
+
 @pytest.fixture
 def web() -> Web:
     return Web()
+
+
+@pytest.fixture
+def dns() -> DNS:
+    return DNS()
 
 
 @pytest.fixture
@@ -57,10 +80,18 @@ def clock() -> Clock:
 
 
 @pytest.fixture
-def proxy(web, clock) -> ArtProxy:
+def proxy(web, clock, dns) -> ArtProxy:
     # A client that would follow redirects and wait a minute: the proxy's own limits must hold.
     http = httpx.Client(transport=httpx.MockTransport(web), follow_redirects=True, timeout=60)
-    return ArtProxy(http, lambda: {SPEAKER, "192.168.1.22"}, lambda: {LOGO_HOST}, clock=clock)
+    speakers = {SPEAKER, "192.168.1.22"}
+    return ArtProxy(http, lambda: speakers, lambda: {LOGO_HOST}, clock=clock, resolve=dns)
+
+
+def _proxy(web: Web, clock: Clock, dns: DNS, speakers=(), logos=()) -> ArtProxy:
+    """A proxy for `speakers` and the hosts of the station logos `logos`."""
+    http = httpx.Client(transport=httpx.MockTransport(web))
+    hosts = station_hosts(logos)
+    return ArtProxy(http, lambda: set(speakers), lambda: hosts, clock=clock, resolve=dns)
 
 
 # -- what it fetches ---------------------------------------------------------------------------
@@ -84,18 +115,20 @@ def test_a_known_speakers_art_is_fetched_as_is(proxy, web):
         "https://I.SCDN.CO:443/image/ab67616d0000b273EXAMPLE",
     ],
 )
-def test_spotifys_image_hosts_are_fetched(proxy, web, url):
+def test_spotifys_image_hosts_are_fetched(proxy, web, dns, url):
     assert proxy.fetch(url) == (JPEG, "image/jpeg")
     assert len(web.requests) == 1
+    assert dns.asked == []  # Spotify's and the speakers' hosts are not looked up
 
 
 @pytest.mark.parametrize(
     "url",
     [f"https://{LOGO_HOST}/stations/fm.png", f"http://{LOGO_HOST}/any/other.png?size=300"],
 )
-def test_a_saved_station_logos_host_is_fetched(proxy, web, url):
+def test_a_saved_station_logos_host_is_fetched(proxy, web, dns, url):
     assert proxy.fetch(url) == (JPEG, "image/jpeg")
     assert len(web.requests) == 1
+    assert dns.asked == [LOGO_HOST]  # it resolves to a global address
 
 
 @pytest.mark.parametrize(
@@ -107,6 +140,12 @@ def test_a_saved_station_logos_host_is_fetched(proxy, web, url):
         f"http://{SPEAKER}:1400/xml/device_description.xml",
         f"http://{SPEAKER}:1400/getaa/../status",  # httpx would ask for /status
         f"http://{SPEAKER}:1400/getaaa?s=1",
+        f"http://{SPEAKER}:1400/%67etaa?s=1&u=x",  # httpx would decode it to /getaa
+        f"http://{SPEAKER}:1400/getaa%3Fs=1",
+        f"http://{SPEAKER}:+1400/getaa?s=1&u=x",  # httpx would read the port as 1400
+        f"http://{SPEAKER}:01400/getaa?s=1&u=x",
+        f"HTTP://{SPEAKER}:1400/getaa?s=1&u=x",
+        f"http://{SPEAKER}:1400/getaa?s=1&u=x#more",
         f"https://{SPEAKER}:1400/getaa?s=1&u=x",
         f"http://user:pass@{SPEAKER}:1400/getaa?s=1&u=x",
         f"http://{SPEAKER}:1400\\@example.com/getaa",  # httpx reads the host as example.com
@@ -123,6 +162,9 @@ def test_a_saved_station_logos_host_is_fetched(proxy, web, url):
         "/getaa?s=1&u=x",
         "not a url",
         "http://0300.0250.1.21:1400/getaa",  # not a URL httpx will take
+        "https://xn--a/x",  # a host httpx parses but can't decode (IDNA)
+        "http://xn--a:8080/x",
+        "https://xn--a.scdn.co/image/x",
     ],
 )
 def test_anything_else_is_not_allowed_and_not_asked_for(proxy, web, url):
@@ -131,12 +173,12 @@ def test_anything_else_is_not_allowed_and_not_asked_for(proxy, web, url):
     assert web.requests == []
 
 
-def test_the_allowed_speakers_and_hosts_are_asked_for_each_time(web, clock):
+def test_the_allowed_speakers_and_hosts_are_asked_for_each_time(web, clock, dns):
     """A Discover or a new station changes them while the hub runs."""
     speakers: set[str] = set()
     hosts: set[str] = set()
     http = httpx.Client(transport=httpx.MockTransport(web))
-    proxy = ArtProxy(http, lambda: speakers, lambda: hosts, clock=clock)
+    proxy = ArtProxy(http, lambda: speakers, lambda: hosts, clock=clock, resolve=dns)
     with pytest.raises(ArtNotAllowed):
         proxy.fetch(GETAA)
     speakers.add(SPEAKER)
@@ -154,18 +196,106 @@ def test_station_hosts_are_the_logo_urls_hosts_with_a_port_only_when_not_the_def
         "",
         "not a url",
         "/relative/logo.png",
+        "https://xn--a/logo.png",  # a host that can't be read: skipped, not fatal
+        "http://radio.example:99999/logo.png",  # no such port
     ]
     assert station_hosts(urls) == {"logos.example.org", "radio.example:8080"}
 
 
-def test_a_logo_on_a_port_of_its_own_is_fetched_only_on_that_port(web, clock):
-    http = httpx.Client(transport=httpx.MockTransport(web))
-    hosts = station_hosts(["http://radio.example:8080/logo.png"])
-    proxy = ArtProxy(http, set, lambda: hosts, clock=clock)
+def test_a_logo_on_a_port_of_its_own_is_fetched_only_on_that_port(web, clock, dns):
+    proxy = _proxy(web, clock, dns, logos=["http://radio.example:8080/logo.png"])
     assert proxy.fetch("http://radio.example:8080/other.png")[0] == JPEG
     for url in ("http://radio.example/logo.png", "https://radio.example:8443/logo.png"):
         with pytest.raises(ArtNotAllowed):
             proxy.fetch(url)
+
+
+def test_a_port_out_of_range_is_not_allowed_even_for_a_saved_host(web, clock, dns):
+    http = httpx.Client(transport=httpx.MockTransport(web))
+    proxy = ArtProxy(http, set, lambda: {f"{LOGO_HOST}:99999"}, clock=clock, resolve=dns)
+    with pytest.raises(ArtNotAllowed):
+        proxy.fetch(f"https://{LOGO_HOST}:99999/fm.png")
+    assert web.requests == []
+
+
+# -- a station logo's host must be out on the internet ----------------------------------------
+# Any LAN client can save a station, so a logo's host could otherwise point the hub at itself or
+# at the LAN. (A speaker's art is fetched only from the exact address of one of the hub's own.)
+
+
+@pytest.mark.parametrize(
+    "logo",
+    [
+        "http://localhost/x.png",
+        "http://LOCALHOST./x.png",
+        "http://127.0.0.1:8080/x.png",
+        "http://2130706433/x.png",  # 127.0.0.1, all in one number
+        "http://0x7f.1/x.png",  # and in hex
+        "http://127.1/x.png",
+        "http://192.168.1.1/x.png",
+        "http://10.0.0.5/x.png",
+        "http://169.254.169.254/x.png",  # link-local: a cloud's metadata service
+        "http://100.64.0.1/x.png",  # carrier-grade NAT
+        "http://224.0.0.1/x.png",  # multicast
+        "http://240.0.0.1/x.png",  # reserved
+        "http://0.0.0.0/x.png",
+        "http://[::1]/x.png",
+        "http://[::ffff:127.0.0.1]/x.png",
+        "http://[fe80::1]/x.png",
+    ],
+)
+def test_a_logo_host_that_is_no_global_address_is_not_allowed(web, clock, dns, logo):
+    proxy = _proxy(web, clock, dns, logos=[logo])
+    with pytest.raises(ArtNotAllowed):
+        proxy.fetch(logo)
+    assert web.requests == [] and dns.asked == []  # an address is not looked up
+
+
+@pytest.mark.parametrize(
+    "addresses",
+    [["192.168.1.50"], [PUBLIC, "10.0.0.1"], ["::1"], ["224.0.0.5"], ["100.64.1.1"]],
+    ids=["private", "one-of-several", "loopback-v6", "multicast", "cgnat"],
+)
+def test_a_logo_host_whose_name_leads_into_the_lan_is_not_allowed(web, clock, dns, addresses):
+    dns.names["inside.example"] = addresses
+    proxy = _proxy(web, clock, dns, logos=["https://inside.example/logo.png"])
+    with pytest.raises(ArtNotAllowed):
+        proxy.fetch("https://inside.example/logo.png")
+    assert web.requests == []
+
+
+def test_a_global_logo_address_is_fetched_without_a_lookup(web, clock, dns):
+    proxy = _proxy(web, clock, dns, logos=[f"http://{PUBLIC}/logo.png"])
+    assert proxy.fetch(f"http://{PUBLIC}/logo.png")[0] == JPEG
+    assert dns.asked == []
+
+
+@pytest.mark.parametrize("addresses", [None, []], ids=["unknown", "no-address"])
+def test_a_logo_host_that_cant_be_resolved_is_unavailable(web, clock, dns, addresses):
+    if addresses is not None:
+        dns.names["gone.example"] = addresses
+    proxy = _proxy(web, clock, dns, logos=["https://gone.example/logo.png"])
+    with pytest.raises(ArtUnavailable):
+        proxy.fetch("https://gone.example/logo.png")
+    assert web.requests == []
+
+
+def test_addresses_are_every_address_a_name_resolves_to(monkeypatch):
+    def getaddrinfo(host, port, *args, **kwargs):
+        assert (host, port) == (LOGO_HOST, None)
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (PUBLIC, 0)),
+            (
+                socket.AF_INET6,
+                socket.SOCK_STREAM,
+                6,
+                "",
+                ("2606:2800:21f:cb07:6820:80da:af6b:8b2c", 0, 0, 0),
+            ),
+        ]
+
+    monkeypatch.setattr(art_proxy.socket, "getaddrinfo", getaddrinfo)
+    assert art_proxy.addresses(LOGO_HOST) == [PUBLIC, "2606:2800:21f:cb07:6820:80da:af6b:8b2c"]
 
 
 # -- what it refuses to pass on ----------------------------------------------------------------
@@ -242,6 +372,29 @@ def test_a_speaker_that_does_not_answer_in_time_is_unavailable(proxy, web, error
         proxy.fetch(GETAA)
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        OverflowError("port must be 0-65535."),
+        UnicodeError("label too long"),
+        RuntimeError("something unforeseen"),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+def test_any_other_failure_while_fetching_is_unavailable_and_logged_by_its_type(
+    proxy, web, caplog, error
+):
+    caplog.set_level(logging.INFO, logger=art_proxy.__name__)
+
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise error
+
+    web.reply = fail
+    with pytest.raises(ArtUnavailable):
+        proxy.fetch(GETAA)
+    assert type(error).__name__ in caplog.text and str(error) not in caplog.text
+
+
 def test_more_than_2_mb_is_unavailable_and_the_rest_is_not_read(proxy, web):
     sent: list[int] = []
     total = MAX_BYTES + 500_000
@@ -267,6 +420,20 @@ def test_a_declared_length_over_2_mb_is_unavailable_before_any_of_it_is_read(pro
     web.reply = lambda r: httpx.Response(
         200, headers=headers, content=_chunks(MAX_BYTES + 1, 100_000, sent)
     )
+    with pytest.raises(ArtUnavailable):
+        proxy.fetch(GETAA)
+    assert sent == []
+
+
+def test_a_reply_whose_headers_come_after_the_timeout_is_unavailable_unread(proxy, web, clock):
+    sent: list[int] = []
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        clock.now += TIMEOUT_S + 0.5  # each phase within httpx's limit, the whole of it not
+        headers = {"Content-Type": "image/jpeg"}
+        return httpx.Response(200, headers=headers, content=_chunks(1000, 100, sent))
+
+    web.reply = slow
     with pytest.raises(ArtUnavailable):
         proxy.fetch(GETAA)
     assert sent == []
@@ -314,6 +481,29 @@ def test_the_least_recently_used_image_leaves_the_cache_first(proxy, web):
     assert [str(r.url) for r in web.requests] == [urls[1]]
 
 
+def test_the_cache_holds_at_most_32_mb(proxy, web):
+    web.reply = lambda r: httpx.Response(
+        200, headers={"Content-Type": "image/png"}, content=b"x" * MAX_BYTES
+    )
+    fits = CACHE_BYTES // MAX_BYTES
+    urls = [f"https://i.scdn.co/image/{n}" for n in range(fits + 1)]
+    for url in urls[:fits]:
+        proxy.fetch(url)
+    assert proxy.kept() == (fits, fits * MAX_BYTES)
+    proxy.fetch(urls[fits])  # one more: the least recently used goes
+    assert proxy.kept() == (fits, fits * MAX_BYTES)
+    web.requests.clear()
+    proxy.fetch(urls[0])
+    assert len(web.requests) == 1
+
+
+def test_images_past_their_time_leave_the_cache_when_another_comes(proxy, web, clock):
+    proxy.fetch(GETAA)
+    clock.now += CACHE_S
+    proxy.fetch("https://i.scdn.co/image/new")
+    assert proxy.kept() == (1, len(JPEG))
+
+
 def test_a_failure_is_not_cached(proxy, web):
     web.reply = lambda r: httpx.Response(503)
     with pytest.raises(ArtUnavailable):
@@ -322,10 +512,10 @@ def test_a_failure_is_not_cached(proxy, web):
     assert proxy.fetch(GETAA) == (JPEG, "image/jpeg")
 
 
-def test_a_cached_image_from_a_source_no_longer_allowed_is_refused(web, clock):
+def test_a_cached_image_from_a_source_no_longer_allowed_is_refused(web, clock, dns):
     speakers = {SPEAKER}
     http = httpx.Client(transport=httpx.MockTransport(web))
-    proxy = ArtProxy(http, lambda: speakers, set, clock=clock)
+    proxy = ArtProxy(http, lambda: speakers, set, clock=clock, resolve=dns)
     proxy.fetch(GETAA)
     speakers.clear()  # the speaker has a new address
     with pytest.raises(ArtNotAllowed):
@@ -350,10 +540,12 @@ def test_logs_name_the_host_only(proxy, web, caplog):
         assert "getaa" not in str(error()) and "example.com" not in str(error())
 
 
-def test_the_production_client_follows_no_redirects_and_times_out(monkeypatch):
+def test_the_production_client_follows_no_redirects_times_out_and_ignores_the_environment():
+    """No proxy or .netrc from the environment: the request goes where it was checked to go."""
     with art_proxy.http_client() as http:
         assert http.follow_redirects is False
         assert http.timeout == httpx.Timeout(TIMEOUT_S)
+        assert http.trust_env is False
 
 
 def test_the_offline_client_never_reaches_the_network():

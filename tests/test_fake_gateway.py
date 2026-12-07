@@ -1169,3 +1169,53 @@ def test_a_sleep_timer_that_runs_out_stops_the_position_where_it_ran_out():
     clock.now += 90  # read 30 s after it ran out
     assert _timing(g, patio)[0] == 60
     assert _group(g, patio).transport == "PAUSED_PLAYBACK"
+
+
+def test_next_and_previous_start_the_track_from_its_beginning():
+    clock = Clock()
+    g = FakeGateway(clock=clock, wake=lambda delay, call: None)
+    patio = _uuid(g, "Patio")
+    g.play_uri(patio, "http://example.com/song.mp3", "Song", False)
+    clock.now += 40
+    g.next(patio)
+    assert _timing(g, patio)[0] == 0
+    clock.now += 12
+    g.previous(patio)
+    clock.now += 3
+    assert _timing(g, patio)[0] == 3
+
+
+def test_a_track_that_runs_round_tells_the_listeners_as_a_speakers_event_would():
+    clock, wakes, changes = Clock(), [], []
+    g = FakeGateway(clock=clock, wake=lambda delay, call: wakes.append((delay, call)))
+    patio = _uuid(g, "Patio")
+    g.play_uri(patio, "http://example.com/song.mp3", "Song", False)
+    g.subscribe(lambda: changes.append(1))
+    ((delay, wake_up),) = wakes  # due when the track reaches its end
+    assert delay == PLACEHOLDER_LENGTH_S
+    clock.now += PLACEHOLDER_LENGTH_S
+    wake_up()
+    assert changes == [1] and _timing(g, patio)[0] == 0
+    assert wakes[-1][0] == PLACEHOLDER_LENGTH_S  # and again at the next end
+
+
+def test_a_track_end_that_no_longer_comes_tells_nobody():
+    clock, wakes, changes = Clock(), [], []
+    g = FakeGateway(clock=clock, wake=lambda delay, call: wakes.append((delay, call)))
+    patio = _uuid(g, "Patio")
+    g.play_uri(patio, "http://example.com/song.mp3", "Song", False)
+    clock.now += 100
+    g.pause(patio)  # its end is no longer due then
+    g.subscribe(lambda: changes.append(1))
+    clock.now += PLACEHOLDER_LENGTH_S
+    wakes[0][1]()
+    assert changes == []
+    g.play(patio)
+    assert wakes[-1][0] == PLACEHOLDER_LENGTH_S - 100  # due again from where it stood
+
+
+def test_a_stream_has_no_end_to_wake_for():
+    wakes = []
+    g = FakeGateway(clock=Clock(), wake=lambda delay, call: wakes.append((delay, call)))
+    g.play_uri(_uuid(g, "Patio"), "http://example.com/stream", "Example FM", True)
+    assert wakes == []
