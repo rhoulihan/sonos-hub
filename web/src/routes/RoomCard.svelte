@@ -19,15 +19,43 @@
   const reachable = $derived(leader.online) // group commands go to the coordinator
   const track = $derived(group?.track)
   const lines = $derived(nowPlaying(track))
-  const playing = $derived(group?.transport === 'PLAYING' || group?.transport === 'TRANSITIONING')
   // A stream has no next or previous track: the hub would answer 409.
   const radio = $derived(Boolean(track?.station))
 
   let expanded = $state(false)
   let sheet = $state() // the GroupSheet, while the card has a group
 
+  // Play/pause and mute show what a tap asked for at once, while its request is in flight; once
+  // the last one for that button settles, the hub's state wins (as with the volume sliders).
+  let intended = $state({}) // 'play' or 'mute:<room uuid>' -> the value asked for
+  const inFlight = {} // the same keys -> the latest request
+  const playing = $derived(
+    intended.play ?? (group?.transport === 'PLAYING' || group?.transport === 'TRANSITIONING'),
+  )
+  const muted = (room) => intended[`mute:${room.uuid}`] ?? room.muted
+
   function send(request) {
     request.catch(onerror)
+  }
+
+  function optimistic(key, value, request) {
+    intended[key] = value
+    inFlight[key] = request
+    request.catch(onerror).finally(() => {
+      if (inFlight[key] !== request) return // a later tap's request is still in flight
+      delete inFlight[key]
+      delete intended[key]
+    })
+  }
+
+  function togglePlay() {
+    const play = !playing
+    optimistic('play', play, play ? api.play(coord) : api.pause(coord))
+  }
+
+  function toggleMute(room) {
+    const mute = !muted(room)
+    optimistic(`mute:${room.uuid}`, mute, api.setMute(room.uuid, mute))
   }
 </script>
 
@@ -70,7 +98,7 @@
         type="button"
         aria-label={playing ? 'Pause' : 'Play'}
         disabled={!reachable}
-        onclick={() => send(playing ? api.pause(coord) : api.play(coord))}
+        onclick={togglePlay}
       >
         <svg class="glyph" viewBox="0 0 24 24" width="32" height="32" aria-hidden="true">
           {#if playing}
@@ -143,13 +171,13 @@
                 class="mute"
                 type="button"
                 aria-label="Mute {room.name}"
-                aria-pressed={room.muted}
+                aria-pressed={muted(room)}
                 disabled={!room.online}
-                onclick={() => send(api.setMute(room.uuid, !room.muted))}
+                onclick={() => toggleMute(room)}
               >
                 <svg class="glyph" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
                   <path fill="currentColor" d="M3 9h4l5-4v14l-5-4H3z" />
-                  {#if room.muted}
+                  {#if muted(room)}
                     <path fill="none" stroke="currentColor" stroke-width="2" d="M15 9l6 6M21 9l-6 6" />
                   {:else}
                     <path fill="none" stroke="currentColor" stroke-width="2" d="M15 9a4 4 0 0 1 0 6" />

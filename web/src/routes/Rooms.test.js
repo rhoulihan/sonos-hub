@@ -1,7 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fakeLive } from '../../test/fake-live.svelte.js'
-import { home, track } from '../../test/home.js'
+import { deferred, home, track } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
@@ -246,6 +246,102 @@ describe('commands', () => {
     render(home())
     click(withText(target, 'button', 'All rooms'))
     await vi.waitFor(() => expect(toast()).toBe("Can't reach the hub"))
+  })
+})
+
+describe('play, pause and mute answer at once', () => {
+  /** Let a settled request's handlers run, and the page redraw. */
+  async function settled() {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    flushSync()
+  }
+
+  test('Play shows Pause at once; once it settles, the state wins', async () => {
+    const request = deferred()
+    api.play.mockReturnValueOnce(request.promise)
+    render(home())
+    click(labelled(card('Patio'), 'Play'))
+    expect(api.play).toHaveBeenCalledWith('PAT')
+    expect(labelled(card('Patio'), 'Pause')).not.toBeNull() // before the hub has said a thing
+
+    live.set(home({ patio: { transport: 'PLAYING' } }))
+    request.resolve(null)
+    await settled()
+    expect(labelled(card('Patio'), 'Pause')).not.toBeNull()
+
+    live.set(home({ patio: { transport: 'STOPPED' } })) // stopped from the Sonos app
+    flushSync()
+    expect(labelled(card('Patio'), 'Play')).not.toBeNull()
+  })
+
+  test('Pause shows Play at once', () => {
+    api.pause.mockReturnValueOnce(deferred().promise)
+    render(home({ living: { transport: 'PLAYING' } }))
+    click(labelled(card('Living Room'), 'Pause'))
+    expect(api.pause).toHaveBeenCalledWith('LR')
+    expect(labelled(card('Living Room'), 'Play')).not.toBeNull()
+  })
+
+  test('a play that fails goes back to the state and says why', async () => {
+    const request = deferred()
+    api.play.mockReturnValueOnce(request.promise)
+    render(home())
+    click(labelled(card('Patio'), 'Play'))
+    request.reject(new ApiError(503, 'unreachable', 'Patio'))
+    await settled()
+    expect(labelled(card('Patio'), 'Play')).not.toBeNull()
+    expect(toast()).toBe("Patio isn't responding")
+  })
+
+  test('a second tap while the first is in flight: the last one shows until it settles', async () => {
+    const first = deferred()
+    const second = deferred()
+    api.play.mockReturnValueOnce(first.promise)
+    api.pause.mockReturnValueOnce(second.promise)
+    render(home())
+    click(labelled(card('Patio'), 'Play'))
+    click(labelled(card('Patio'), 'Pause'))
+    expect(api.pause).toHaveBeenCalledWith('PAT')
+    first.resolve(null)
+    live.set(home({ patio: { transport: 'PLAYING' } })) // the reading after the first
+    await settled()
+    expect(labelled(card('Patio'), 'Play')).not.toBeNull() // still the second tap's
+    live.set(home({ patio: { transport: 'PAUSED_PLAYBACK' } }))
+    second.resolve(null)
+    await settled()
+    expect(labelled(card('Patio'), 'Play')).not.toBeNull()
+  })
+
+  test('mute shows at once, and goes back if it fails', async () => {
+    const request = deferred()
+    api.setMute.mockReturnValueOnce(request.promise)
+    render(home())
+    const living = card('Living Room')
+    click(withText(living, 'button', 'Rooms'))
+    click(labelled(living, 'Mute Den'))
+    expect(api.setMute).toHaveBeenCalledWith('DEN', true)
+    expect(labelled(living, 'Mute Den').getAttribute('aria-pressed')).toBe('true')
+    expect(labelled(living, 'Mute Kitchen').getAttribute('aria-pressed')).toBe('false')
+    request.reject(new ApiError(503, 'unreachable', 'Den'))
+    await settled()
+    expect(labelled(living, 'Mute Den').getAttribute('aria-pressed')).toBe('false')
+    expect(toast()).toBe("Den isn't responding")
+  })
+
+  test('mute that succeeds: the state wins once it settles', async () => {
+    const request = deferred()
+    api.setMute.mockReturnValueOnce(request.promise)
+    render(home())
+    const living = card('Living Room')
+    click(withText(living, 'button', 'Rooms'))
+    click(labelled(living, 'Mute Den'))
+    live.set(home({ rooms: { DEN: { muted: true } } }))
+    request.resolve(null)
+    await settled()
+    expect(labelled(living, 'Mute Den').getAttribute('aria-pressed')).toBe('true')
+    live.set(home()) // unmuted from the Sonos app
+    flushSync()
+    expect(labelled(living, 'Mute Den').getAttribute('aria-pressed')).toBe('false')
   })
 })
 
