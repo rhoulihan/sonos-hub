@@ -25,6 +25,7 @@ from sonos_hub.spotify_errors import (
     SpotifyNotConfigured,
     SpotifyNotConnected,
 )
+from sonos_hub.store import SpotifyAuthRow
 
 CLIENT_ID = "example-client-id"
 CODE = "AQ-code-secret-1"  # the code Spotify's consent page hands back, in the callback address
@@ -441,19 +442,65 @@ def test_callers_at_the_same_time_share_one_refresh(connected, spotify, clock):
 def test_access_token_before_signing_in(auth, spotify):
     with pytest.raises(SpotifyNotConnected):
         auth.access_token()
+    with pytest.raises(SpotifyNotConnected):
+        auth.access_token(rejected="access-secret-1")
     assert spotify.requests == []
+
+
+def test_a_rejected_access_token_is_refreshed_at_once(connected, spotify, store, clock):
+    clock.now = START + 10  # nearly an hour left, but Spotify answered 401 to it
+    assert connected.access_token(rejected="access-secret-1") == "access-secret-2"
+    (form,) = spotify.forms("refresh_token")
+    assert form["refresh_token"] == "refresh-secret-1"
+    assert store.spotify_auth().refresh_token == "refresh-secret-2"
+    assert connected.access_token() == "access-secret-2"  # the new one is kept
+    assert len(spotify.requests) == 1
+
+
+def test_a_rejected_token_already_replaced_is_not_refreshed_again(connected, spotify, clock):
+    clock.now = START + 10
+    connected.access_token(rejected="access-secret-1")
+    spotify.requests.clear()
+    # A caller who was given the old token before the refresh, and got its 401 late.
+    assert connected.access_token(rejected="access-secret-1") == "access-secret-2"
+    assert spotify.requests == []
+
+
+def test_callers_rejected_at_the_same_time_share_one_refresh(connected, spotify, clock):
+    spotify.delay = 0.05  # long enough for every caller to arrive during the refresh
+    clock.now = START + 10
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        tokens = list(
+            pool.map(lambda _: connected.access_token(rejected="access-secret-1"), range(4))
+        )
+    assert tokens == ["access-secret-2"] * 4
+    assert len(spotify.forms("refresh_token")) == 1
+
+
+def test_a_refused_forced_refresh_signs_out(connected, spotify, store, clock):
+    spotify.refresh_token = "revoked"
+    clock.now = START + 10
+    with pytest.raises(SpotifyNotConnected):
+        connected.access_token(rejected="access-secret-1")
+    assert store.spotify_auth() is None
 
 
 # -- status and logout ---------------------------------------------------------------------------
 
 
 def test_status_before_signing_in(auth):
-    assert auth.status() == {"connected": False, "display_name": None, "expires_on": None}
+    assert auth.status() == {
+        "configured": True,
+        "connected": False,
+        "display_name": None,
+        "expires_on": None,
+    }
 
 
 def test_status_when_signed_in_shows_when_to_sign_in_again(connected):
     # Spotify's refresh tokens last 6 months from the sign-in: 182 days on from 2026-12-07.
     assert connected.status() == {
+        "configured": True,
         "connected": True,
         "display_name": "Demo User",
         "expires_on": "2027-06-07",
@@ -473,12 +520,26 @@ def test_logout_forgets_the_sign_in(connected, store):
 
 def test_without_a_client_id_spotify_is_not_configured(store, http, spotify, clock):
     auth = SpotifyAuth(store, "", http, clock=clock)
-    for call in (auth.begin, lambda: auth.complete(CODE), auth.access_token, auth.status):
+    for call in (auth.begin, lambda: auth.complete(CODE), auth.access_token):
         with pytest.raises(SpotifyNotConfigured):
             call()
     auth.logout()  # forgetting works regardless
     assert spotify.requests == []
     assert store.pending_states(now=clock.now) == []
+
+
+def test_status_without_a_client_id_says_so(store, http, spotify, clock):
+    store.save_spotify_auth(  # e.g. signed in before the Client ID was removed from .env
+        SpotifyAuthRow("refresh-secret-1", "access-secret-1", START + 3600, START, "Demo User")
+    )
+    auth = SpotifyAuth(store, "", http, clock=clock)
+    assert auth.status() == {
+        "configured": False,
+        "connected": False,
+        "display_name": None,
+        "expires_on": None,
+    }
+    assert spotify.requests == []
 
 
 # -- secrets -------------------------------------------------------------------------------------

@@ -83,8 +83,8 @@ def http_client() -> httpx.Client:
 class SpotifyAuth:
     """The owner's Spotify sign-in, kept in the store.
 
-    Without a Client ID every call but logout() raises SpotifyNotConfigured. begin() starts a
-    sign-in and complete() finishes it, raising SpotifyLoginError with a reason for the user.
+    Without a Client ID, begin(), complete() and access_token() raise SpotifyNotConfigured;
+    status() says so instead, and logout() works regardless. begin() starts a sign-in and complete() finishes it, raising SpotifyLoginError with a reason for the user.
     access_token() raises SpotifyNotConnected when no one is signed in or Spotify has ended the
     sign-in, and SpotifyBusy when Spotify can't refresh it just now.
     """
@@ -183,26 +183,37 @@ class SpotifyAuth:
         _LOG.info("Signed in to Spotify")
         return name
 
-    def access_token(self) -> str:
-        """A current access token, refreshed first when less than a minute is left on it."""
+    def access_token(self, rejected: str | None = None) -> str:
+        """A current access token, refreshed first when less than a minute is left on it.
+
+        `rejected` is a token Spotify just answered 401 to: if it is still the stored one, it is
+        refreshed now. If another caller has replaced it meanwhile, that replacement is the
+        answer, so callers rejected together spend the (rotating) refresh token once.
+        """
         self._configured()
         with self._lock:
             auth = self._store.spotify_auth()
             if auth is None:
                 raise SpotifyNotConnected
             now = self._clock()
-            if auth.access_expires_at - now >= REFRESH_MARGIN_S:
+            if auth.access_token != rejected and auth.access_expires_at - now >= REFRESH_MARGIN_S:
                 return auth.access_token
             return self._refresh(auth, now)
 
     def status(self) -> dict[str, Any]:
-        """Whether someone is signed in, as whom, and the day the sign-in ends (ISO, UTC)."""
-        self._configured()
-        auth = self._store.spotify_auth()
+        """Whether Spotify is set up (a Client ID), whether someone is signed in, as whom, and
+        the day the sign-in ends (ISO, UTC). It never raises SpotifyNotConfigured."""
+        auth = self._store.spotify_auth() if self._client_id else None
         if auth is None:
-            return {"connected": False, "display_name": None, "expires_on": None}
+            return {
+                "configured": bool(self._client_id),
+                "connected": False,
+                "display_name": None,
+                "expires_on": None,
+            }
         ends = datetime.fromtimestamp(auth.authorised_at, UTC) + SIGN_IN_LASTS
         return {
+            "configured": True,
             "connected": True,
             "display_name": auth.display_name,
             "expires_on": ends.date().isoformat(),
