@@ -1,0 +1,1233 @@
+"""SocoGateway against stand-in speakers: topology, offline rooms, fail-fast reads, commands,
+the down-speaker back-off and event subscriptions."""
+
+import asyncio
+import logging
+import time
+import xml.etree.ElementTree as ET
+from functools import partial
+from types import SimpleNamespace
+
+import pytest
+import soco
+import soco.events
+from requests.exceptions import ConnectTimeout
+from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
+
+from sonos_hub import soco_events, soco_gateway, soco_library
+from sonos_hub.config import Settings
+from sonos_hub.gateway import (
+    NotSupported,
+    SonosGateway,
+    SpeakerError,
+    SpeakerUnreachable,
+    UnknownItem,
+    UnknownRoom,
+)
+from sonos_hub.main import build_gateway
+from sonos_hub.model import Group, Room, Track
+from sonos_hub.soco_events import SERVICES
+from sonos_hub.soco_gateway import (
+    DOWN_S,
+    SocoGateway,
+    TopologyGroup,
+    TopologyMember,
+    parse_zone_group_state,
+)
+from sonos_hub.state_hub import StateHub
+
+LIVING, DEN, KITCHEN, PATIO, KITCHEN_R, BRIDGE = (
+    f"RINCON_000E58A1B2C{n}01400" for n in range(3, 9)
+)
+# Store rows (uuid, ip, name, model), ordered by uuid like Store.speaker_rows().
+# KITCHEN_R is the Kitchen stereo pair's right channel.
+HOME = [
+    (LIVING, "192.168.1.21", "Living Room", "Sonos Play:3"),
+    (DEN, "192.168.1.22", "Den", "Sonos Play:3"),
+    (KITCHEN, "192.168.1.23", "Kitchen", "Sonos Play:5"),
+    (PATIO, "192.168.1.24", "Patio", "Sonos Connect:Amp"),
+    (KITCHEN_R, "192.168.1.25", "Kitchen", "Sonos Play:5"),
+]
+BRIDGE_ROW = (BRIDGE, "192.168.1.26", "BRIDGE", "Sonos Bridge")
+ROWS = {row[0]: row for row in [*HOME, BRIDGE_ROW]}
+IP = {uuid: row[1] for uuid, row in ROWS.items()}
+INVISIBLE = ' Invisible="1"'
+
+
+def _member(uuid: str, attrs: str = "", inner: str = "", tag: str = "ZoneGroupMember") -> str:
+    _, ip, name, _ = ROWS[uuid]
+    location = f"http://{ip}:1400/xml/device_description.xml"
+    return f'<{tag} UUID="{uuid}" Location="{location}" ZoneName="{name}"{attrs}>{inner}</{tag}>'
+
+
+def _zgs(*groups: tuple[str, str]) -> str:
+    """A ZoneGroupState payload from (coordinator uuid, member elements) pairs."""
+    body = "".join(f'<ZoneGroup Coordinator="{c}" ID="{c}:7">{m}</ZoneGroup>' for c, m in groups)
+    return f"<ZoneGroupState><ZoneGroups>{body}</ZoneGroups><VanishedDevices/></ZoneGroupState>"
+
+
+# Living Room + Den + Kitchen (the pair) grouped under Living Room; Patio alone.
+TOPOLOGY = _zgs(
+    (LIVING, _member(LIVING) + _member(DEN) + _member(KITCHEN) + _member(KITCHEN_R, INVISIBLE)),
+    (PATIO, _member(PATIO)),
+)
+NO_TRACK = dict.fromkeys(("title", "artist", "album", "album_art", "position", "uri"), "")
+
+
+class FakeSubscription:
+    """Stands in for a soco.events.Subscription to one service of one speaker."""
+
+    def __init__(self, service: str, requested_timeout, auto_renew: bool, event_queue) -> None:
+        self.service, self.auto_renew, self.events = service, auto_renew, event_queue
+        self.requested_timeout = requested_timeout
+        self.auto_renew_fail = None  # SoCo calls it from its renewal thread when a renewal fails
+        self.is_subscribed = True  # SoCo clears it when it cancels a subscription
+        self.unsubscribed = False
+
+    def event(self) -> None:
+        """A NOTIFY arrives: SoCo's listener thread puts the event on the subscription's queue."""
+        self.events.put(object())
+
+    def unsubscribe(self, strict: bool = True) -> None:
+        self.is_subscribed, self.unsubscribed = False, True
+
+
+class FakeListener:
+    """Stands in for SoCo's process-wide event listener, which the first subscription starts.
+
+    Like SoCo's, it listens on the first port from the requested one that is not `taken`.
+    """
+
+    def __init__(self) -> None:
+        self.requested_port_number = 1400  # what SoCo's listener reads at import
+        self.taken: set[int] = set()  # ports something else on the host listens on
+        self.is_running, self.address, self.stopped = False, (), False
+
+    def start(self) -> None:
+        port = self.requested_port_number
+        while port in self.taken:
+            port += 1
+        self.is_running, self.address = True, ("192.168.1.10", port)
+
+    def stop(self) -> None:
+        self.is_running, self.stopped = False, True
+
+
+class FakeZone:
+    """Stands in for soco.SoCo at one IP: the reads and commands SocoGateway makes, each recorded.
+
+    While `online` is False every call raises ConnectTimeout, as SoCo does for an unplugged speaker.
+    A call named in `refuse` (a command, or a read such as "GetPositionInfo") raises that exception
+    instead, as a speaker's UPnP fault or a reply SoCo can't parse does; `refuse["subscribe"]`
+    fails every event subscription.
+    """
+
+    def __init__(
+        self, online: bool = True, topology: str = "", model: str = "", uid: str = ""
+    ) -> None:
+        self.online, self.topology, self.model, self.uid_value = online, topology, model, uid
+        self.volume_value, self.muted, self.group_volume = 20, False, 20
+        self.transport, self.track, self.media = "STOPPED", NO_TRACK, {"uri": "", "channel": ""}
+        self.calls: list[str] = []
+        self.sent: list[tuple[str, object]] = []  # commands that went through, with their args
+        self.refuse: dict[str, Exception] = {}
+        self.info_timeouts: list[object] = []
+        self.subscriptions: list[FakeSubscription] = []
+        # Actions take SoCo's explicit argument list; a call without one would make real SoCo
+        # fetch the service description first, outside REQUEST_TIMEOUT.
+        self.zoneGroupTopology = SimpleNamespace(
+            GetZoneGroupState=lambda args: self._call(
+                "GetZoneGroupState", {"ZoneGroupState": self.topology}
+            ),
+            subscribe=partial(self._subscribe, "zoneGroupTopology"),
+        )
+        self.renderingControl = SimpleNamespace(
+            subscribe=partial(self._subscribe, "renderingControl")
+        )
+        self.groupRenderingControl = SimpleNamespace(
+            SnapshotGroupVolume=lambda args: self._call("SnapshotGroupVolume", True),
+            GetGroupVolume=lambda args: self._call(
+                "GetGroupVolume", {"CurrentVolume": str(self.group_volume)}
+            ),
+            SetGroupVolume=lambda args: self._send("SetGroupVolume", args),
+        )
+        self.avTransport = SimpleNamespace(
+            **{a: partial(self._send, a) for a in ("Play", "Pause", "Next", "Previous")},
+            subscribe=partial(self._subscribe, "avTransport"),
+        )
+
+    def _call(self, action: str, result):
+        self.calls.append(action)
+        if not self.online:
+            raise ConnectTimeout(f"{action}: timed out")
+        if action in self.refuse:
+            raise self.refuse[action]
+        return result
+
+    def _subscribe(
+        self, service: str, requested_timeout=None, auto_renew=False, event_queue=None, strict=True
+    ) -> FakeSubscription:
+        self._call(f"subscribe {service}", None)
+        if "subscribe" in self.refuse:
+            raise self.refuse["subscribe"]
+        if not soco.events.event_listener.is_running:
+            soco.events.event_listener.start()
+        subscription = FakeSubscription(service, requested_timeout, auto_renew, event_queue)
+        self.subscriptions.append(subscription)
+        return subscription
+
+    def _send(self, action: str, args: object):
+        self._call(action, None)
+        self.sent.append((action, args))
+        return True
+
+    @property
+    def uid(self) -> str:
+        return self._call("uid", self.uid_value)
+
+    @property
+    def volume(self) -> int:
+        return self._call("GetVolume", self.volume_value)
+
+    @volume.setter
+    def volume(self, value: int) -> None:
+        self._send("volume", value)
+
+    @property
+    def mute(self) -> bool:
+        return self._call("GetMute", self.muted)
+
+    @mute.setter
+    def mute(self, value: bool) -> None:
+        self._send("mute", value)
+
+    def join(self, master: "FakeZone") -> None:
+        self._send("join", master)
+
+    def unjoin(self) -> None:
+        self._send("unjoin", None)
+
+    def get_current_transport_info(self) -> dict:
+        return self._call("GetTransportInfo", {"current_transport_state": self.transport})
+
+    def get_current_track_info(self) -> dict:
+        return self._call("GetPositionInfo", dict(self.track))
+
+    def get_current_media_info(self) -> dict:
+        return self._call("GetMediaInfo", dict(self.media))
+
+    def get_speaker_info(self, refresh: bool = False, timeout: object = None) -> dict:
+        self.info_timeouts.append(timeout)
+        return self._call("device_description", {"model_name": self.model})
+
+
+@pytest.fixture
+def network(monkeypatch):
+    """IP -> FakeZone. An IP without a registered zone behaves like an unplugged speaker."""
+    zones: dict[str, FakeZone] = {}
+    for module in (soco_gateway, soco_events):
+        monkeypatch.setattr(module, "SoCo", lambda ip: zones.setdefault(ip, FakeZone(False)))
+    # SocoGateway sets these process-wide; restore them after the test.
+    monkeypatch.setattr(soco.config, "REQUEST_TIMEOUT", soco.config.REQUEST_TIMEOUT)
+    monkeypatch.setattr(soco.config, "EVENT_LISTENER_PORT", soco.config.EVENT_LISTENER_PORT)
+    monkeypatch.setattr(soco.events, "event_listener", FakeListener())
+    return zones
+
+
+class Clock:
+    """A monotonic clock for the down-speaker window that moves only when told."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _gateway(
+    network, known=HOME, topology=TOPOLOGY, offline=frozenset(), clock=time.monotonic
+) -> SocoGateway:
+    """A gateway loaded with `known` (also its store rows); `offline` uuids don't answer."""
+    for uuid, ip, _, model in known:
+        network[ip] = FakeZone(uuid not in offline, topology, model, uuid)
+    gateway = SocoGateway(1401, lambda: list(known), clock)
+    gateway.load([(uuid, ip) for uuid, ip, _, _ in known])
+    return gateway
+
+
+def test_parse_zone_group_state():
+    pair = f' ChannelMapSet="{KITCHEN}:LF,LF;{KITCHEN_R}:RF,RF"'
+    satellite = _member(KITCHEN_R, INVISIBLE, tag="Satellite")
+    xml = _zgs(
+        (PATIO, _member(PATIO)),
+        (BRIDGE, _member(BRIDGE, INVISIBLE)),
+        (DEN, _member(KITCHEN, pair) + _member(DEN, inner=satellite)),
+    )
+    assert parse_zone_group_state(xml) == [
+        TopologyGroup(
+            DEN,
+            (
+                TopologyMember(DEN, "192.168.1.22", "Den", True),
+                TopologyMember(KITCHEN, "192.168.1.23", "Kitchen", True),
+                TopologyMember(KITCHEN_R, "192.168.1.25", "Kitchen", False),
+            ),
+        ),
+        TopologyGroup(PATIO, (TopologyMember(PATIO, "192.168.1.24", "Patio", True),)),
+        TopologyGroup(BRIDGE, (TopologyMember(BRIDGE, "192.168.1.26", "BRIDGE", False),)),
+    ]
+
+
+def test_snapshot_reads_rooms_and_groups(network):
+    gateway = _gateway(network)
+    living, den, patio = network[IP[LIVING]], network[IP[DEN]], network[IP[PATIO]]
+    living.transport, living.group_volume = "PLAYING", 31
+    living.track = NO_TRACK | {
+        "title": "Song",
+        "artist": "Band",
+        "album_art": "http://192.168.1.21:1400/getaa?u=x",
+        "uri": "x-file-cifs://nas/song.mp3",
+    }
+    den.volume_value, den.muted = 12, True
+    patio.media = {"uri": "x-rincon-mp3radio://example.com/stream", "channel": "Example FM"}
+
+    state = gateway.snapshot()
+
+    names = sorted(r.name for r in state.rooms.values())
+    assert names == ["Den", "Kitchen", "Living Room", "Patio"]
+    assert state.rooms[DEN] == Room(
+        DEN, "Den", "Sonos Play:3", "192.168.1.22", 12, True, True, (DEN,)
+    )
+    song = Track(
+        "Song", "Band", None, "http://192.168.1.21:1400/getaa?u=x", "x-file-cifs://nas/song.mp3"
+    )
+    assert state.groups == (
+        Group(LIVING, (LIVING, DEN, KITCHEN), "PLAYING", song, 31),
+        Group(PATIO, (PATIO,), "STOPPED", Track(station="Example FM"), 20),
+    )
+    assert den.info_timeouts == [3]  # the device-description fetch is bounded too
+    assert "GetTransportInfo" not in den.calls  # only coordinators are asked about playback
+
+
+def test_stereo_pair_is_one_room_and_the_partner_is_never_contacted(network):
+    state = _gateway(network).snapshot()
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)
+    assert KITCHEN_R not in state.rooms
+    assert network[IP[KITCHEN_R]].calls == []
+
+
+def test_unreachable_member_is_an_offline_room_with_cached_values(network):
+    state = _gateway(network, offline={DEN}).snapshot()
+    assert state.rooms[DEN] == Room(
+        DEN, "Den", "Sonos Play:3", "192.168.1.22", 0, False, False, (DEN,)
+    )
+    assert [u for u, r in state.rooms.items() if not r.online] == [DEN]
+    assert DEN in state.groups[0].room_uuids
+    assert len(network[IP[DEN]].calls) == 1  # one timeout, not one per read
+
+
+def test_unreachable_coordinator_keeps_its_group(network):
+    state = _gateway(network, offline={PATIO}).snapshot()
+    assert state.rooms[PATIO].online is False
+    assert state.groups[1] == Group(PATIO, (PATIO,), "STOPPED", Track(), 0)
+    assert len(network[IP[PATIO]].calls) == 1
+
+
+def test_topology_comes_from_the_next_speaker_if_the_first_is_unreachable(network):
+    state = _gateway(network, offline={LIVING}).snapshot()
+    assert network[IP[LIVING]].calls == ["GetZoneGroupState"]  # not retried for its own reads
+    assert network[IP[DEN]].calls[0] == "GetZoneGroupState"
+    assert not state.rooms[LIVING].online and state.rooms[DEN].online
+    assert state.groups[0] == Group(LIVING, (LIVING, DEN, KITCHEN), "STOPPED", Track(), 0)
+
+
+def test_no_reachable_speaker_shows_every_known_room_offline(network):
+    state = _gateway(network, offline={uuid for uuid, *_ in HOME}).snapshot()
+    assert not any(r.online for r in state.rooms.values())
+    assert state.rooms[PATIO] == Room(
+        PATIO, "Patio", "Sonos Connect:Amp", "192.168.1.24", 0, False, False, (PATIO,)
+    )
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)  # folded by name
+    assert [g.room_uuids for g in state.groups] == [(LIVING,), (DEN,), (KITCHEN,), (PATIO,)]
+    assert all(g.transport == "STOPPED" and g.track == Track() for g in state.groups)
+    assert all(len(zone.calls) == 1 for zone in network.values())
+
+
+def test_known_speaker_missing_from_topology_is_an_offline_room(network):
+    topology = _zgs((LIVING, _member(LIVING) + _member(DEN)), (KITCHEN, _member(KITCHEN)))
+    state = _gateway(network, HOME[:4], topology, offline={PATIO}).snapshot()
+    assert state.rooms[PATIO].online is False
+    assert state.groups[-1] == Group(PATIO, (PATIO,), "STOPPED", Track(), 0)
+    assert network[IP[PATIO]].calls == []
+
+
+def test_stereo_half_missing_from_topology_folds_into_its_room(network):
+    # The pair's right channel is unplugged and Sonos has dropped it from the topology.
+    topology = _zgs(
+        (LIVING, _member(LIVING) + _member(DEN) + _member(KITCHEN)), (PATIO, _member(PATIO))
+    )
+    state = _gateway(network, topology=topology, offline={KITCHEN_R}).snapshot()
+    assert [r.name for r in state.rooms.values()].count("Kitchen") == 1
+    assert KITCHEN_R not in state.rooms
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)
+    assert state.rooms[KITCHEN].online
+    assert [g.coordinator_uuid for g in state.groups] == [LIVING, PATIO]
+    assert network[IP[KITCHEN_R]].calls == []
+
+
+@pytest.mark.parametrize(
+    "bad_topology",
+    [
+        "<ZoneGroupState><ZoneGroups>",  # truncated XML
+        _zgs((LIVING, f'<ZoneGroupMember UUID="{LIVING}" ZoneName="Living Room"/>')),  # no Location
+    ],
+)
+def test_malformed_topology_is_read_from_the_next_speaker(network, bad_topology):
+    gateway = _gateway(network)
+    network[IP[LIVING]].topology = bad_topology
+    state = gateway.snapshot()
+    assert network[IP[DEN]].calls[0] == "GetZoneGroupState"
+    assert state.rooms[LIVING].online and state.rooms[DEN].online  # it answered: not offline
+    assert len(state.groups) == 2
+
+
+# -- replies the hub can't read ----------------------------------------------------------------
+# SoCo parses each reply as it reads it: a malformed one raises ParseError, KeyError, ValueError
+# or SoCoException. The speaker answered, so its room is not offline.
+
+UNREADABLE = [
+    ET.ParseError("not well-formed (invalid token): line 1, column 9"),
+    KeyError("CurrentVolume"),
+    ValueError("invalid literal for int() with base 10: ''"),
+    SoCoException("unparseable reply"),
+]
+
+
+@pytest.mark.parametrize("error", UNREADABLE, ids=lambda e: type(e).__name__)
+def test_unreadable_playback_leaves_the_room_online_and_its_group_idle(network, error):
+    gateway = _gateway(network)
+    network[IP[LIVING]].transport = "PLAYING"
+    network[IP[LIVING]].refuse["GetPositionInfo"] = error  # SoCo's get_current_track_info
+    state = gateway.snapshot()
+    assert state.rooms[LIVING].online and state.rooms[LIVING].volume == 20
+    assert state.groups[0] == Group(LIVING, (LIVING, DEN, KITCHEN), "STOPPED", Track(), 0)
+    assert state.groups[1].coordinator_uuid == PATIO  # the rest of the house is read as usual
+
+
+@pytest.mark.parametrize("error", UNREADABLE, ids=lambda e: type(e).__name__)
+def test_unreadable_volume_leaves_the_room_online(network, error):
+    gateway = _gateway(network)
+    network[IP[DEN]].refuse["GetVolume"] = error
+    state = gateway.snapshot()
+    assert state.rooms[DEN] == Room(
+        DEN, "Den", "Sonos Play:3", "192.168.1.22", 0, False, True, (DEN,)
+    )
+
+
+def test_a_speaker_with_an_unreadable_reply_is_not_left_alone(network):
+    clock = Clock()
+    gateway = _gateway(network, clock=clock)
+    living = network[IP[LIVING]]
+    living.refuse["GetPositionInfo"] = ET.ParseError("no element found")
+    gateway.snapshot()
+    living.calls.clear()
+    del living.refuse["GetPositionInfo"]
+    living.transport = "PLAYING"
+    state = gateway.snapshot()  # at once: no back-off
+    assert "GetPositionInfo" in living.calls
+    assert state.groups[0].transport == "PLAYING"
+
+
+def test_an_unreadable_reply_is_logged_once_with_its_traceback_then_rarely(network, caplog):
+    clock = Clock()
+    gateway = _gateway(network, clock=clock)
+    network[IP[LIVING]].refuse["GetPositionInfo"] = ET.ParseError("no element found")
+    gateway.snapshot()
+    [first] = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert "Living Room" in first.getMessage() and first.exc_info is not None
+    caplog.clear()
+    for _ in range(3):
+        gateway.snapshot()
+    clock.now += 599
+    gateway.snapshot()
+    assert _warnings(caplog) == []
+    clock.now += 1
+    gateway.snapshot()
+    [again] = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert "Living Room" in again.getMessage() and again.exc_info is None
+
+
+def test_member_without_an_address_is_offline_and_never_contacted(network):
+    nowhere = (
+        f'<ZoneGroupMember UUID="{DEN}" Location="/xml/device_description.xml" ZoneName="Den"/>'
+    )
+    topology = _zgs((LIVING, _member(LIVING) + nowhere))
+    state = _gateway(network, HOME[:2], topology).snapshot()
+    assert state.rooms[DEN].online is False and state.rooms[LIVING].online
+    assert "" not in network
+
+
+def test_bridge_is_neither_a_room_nor_contacted(network):
+    topology = _zgs((PATIO, _member(PATIO)), (BRIDGE, _member(BRIDGE, INVISIBLE)))
+    state = _gateway(network, [ROWS[PATIO], BRIDGE_ROW], topology).snapshot()
+    assert list(state.rooms) == [PATIO]
+    assert [g.coordinator_uuid for g in state.groups] == [PATIO]
+    assert network[IP[BRIDGE]].calls == []
+
+
+def test_gateway_satisfies_protocol_and_bounds_requests(network):
+    gateway = SocoGateway(1401, list)
+    assert isinstance(gateway, SonosGateway)
+    assert soco.config.REQUEST_TIMEOUT == 3
+
+
+def test_main_builds_a_soco_gateway_loaded_from_the_store(network, store, tmp_path):
+    store.upsert_speaker(PATIO, "192.168.1.24", "Patio", "Sonos Connect:Amp")
+    settings = Settings(_env_file=None, fake=False, db_path=str(tmp_path / "hub.db"))
+    gateway = build_gateway(settings, store)
+    assert isinstance(gateway, SocoGateway)
+    state = gateway.snapshot()
+    assert network["192.168.1.24"].calls == ["GetZoneGroupState"]  # loaded at startup
+    assert state.rooms[PATIO].name == "Patio" and not state.rooms[PATIO].online
+
+
+# -- commands ----------------------------------------------------------------------------------
+
+TRANSPORT_ARGS = [("InstanceID", 0), ("Speed", 1)]  # what SoCo's play/pause/next/previous send
+
+
+@pytest.mark.parametrize("action", ["Play", "Pause", "Next", "Previous"])
+def test_transport_is_sent_to_the_coordinator_with_explicit_args(network, action):
+    gateway = _gateway(network)
+    getattr(gateway, action.lower())(LIVING)
+    living = network[IP[LIVING]]
+    assert living.sent == [(action, TRANSPORT_ARGS)]
+    assert living.calls == [action]  # no household or topology lookup first
+
+
+def test_volume_mute_and_group_volume(network):
+    gateway = _gateway(network)
+    gateway.set_volume(DEN, 30)
+    gateway.set_mute(DEN, True)
+    gateway.set_group_volume(LIVING, 40)
+    assert network[IP[DEN]].sent == [("volume", 30), ("mute", True)]
+    assert network[IP[LIVING]].sent == [
+        ("SetGroupVolume", [("InstanceID", 0), ("DesiredVolume", 40)])
+    ]
+
+
+def test_commands_go_to_the_address_in_the_latest_topology(network):
+    # DHCP moved Patio from its cached .24 to .99; the topology knows, the store does not yet.
+    moved = (
+        f'<ZoneGroupMember UUID="{PATIO}" ZoneName="Patio"'
+        ' Location="http://192.168.1.99:1400/xml/device_description.xml"/>'
+    )
+    topology = _zgs((LIVING, _member(LIVING) + _member(DEN)), (PATIO, moved))
+    gateway = _gateway(network, HOME[:2] + HOME[3:4], topology)
+    network["192.168.1.99"] = FakeZone(True, topology, "Sonos Connect:Amp", PATIO)
+
+    gateway.set_volume(PATIO, 30)  # before any snapshot: the loaded address
+    gateway.snapshot()
+    gateway.set_volume(PATIO, 31)
+    gateway.load([(PATIO, "192.168.1.77")])  # a Discover's addresses are newer than any snapshot
+    network["192.168.1.77"] = FakeZone(True, topology, "Sonos Connect:Amp", PATIO)
+    gateway.set_volume(PATIO, 32)
+
+    assert network[IP[PATIO]].sent == [("volume", 30)]
+    assert network["192.168.1.99"].sent == [("volume", 31)]
+    assert network["192.168.1.77"].sent == [("volume", 32)]
+
+
+def test_snapshot_racing_a_load_does_not_bring_back_the_old_addresses(network):
+    gateway = _gateway(network)
+    gateway.subscribe(lambda: None)
+    network["192.168.1.77"] = FakeZone(True, TOPOLOGY, "Sonos Connect:Amp", PATIO)
+    living = network[IP[LIVING]]
+    read_topology = living.zoneGroupTopology.GetZoneGroupState
+
+    def topology_then_discover(args):
+        reply = read_topology(args)
+        gateway.load([(PATIO, "192.168.1.77")])  # a Discover lands while the snapshot reads on
+        return reply
+
+    living.zoneGroupTopology.GetZoneGroupState = topology_then_discover
+    gateway.snapshot()  # reads Patio at its old .24
+    assert _all_subscriptions(network) == []  # nor subscribed at the old addresses
+    gateway.set_volume(PATIO, 32)
+    assert network["192.168.1.77"].sent == [("volume", 32)]
+    assert network[IP[PATIO]].sent == []
+
+
+def test_unknown_room(network):
+    gateway = _gateway(network)
+    with pytest.raises(UnknownRoom):
+        gateway.play("RINCON_NOPE")
+    gateway.snapshot()
+    with pytest.raises(UnknownRoom):
+        gateway.set_volume(KITCHEN_R, 10)  # a stereo partner is part of a room, not a room
+    assert network[IP[KITCHEN_R]].calls == []
+
+
+@pytest.mark.parametrize("after_snapshot", [False, True], ids=["before-snapshot", "after-snapshot"])
+def test_unreachable_speaker_names_its_room_after_one_attempt(network, after_snapshot):
+    gateway = _gateway(network, offline={DEN})
+    if after_snapshot:
+        gateway.snapshot()
+    den = network[IP[DEN]]
+    den.calls.clear()
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.set_mute(DEN, True)
+    assert e.value.room_name == "Den"
+    assert den.calls == ["mute"]
+
+
+def test_room_without_an_address_is_unreachable_without_contact(network):
+    nowhere = (
+        f'<ZoneGroupMember UUID="{DEN}" Location="/xml/device_description.xml" ZoneName="Den"/>'
+    )
+    gateway = _gateway(network, HOME[:2], _zgs((LIVING, _member(LIVING) + nowhere)))
+    gateway.snapshot()
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.set_volume(DEN, 5)
+    assert e.value.room_name == "Den"
+    assert "" not in network
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        SoCoUPnPException("UPnP Error 701 received: Transition not available", "701", "<x/>"),
+        NotSupportedException("Next not supported on 192.168.1.24"),  # HTTP 405
+    ],
+    ids=["upnp-fault", "http-405"],
+)
+def test_refused_action_is_not_supported(network, fault):
+    gateway = _gateway(network)
+    network[IP[PATIO]].refuse["Next"] = fault
+    with pytest.raises(NotSupported):
+        gateway.next(PATIO)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [SoCoException("unparseable reply"), ET.ParseError("no element found")],
+    ids=["soco", "xml"],
+)
+def test_a_reply_to_a_command_that_cannot_be_read_is_a_speaker_error(network, caplog, error):
+    """The speaker answered: it is not unreachable, and the next reading still asks it."""
+    gateway = _gateway(network, clock=Clock())
+    patio = network[IP[PATIO]]
+    patio.refuse["Pause"] = error
+    with pytest.raises(SpeakerError) as e:
+        gateway.pause(PATIO)
+    assert e.value.room_name == "Patio"
+    assert "Patio" in caplog.text
+    patio.calls.clear()
+    assert gateway.snapshot().rooms[PATIO].online
+    assert patio.calls != []
+
+
+def test_join_sends_the_member_to_the_coordinator(network):
+    gateway = _gateway(network)
+    gateway.join(PATIO, LIVING)
+    living = network[IP[LIVING]]
+    assert network[IP[PATIO]].sent == [("join", living)]
+    assert living.calls == ["uid"] and living.sent == []
+
+
+@pytest.mark.parametrize(("down", "named"), [(LIVING, "Living Room"), (PATIO, "Patio")])
+def test_join_names_the_room_that_did_not_answer(network, down, named):
+    gateway = _gateway(network, offline={down})
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.join(PATIO, LIVING)
+    assert e.value.room_name == named
+
+
+def test_join_refuses_a_coordinator_address_now_held_by_another_speaker(network):
+    gateway = _gateway(network)
+    network[IP[LIVING]].uid_value = DEN
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.join(PATIO, LIVING)
+    assert e.value.room_name == "Living Room"
+    assert network[IP[PATIO]].sent == []
+
+
+def test_join_with_an_unknown_member_contacts_nobody(network):
+    gateway = _gateway(network)
+    with pytest.raises(UnknownRoom):
+        gateway.join("RINCON_NOPE", LIVING)
+    assert network[IP[LIVING]].calls == []
+
+
+def test_unjoin(network):
+    gateway = _gateway(network)
+    gateway.unjoin(DEN)
+    assert network[IP[DEN]].sent == [("unjoin", None)]
+
+
+def test_party_joins_every_reachable_room_to_the_playing_group(network):
+    gateway = _gateway(network, offline={DEN})
+    patio = network[IP[PATIO]]
+    patio.transport = "PLAYING"
+    gateway.party()
+    assert network[IP[LIVING]].sent == [("join", patio)]
+    assert network[IP[KITCHEN]].sent == [("join", patio)]
+    assert network[IP[DEN]].sent == [] and network[IP[KITCHEN_R]].calls == []
+    assert patio.sent == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConnectTimeout("SetAVTransportURI: timed out"),  # unplugged since the snapshot
+        SoCoUPnPException("UPnP Error 800 received", "800", "<x/>"),  # refused
+        SoCoException("unparseable reply"),  # answered with a reply SoCo can't read
+    ],
+    ids=["unreachable", "refused", "unreadable"],
+)
+def test_party_skips_a_room_that_fails_to_join_and_carries_on(network, caplog, failure):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.transport = "PLAYING"
+    network[IP[LIVING]].refuse["join"] = failure  # the first room party tries
+    gateway.party()
+    assert network[IP[LIVING]].sent == []
+    assert network[IP[DEN]].sent == [("join", patio)]
+    assert network[IP[KITCHEN]].sent == [("join", patio)]
+    assert ("WARNING", "party: skipped Living Room") in [
+        (r.levelname, r.getMessage()) for r in caplog.records
+    ]
+
+
+def test_party_without_playback_gathers_into_the_first_group(network):
+    gateway = _gateway(network)
+    gateway.party()
+    assert network[IP[PATIO]].sent == [("join", network[IP[LIVING]])]
+    assert all(network[IP[u]].sent == [] for u in (LIVING, DEN, KITCHEN))
+
+
+def test_party_with_no_reachable_coordinator_is_unreachable(network):
+    gateway = _gateway(network, offline={uuid for uuid, *_ in HOME})
+    with pytest.raises(SpeakerUnreachable):
+        gateway.party()
+
+
+# -- the down-speaker back-off ------------------------------------------------------------------
+
+
+def test_a_reading_never_asks_a_down_speaker_again(network):
+    """The readings after commands and events: an unplugged speaker must not slow them down."""
+    clock = Clock()
+    gateway = _gateway(network, offline={LIVING}, clock=clock)  # asked first for the topology
+    living = network[IP[LIVING]]
+    gateway.snapshot()
+    assert living.calls == ["GetZoneGroupState"]
+
+    living.calls.clear()
+    for _ in range(3):
+        clock.now += DOWN_S * 10
+        state = gateway.snapshot()
+    assert living.calls == [] and not state.rooms[LIVING].online
+    assert network[IP[DEN]].calls.count("GetZoneGroupState") == 4  # the topology came from Den
+
+
+def test_a_probing_reading_asks_a_down_speaker_again_once_its_window_ends(network):
+    """The hub's reconcile probes: a speaker that is back comes back online."""
+    clock = Clock()
+    gateway = _gateway(network, offline={LIVING}, clock=clock)
+    living = network[IP[LIVING]]
+    gateway.snapshot()
+    living.calls.clear()
+    clock.now += DOWN_S - 1
+    gateway.snapshot(probe_down=True)
+    assert living.calls == []  # not even a probe within the window
+
+    clock.now += 1
+    gateway.snapshot(probe_down=True)
+    assert living.calls == ["GetZoneGroupState"]  # tried again once, then down again
+    living.calls.clear()
+    gateway.snapshot()
+    assert living.calls == []
+
+
+def test_speaker_that_answers_a_probe_is_online_again(network):
+    clock = Clock()
+    gateway = _gateway(network, offline={DEN}, clock=clock)
+    gateway.snapshot()
+    network[IP[DEN]].online = True
+    clock.now += DOWN_S
+    assert not gateway.snapshot().rooms[DEN].online  # not probed
+    assert gateway.snapshot(probe_down=True).rooms[DEN].online
+    assert gateway.snapshot().rooms[DEN].online
+
+
+def test_load_forgets_which_speakers_were_down(network):
+    """A Discover has just heard from the speakers it loads."""
+    gateway = _gateway(network, offline={DEN}, clock=Clock())
+    gateway.snapshot()
+    network[IP[DEN]].online = True
+    gateway.load([(uuid, ip) for uuid, ip, _, _ in HOME])
+    assert gateway.snapshot().rooms[DEN].online
+
+
+def test_command_to_a_down_speaker_still_tries_it(network):
+    gateway = _gateway(network, offline={DEN}, clock=Clock())
+    gateway.snapshot()
+    den = network[IP[DEN]]
+    den.calls.clear()
+    with pytest.raises(SpeakerUnreachable):
+        gateway.set_mute(DEN, True)
+    assert den.calls == ["mute"]
+
+
+def test_command_that_reaches_a_down_speaker_ends_its_window(network):
+    gateway = _gateway(network, offline={DEN}, clock=Clock())
+    gateway.snapshot()
+    network[IP[DEN]].online = True
+    gateway.set_volume(DEN, 5)
+    assert gateway.snapshot().rooms[DEN].online
+
+
+def test_command_that_fails_starts_a_window(network):
+    gateway = _gateway(network, clock=Clock())
+    den = network[IP[DEN]]
+    den.online = False  # unplugged after the last snapshot
+    with pytest.raises(SpeakerUnreachable):
+        gateway.set_mute(DEN, True)
+    den.calls.clear()
+    assert not gateway.snapshot().rooms[DEN].online
+    assert den.calls == []
+
+
+# -- favorites, the queue, playing a URI (soco_library does the SoCo side) ---------------------
+
+LIBRARY = (
+    "favorites",
+    "play_favorite",
+    "play_uri",
+    "queue",
+    "play_from_queue",
+    "remove_from_queue",
+    "move_in_queue",
+    "clear_queue",
+)
+
+
+def _library(monkeypatch, network) -> list[tuple]:
+    """Stand soco_library in with recorders of (function, speaker IP, *arguments).
+
+    Each first reads its speaker's uid, so an unplugged speaker fails as the real read would.
+    """
+    calls = []
+
+    def recorder(name):
+        def record(zone, *args):
+            _ = zone.uid
+            calls.append((name, next(ip for ip, z in network.items() if z is zone), *args))
+            return []
+
+        return record
+
+    for name in LIBRARY:
+        monkeypatch.setattr(soco_library, name, recorder(name))
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("call", "sent"),
+    [
+        (lambda g: g.play_favorite(DEN, "FV:2/1"), ("play_favorite", LIVING, "FV:2/1")),
+        (
+            lambda g: g.play_uri(KITCHEN, "http://example.com/stream", "Example FM", True),
+            ("play_uri", "http://example.com/stream", "Example FM", True),
+        ),
+        (lambda g: g.queue(DEN), ("queue",)),
+        (lambda g: g.play_from_queue(DEN, 2), ("play_from_queue", LIVING, 2)),
+        (lambda g: g.remove_from_queue(KITCHEN, 2), ("remove_from_queue", 2)),
+        (lambda g: g.move_in_queue(DEN, 2, 0), ("move_in_queue", 2, 0)),
+        (lambda g: g.clear_queue(LIVING), ("clear_queue",)),
+    ],
+)
+def test_group_music_goes_to_the_groups_coordinator(network, monkeypatch, call, sent):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    calls = _library(monkeypatch, network)
+    call(gateway)
+    name, *args = sent
+    assert calls == [(name, IP[LIVING], *args)]
+
+
+def test_group_music_follows_the_latest_topology(network, monkeypatch):
+    gateway = _gateway(network)
+    calls = _library(monkeypatch, network)
+    gateway.queue(DEN)  # before any snapshot the group is unknown: Den itself is asked
+    gateway.snapshot()
+    gateway.queue(DEN)
+    gateway.queue(PATIO)
+    assert calls == [("queue", IP[DEN]), ("queue", IP[LIVING]), ("queue", IP[PATIO])]
+
+
+def test_group_music_for_an_unknown_room_contacts_nobody(network, monkeypatch):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    calls = _library(monkeypatch, network)
+    with pytest.raises(UnknownRoom):
+        gateway.clear_queue("RINCON_NOPE")
+    assert calls == []
+
+
+def test_group_music_with_the_coordinator_unplugged_names_it(network, monkeypatch):
+    gateway = _gateway(network, offline={LIVING})
+    gateway.snapshot()
+    _library(monkeypatch, network)
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.queue(DEN)
+    assert e.value.room_name == "Living Room"
+
+
+@pytest.mark.parametrize(
+    ("failure", "raised"),
+    [
+        (
+            SoCoUPnPException("UPnP Error 714 received: Illegal MIME-type", "714", "<x/>"),
+            NotSupported,
+        ),
+        (SoCoException("unparseable reply"), SpeakerError),
+        (ConnectTimeout("RemoveTrackFromQueue: timed out"), SpeakerUnreachable),
+        (UnknownItem(5), UnknownItem),
+    ],
+    ids=["refused", "unreadable", "unreachable", "no-such-entry"],
+)
+def test_group_music_failures_are_gateway_errors(network, monkeypatch, failure, raised):
+    gateway = _gateway(network)
+    gateway.snapshot()
+
+    def remove(zone, index):
+        raise failure
+
+    monkeypatch.setattr(soco_library, "remove_from_queue", remove)
+    with pytest.raises(raised):
+        gateway.remove_from_queue(DEN, 5)
+
+
+def test_favorites_are_read_from_the_first_online_room(network, monkeypatch):
+    gateway = _gateway(network, offline={LIVING})
+    gateway.snapshot()
+    calls = _library(monkeypatch, network)
+    assert gateway.favorites() == []
+    assert calls == [("favorites", IP[DEN])]
+
+
+def test_favorites_come_from_the_next_room_if_one_fails(network, monkeypatch):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    network[IP[LIVING]].online = False  # unplugged since the snapshot
+    calls = _library(monkeypatch, network)
+    gateway.favorites()
+    assert calls == [("favorites", IP[DEN])]
+    assert "uid" in network[IP[LIVING]].calls
+
+
+def test_favorites_with_every_room_offline_try_one_and_name_it(network, monkeypatch):
+    gateway = _gateway(network, offline={LIVING, DEN, KITCHEN, PATIO, KITCHEN_R})
+    gateway.snapshot()
+    _library(monkeypatch, network)
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.favorites()
+    assert e.value.room_name == "Living Room"
+    assert ["uid" in network[IP[u]].calls for u in (LIVING, DEN, KITCHEN, PATIO)] == [
+        True,
+        False,
+        False,
+        False,
+    ]
+
+
+def test_favorites_of_a_house_without_speakers_are_none(network):
+    assert SocoGateway(1401, list).favorites() == []
+
+
+# -- events ------------------------------------------------------------------------------------
+
+ROOMS = (LIVING, DEN, KITCHEN, PATIO)
+
+
+def _services(zone: FakeZone) -> list[str]:
+    return [s.service for s in zone.subscriptions]
+
+
+def _all_subscriptions(network) -> list[FakeSubscription]:
+    return [s for zone in network.values() for s in zone.subscriptions]
+
+
+def _warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+
+def _subscribed(network, on_change=lambda: None, **kwargs) -> SocoGateway:
+    """A gateway subscribed to events, after the first snapshot made the subscriptions."""
+    gateway = _gateway(network, **kwargs)
+    gateway.subscribe(on_change)
+    gateway.snapshot()
+    return gateway
+
+
+def test_subscribe_sets_the_listener_port_and_leaves_subscribing_to_the_snapshot(network):
+    _gateway(network).subscribe(lambda: None)
+    assert soco.config.EVENT_LISTENER_PORT == 1401
+    # SoCo's listener read the configured port when soco.events was imported.
+    assert soco.events.event_listener.requested_port_number == 1401
+    assert _all_subscriptions(network) == []
+
+
+def test_snapshot_before_subscribe_subscribes_nothing(network):
+    _gateway(network).snapshot()  # main loads and the hub reads before it subscribes
+    assert _all_subscriptions(network) == []
+
+
+def test_each_online_room_is_subscribed_to_three_services(network):
+    _subscribed(network)
+    for uuid in ROOMS:
+        assert _services(network[IP[uuid]]) == list(SERVICES)
+    assert all(s.auto_renew for s in _all_subscriptions(network))
+    assert network[IP[KITCHEN_R]].calls == []  # a stereo partner: its room is subscribed
+
+
+def test_subscriptions_ask_for_ten_minutes_so_a_lost_one_heals_soon(network):
+    """A speaker that reboots forgets its subscriptions: renewing every few minutes finds out."""
+    _subscribed(network)
+    assert {s.requested_timeout for s in _all_subscriptions(network)} == {600}
+
+
+def test_the_event_listener_address_is_logged_once_it_listens(network, caplog):
+    caplog.set_level(logging.INFO, logger="sonos_hub.soco_events")
+    gateway = _subscribed(network)
+    gateway.snapshot()
+    logged = [r.getMessage() for r in caplog.records if "event listener" in r.getMessage()]
+    assert logged == ["UPnP event listener on 192.168.1.10:1401"]
+
+
+def test_an_event_listener_on_another_port_is_a_warning(network, caplog):
+    soco.events.event_listener.taken = {1401}  # something else on the host has it
+    _subscribed(network)
+    [warning] = _warnings(caplog)
+    assert "1402" in warning and "1401" in warning
+
+
+def test_a_subscription_that_keeps_failing_is_logged_rarely(network, caplog):
+    clock = Clock()
+    gateway = _gateway(network, clock=clock)
+    network[IP[PATIO]].refuse["subscribe"] = ConnectTimeout("SUBSCRIBE: timed out")
+    gateway.subscribe(lambda: None)
+    for _ in range(3):
+        gateway.snapshot()  # each one tries again
+    assert len(_warnings(caplog)) == 1
+    caplog.clear()
+    clock.now += 600
+    gateway.snapshot()
+    [again] = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert "Patio" in again.getMessage() and again.exc_info is None
+
+
+def test_every_event_reports_a_change(network):
+    changes = []
+    _subscribed(network, lambda: changes.append(1))
+    subscriptions = _all_subscriptions(network)
+    for s in subscriptions:
+        s.event()
+    assert len(changes) == len(subscriptions) == 12
+
+
+def test_live_subscriptions_are_kept(network):
+    gateway = _subscribed(network)
+    gateway.snapshot()
+    subscriptions = _all_subscriptions(network)
+    assert len(subscriptions) == 12 and not any(s.unsubscribed for s in subscriptions)
+
+
+def test_lost_subscription_is_renewed_at_the_next_snapshot(network):
+    gateway = _subscribed(network)
+    patio = network[IP[PATIO]]
+    old = list(patio.subscriptions)
+    old[1].is_subscribed = False  # SoCo cancelled it: its renewal failed
+    gateway.snapshot()
+    assert all(s.unsubscribed for s in old)
+    assert _services(patio) == list(SERVICES) * 2
+    assert len(_all_subscriptions(network)) == 15  # the other rooms are left alone
+
+
+def test_room_offline_at_start_is_subscribed_once_it_answers(network):
+    clock = Clock()
+    gateway = _subscribed(network, offline={DEN}, clock=clock)
+    den = network[IP[DEN]]
+    assert den.subscriptions == [] and not any(c.startswith("subscribe") for c in den.calls)
+    den.online = True
+    clock.now += DOWN_S
+    gateway.snapshot(probe_down=True)
+    assert _services(den) == list(SERVICES)
+
+
+def test_room_back_online_is_resubscribed_even_if_its_subscriptions_look_live(network):
+    clock = Clock()
+    gateway = _subscribed(network, clock=clock)
+    den = network[IP[DEN]]
+    old = list(den.subscriptions)
+    den.online = False  # power-cycled: a rebooted speaker forgets its subscriptions
+    gateway.snapshot()
+    den.online = True
+    clock.now += DOWN_S
+    gateway.snapshot(probe_down=True)
+    assert all(s.unsubscribed for s in old)
+    assert _services(den) == list(SERVICES) * 2
+
+
+def test_failed_subscription_is_logged_and_retried_at_the_next_snapshot(network, caplog):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.refuse["subscribe"] = ConnectTimeout("SUBSCRIBE: timed out")
+    gateway.subscribe(lambda: None)
+    gateway.snapshot()
+    [warning] = _warnings(caplog)
+    assert warning.startswith("no events from Patio yet")
+    assert [c for c in patio.calls if c.startswith("subscribe")] == ["subscribe avTransport"]
+    del patio.refuse["subscribe"]
+    gateway.snapshot()
+    assert _services(patio) == list(SERVICES)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        KeyError("sid"),  # a SUBSCRIBE reply without the headers SoCo expects
+        RuntimeError("can't start new thread"),  # SoCo's auto-renew thread
+        UnboundLocalError("server"),  # SoCo's listener found every port in use
+    ],
+    ids=["missing-header", "no-thread", "no-port"],
+)
+def test_any_subscription_error_is_logged_and_retried_without_failing_the_snapshot(
+    network, caplog, error
+):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.refuse["subscribe"] = error
+    gateway.subscribe(lambda: None)
+    state = gateway.snapshot()
+    assert len(state.rooms) == 4 and state.rooms[PATIO].online
+    [warning] = _warnings(caplog)
+    assert warning.startswith("no events from Patio yet")
+    assert all(_services(network[IP[uuid]]) == list(SERVICES) for uuid in (LIVING, DEN, KITCHEN))
+    del patio.refuse["subscribe"]
+    gateway.snapshot()
+    assert _services(patio) == list(SERVICES)
+
+
+def test_subscription_trouble_never_fails_a_snapshot(network, caplog, monkeypatch):
+    def broken_sync(self, state):
+        raise RuntimeError("subscriptions in a bad state")
+
+    monkeypatch.setattr(soco_events.EventSubscriptions, "sync", broken_sync)
+    gateway = _gateway(network)
+    gateway.subscribe(lambda: None)
+    assert len(gateway.snapshot().rooms) == 4
+    assert "subscriptions in a bad state" in caplog.text
+    gateway.set_volume(PATIO, 30)  # and commands still go where the snapshot says
+    assert network[IP[PATIO]].sent == [("volume", 30)]
+
+
+def test_a_listener_that_cannot_start_is_logged_not_raised(network, caplog):
+    gateway = _gateway(network)
+    for uuid in ROOMS:
+        # What SoCo raises when its listener found no local address to listen on.
+        network[IP[uuid]].refuse["subscribe"] = ValueError("not enough values to unpack")
+    gateway.subscribe(lambda: None)
+    assert len(gateway.snapshot().rooms) == 4
+    assert len(_warnings(caplog)) == 4
+
+
+def test_renewal_failure_is_logged_and_reported_as_a_change(network, caplog):
+    changes = []
+    _subscribed(network, lambda: changes.append(1))
+    network[IP[PATIO]].subscriptions[0].auto_renew_fail(ConnectTimeout("renew: timed out"))
+    [warning] = _warnings(caplog)
+    assert "Patio" in warning
+    assert changes == [1]  # its refresh resubscribes it
+
+
+def test_load_drops_every_subscription_for_the_next_snapshot_to_renew(network):
+    gateway = _subscribed(network)
+    old = _all_subscriptions(network)
+    # A Discover finds Patio at .99; the topology already says so.
+    moved = (
+        f'<ZoneGroupMember UUID="{PATIO}" ZoneName="Patio"'
+        ' Location="http://192.168.1.99:1400/xml/device_description.xml"/>'
+    )
+    topology = _zgs(
+        (LIVING, _member(LIVING) + _member(DEN) + _member(KITCHEN) + _member(KITCHEN_R, INVISIBLE)),
+        (PATIO, moved),
+    )
+    for zone in network.values():
+        zone.topology = topology
+    network["192.168.1.99"] = FakeZone(True, topology, "Sonos Connect:Amp", PATIO)
+    gateway.load([(LIVING, IP[LIVING]), (PATIO, "192.168.1.99")])
+    assert len(old) == 12 and all(s.unsubscribed for s in old)
+    assert len(_all_subscriptions(network)) == 12  # nothing new until the snapshot
+
+    gateway.snapshot()
+    new = [s for s in _all_subscriptions(network) if s not in old]
+    assert len(new) == 12 and not any(s.unsubscribed for s in new)
+    assert _services(network["192.168.1.99"]) == list(SERVICES)
+
+
+def test_close_unsubscribes_everything_and_stops_the_listener(network):
+    gateway = _subscribed(network)
+    gateway.close()
+    subscriptions = _all_subscriptions(network)
+    assert len(subscriptions) == 12 and all(s.unsubscribed for s in subscriptions)
+    assert soco.events.event_listener.stopped
+    gateway.snapshot()
+    assert len(_all_subscriptions(network)) == 12  # closed: nothing is subscribed again
+
+
+async def _started(hub: StateHub) -> None:
+    """Start the hub and wait for its first reading, which it makes in the background."""
+    await hub.start()
+    deadline = time.monotonic() + 2
+    while not hub.ready:
+        assert time.monotonic() < deadline, "no first reading"
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.anyio
+async def test_only_the_hub_reconcile_probes_a_down_speaker(network):
+    clock = Clock()
+    gateway = _gateway(network, offline={DEN}, clock=clock)
+    hub = StateHub(gateway, asyncio.get_running_loop(), reconcile_s=0.2)
+    await _started(hub)
+    try:
+        den = network[IP[DEN]]
+        den.online, den.calls = True, []  # plugged back in
+        clock.now += DOWN_S
+        await hub.refresh()  # as after a command
+        assert den.calls == [] and not hub.state.rooms[DEN].online
+        deadline = time.monotonic() + 2
+        while not hub.state.rooms[DEN].online:
+            assert time.monotonic() < deadline, "not probed by the reconcile"
+            await asyncio.sleep(0.01)
+    finally:
+        await hub.stop()
+
+
+@pytest.mark.anyio
+async def test_the_hub_reconcile_renews_a_lost_subscription(network):
+    gateway = _gateway(network)
+    hub = StateHub(gateway, asyncio.get_running_loop(), reconcile_s=0.05)
+    await _started(hub)
+    try:
+        patio = network[IP[PATIO]]
+        assert _services(patio) == list(SERVICES)  # made by the hub's first refresh
+        patio.subscriptions[0].is_subscribed = False
+        deadline = time.monotonic() + 2
+        while len(patio.subscriptions) < 6:
+            assert time.monotonic() < deadline, "not resubscribed"
+            await asyncio.sleep(0.01)
+    finally:
+        await hub.stop()

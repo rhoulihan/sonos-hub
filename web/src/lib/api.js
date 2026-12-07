@@ -1,0 +1,95 @@
+/** The hub's REST API: `call()`, and one helper per route. */
+
+/**
+ * A request the hub refused, or one that never reached it.
+ * `status` is the HTTP status (0 when the hub could not be reached), `error` the hub's code
+ * (`unreachable`, `speaker_error`, `unknown_room`, `unknown_item`, `not_supported`,
+ * `discover_in_progress`; `http_error` when the reply has none, as for a 422; `network` for
+ * status 0), and `room` the name of the speaker that did not answer (503) or whose reply the hub
+ * couldn't read (502), else null. `detail` is the reply's `detail`, if
+ * any: on a 422, FastAPI's list of the request fields it refused (`{loc: ['body', 'url'], ...}`).
+ */
+export class ApiError extends Error {
+  constructor(status, error, room = null, detail = null) {
+    super(room ? `${error}: ${room}` : `${error} (${status})`)
+    this.name = 'ApiError'
+    this.status = status
+    this.error = error
+    this.room = room
+    this.detail = detail
+  }
+}
+
+async function readJson(response) {
+  const text = await response.text()
+  return text ? JSON.parse(text) : null // a 204 has no body
+}
+
+/** Send a request; resolve to the reply's JSON, or null when it has none. */
+export async function call(method, path, body) {
+  const init = { method }
+  if (body !== undefined) {
+    init.headers = { 'Content-Type': 'application/json' }
+    init.body = JSON.stringify(body)
+  }
+  let response
+  try {
+    response = await fetch(path, init)
+  } catch {
+    throw new ApiError(0, 'network')
+  }
+  if (!response.ok) {
+    const reply = await readJson(response).catch(() => null) // e.g. a proxy's HTML error page
+    throw new ApiError(
+      response.status,
+      reply?.error ?? 'http_error',
+      reply?.room ?? null,
+      reply?.detail ?? null,
+    )
+  }
+  return readJson(response)
+}
+
+/** A path with each interpolated id URL-encoded: path`/api/groups/${coord}/play`. */
+function path(strings, ...ids) {
+  return strings.reduce((out, s, i) => out + encodeURIComponent(ids[i - 1]) + s)
+}
+
+export const getHealth = () => call('GET', '/api/health')
+export const getState = () => call('GET', '/api/state')
+export const discover = () => call('POST', '/api/discover')
+
+// Group commands go to the group's coordinator.
+export const play = (coord) => call('POST', path`/api/groups/${coord}/play`)
+export const pause = (coord) => call('POST', path`/api/groups/${coord}/pause`)
+export const next = (coord) => call('POST', path`/api/groups/${coord}/next`)
+export const previous = (coord) => call('POST', path`/api/groups/${coord}/previous`)
+export const setGroupVolume = (coord, volume) =>
+  call('POST', path`/api/groups/${coord}/volume`, { volume })
+
+export const setRoomVolume = (uuid, volume) =>
+  call('POST', path`/api/rooms/${uuid}/volume`, { volume })
+export const setMute = (uuid, muted) => call('POST', path`/api/rooms/${uuid}/mute`, { muted })
+export const join = (uuid, coordinator) =>
+  call('POST', path`/api/rooms/${uuid}/join`, { coordinator })
+export const unjoin = (uuid) => call('POST', path`/api/rooms/${uuid}/unjoin`)
+export const party = () => call('POST', '/api/party')
+
+export const getFavorites = () => call('GET', '/api/favorites')
+export const playFavorite = (coord, id) => call('POST', path`/api/groups/${coord}/favorite`, { id })
+
+// A station is {name, url, logo_url?}; adding or updating one resolves to the saved station.
+export const getStations = () => call('GET', '/api/stations')
+export const addStation = (station) => call('POST', '/api/stations', station)
+export const updateStation = (id, station) => call('PUT', path`/api/stations/${id}`, station)
+export const deleteStation = (id) => call('DELETE', path`/api/stations/${id}`)
+export const playStation = (coord, id) => call('POST', path`/api/groups/${coord}/station`, { id })
+
+export const getQueue = (coord) => call('GET', path`/api/groups/${coord}/queue`)
+export const playFromQueue = (coord, index) =>
+  call('POST', path`/api/groups/${coord}/queue/play`, { index })
+export const moveInQueue = (coord, index, newIndex) =>
+  call('POST', path`/api/groups/${coord}/queue/move`, { index, new_index: newIndex })
+export const removeFromQueue = (coord, index) =>
+  call('DELETE', path`/api/groups/${coord}/queue/${index}`)
+export const clearQueue = (coord) => call('DELETE', path`/api/groups/${coord}/queue`)

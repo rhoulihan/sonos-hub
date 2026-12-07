@@ -1,0 +1,48 @@
+import logging
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI
+
+from sonos_hub.api import create_app
+from sonos_hub.config import Settings
+from sonos_hub.fake_gateway import FakeGateway
+from sonos_hub.gateway import SonosGateway
+from sonos_hub.soco_gateway import SocoGateway
+from sonos_hub.store import Store
+
+
+def build_gateway(settings: Settings, store: Store) -> SonosGateway:
+    if settings.fake:
+        return FakeGateway()
+    gateway = SocoGateway(settings.event_port, store.speaker_rows)
+    gateway.load(store.speakers())  # the speakers cached by the last Discover
+    return gateway
+
+
+def build_app(settings: Settings) -> FastAPI:
+    """The hub. In FAKE mode it is the placeholder home in memory, Discover included: FAKE mode
+    never touches the network."""
+    Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
+    store = Store(settings.db_path)
+    gateway = build_gateway(settings, store)
+    discover_speakers = gateway.discover if isinstance(gateway, FakeGateway) else None
+    return create_app(gateway, store, settings, discover_speakers=discover_speakers)
+
+
+def main() -> None:
+    settings = Settings()
+    logging.basicConfig(
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=settings.log_level
+    )
+    uvicorn.run(
+        build_app(settings),
+        host="0.0.0.0",
+        port=settings.port,
+        log_level=settings.log_level.lower(),
+        log_config=None,  # uvicorn's lines go to the root handler above, in the same format
+    )
+
+
+if __name__ == "__main__":
+    main()

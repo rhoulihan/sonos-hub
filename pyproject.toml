@@ -1,0 +1,37 @@
+[project]
+name = "sonos-hub"
+version = "0.1.0"
+description = "Self-hosted Sonos S1 control hub"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.2",
+    "pydantic-settings>=2.16.4",
+    "soco>=0.32,<0.33",
+    "uvicorn[standard]>=0.55.0",
+]
+
+[project.scripts]
+sonos-hub = "sonos_hub.main:main"
+
+[build-system]
+requires = ["uv_build>=0.9.18,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not live'"
+markers = ["live: talks to real Sonos speakers on the LAN (must be silent)"]
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
+]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["docs"]

@@ -1,0 +1,344 @@
+import { flushSync, mount, unmount } from 'svelte'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { deferred } from '../../test/home.js'
+import * as api from '../lib/api.js'
+import { ApiError } from '../lib/api.js'
+import { toast as appToast } from '../lib/toast.svelte.js'
+import Settings from './Settings.svelte'
+
+vi.mock('../lib/api.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  discover: vi.fn(),
+  getStations: vi.fn(),
+  addStation: vi.fn(),
+  updateStation: vi.fn(),
+  deleteStation: vi.fn(),
+}))
+
+const speaker = (name, model, ip) => ({ uuid: `RINCON_${name}`, name, model, ip })
+const EXAMPLE = {
+  id: 1,
+  name: 'Example FM',
+  url: 'http://example.com/stream',
+  logo_url: 'http://example.com/logo.png',
+}
+const TEST = { id: 2, name: 'Test FM', url: 'http://example.com/s', logo_url: null }
+
+let target
+let component
+
+async function render() {
+  component = mount(Settings, { target })
+  await settle()
+}
+
+/** Let pending requests resolve and the page redraw. */
+async function settle() {
+  for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+  flushSync()
+}
+
+const button = (text) =>
+  [...target.querySelectorAll('button')].find((b) => b.textContent.trim() === text)
+const labelled = (label) => target.querySelector(`[aria-label="${label}"]`)
+const field = (label) => {
+  const tag = [...target.querySelectorAll('label')].find((l) => l.textContent.trim() === label)
+  return target.querySelector(`#${tag.htmlFor}`)
+}
+const stations = () => [...target.querySelectorAll('[aria-labelledby="stations-heading"] > li')]
+const toast = () => appToast.text // App.svelte shows it
+
+function click(element) {
+  element.click()
+  flushSync()
+}
+
+function type(input, value) {
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  flushSync()
+}
+
+beforeEach(() => {
+  target = document.createElement('div')
+  document.body.append(target)
+  appToast.clear()
+  api.discover.mockReset()
+  api.getStations.mockReset().mockResolvedValue([EXAMPLE, TEST])
+  api.addStation.mockReset().mockImplementation(async (s) => ({ id: 3, ...s }))
+  api.updateStation.mockReset().mockImplementation(async (id, s) => ({ id, ...s }))
+  api.deleteStation.mockReset().mockResolvedValue(null)
+})
+
+/** Leave the page, as navigating away does. */
+function leave() {
+  unmount(component)
+  component = null
+}
+
+afterEach(() => {
+  if (component) unmount(component)
+  target.remove()
+  vi.restoreAllMocks()
+})
+
+describe('discover', () => {
+  test('busy until the hub answers, then how many it found: name, model and IP', async () => {
+    const reply = deferred()
+    api.discover.mockReturnValue(reply.promise)
+    await render()
+    click(button('Discover speakers'))
+    expect(api.discover).toHaveBeenCalledOnce()
+    // aria-disabled, not disabled: a focused button that turns disabled loses focus.
+    expect(button('Discover speakers').getAttribute('aria-disabled')).toBe('true')
+    click(button('Discover speakers'))
+    expect(api.discover).toHaveBeenCalledOnce()
+    expect(target.querySelector('.spinner')).not.toBeNull()
+    expect(target.textContent).toContain('Looking for speakers')
+
+    reply.resolve({
+      found: [
+        speaker('Patio', 'Connect:Amp', '192.168.1.24'),
+        speaker('Den', 'Play:3', '192.168.1.22'),
+      ],
+    })
+    await settle()
+    expect(button('Discover speakers').getAttribute('aria-disabled')).toBe('false')
+    expect(target.querySelector('.spinner')).toBeNull()
+    expect(target.textContent).toContain('Found 2 speakers')
+    const found = [...target.querySelectorAll('[aria-label="Speakers found"] > li')]
+    expect(found.map((li) => li.textContent.replace(/\s+/g, ' ').trim())).toEqual([
+      'Den Play:3 · 192.168.1.22',
+      'Patio Connect:Amp · 192.168.1.24',
+    ])
+  })
+
+  test('one speaker is "1 speaker"', async () => {
+    api.discover.mockResolvedValue({ found: [speaker('Den', 'Play:3', '192.168.1.22')] })
+    await render()
+    click(button('Discover speakers'))
+    await settle()
+    expect(target.textContent).toContain('Found 1 speaker')
+    expect(target.textContent).not.toContain('Found 1 speakers')
+  })
+
+  test('none: says so, with a hint', async () => {
+    api.discover.mockResolvedValue({ found: [] })
+    await render()
+    click(button('Discover speakers'))
+    await settle()
+    expect(target.textContent).toContain('Found 0 speakers')
+    expect(target.querySelector('[aria-label="Speakers found"]')).toBeNull()
+  })
+
+  test('a Discover that fails after the page is gone is still toasted', async () => {
+    const reply = deferred()
+    api.discover.mockReturnValue(reply.promise)
+    await render()
+    click(button('Discover speakers'))
+    leave()
+    reply.reject(new ApiError(409, 'discover_in_progress'))
+    await settle()
+    expect(toast()).toBe('Discovery is already running')
+  })
+
+  test('one already running: a toast says so', async () => {
+    api.discover.mockRejectedValue(new ApiError(409, 'discover_in_progress'))
+    await render()
+    click(button('Discover speakers'))
+    await settle()
+    expect(toast()).toBe('Discovery is already running')
+    expect(button('Discover speakers').getAttribute('aria-disabled')).toBe('false')
+  })
+})
+
+describe('stations', () => {
+  test('listed with their URL and logo, or a placeholder', async () => {
+    await render()
+    const [example, test] = stations()
+    expect(example.textContent).toContain('Example FM')
+    expect(example.textContent).toContain('http://example.com/stream')
+    expect(example.querySelector('img').getAttribute('src')).toBe('http://example.com/logo.png')
+    expect(test.querySelector('img')).toBeNull()
+  })
+
+  test('none yet: says so', async () => {
+    api.getStations.mockResolvedValue([])
+    await render()
+    expect(target.textContent).toContain('No radio stations yet')
+  })
+
+  test('add: trimmed, an empty logo URL is null, then the list is read again', async () => {
+    await render()
+    type(field('Name'), '  New FM ')
+    type(field('Stream URL'), ' http://example.com/new ')
+    type(field('Logo URL (optional)'), '   ')
+    click(button('Add station'))
+    await settle()
+    expect(api.addStation).toHaveBeenCalledWith({
+      name: 'New FM',
+      url: 'http://example.com/new',
+      logo_url: null,
+    })
+    expect(api.getStations).toHaveBeenCalledTimes(2)
+    expect(field('Name').value).toBe('') // ready for the next one
+    expect(toast()).toBe('Added New FM')
+  })
+
+  test('add: a logo URL is sent as given', async () => {
+    await render()
+    type(field('Name'), 'New FM')
+    type(field('Stream URL'), 'http://example.com/new')
+    type(field('Logo URL (optional)'), 'https://example.com/new.png')
+    click(button('Add station'))
+    await settle()
+    expect(api.addStation).toHaveBeenCalledWith({
+      name: 'New FM',
+      url: 'http://example.com/new',
+      logo_url: 'https://example.com/new.png',
+    })
+  })
+
+  test('edit fills the form; Save updates that station', async () => {
+    await render()
+    click(labelled('Edit Example FM'))
+    await settle()
+    expect(target.textContent).toContain('Edit Example FM')
+    expect(field('Name').value).toBe('Example FM')
+    expect(field('Stream URL').value).toBe('http://example.com/stream')
+    expect(field('Logo URL (optional)').value).toBe('http://example.com/logo.png')
+    expect(document.activeElement).toBe(field('Name'))
+
+    type(field('Name'), 'Example FM 2')
+    type(field('Logo URL (optional)'), '')
+    click(button('Save'))
+    await settle()
+    expect(api.updateStation).toHaveBeenCalledWith(1, {
+      name: 'Example FM 2',
+      url: 'http://example.com/stream',
+      logo_url: null,
+    })
+    expect(api.addStation).not.toHaveBeenCalled()
+    expect(button('Add station')).toBeDefined() // back to adding
+    expect(toast()).toBe('Saved Example FM 2')
+  })
+
+  test('Cancel stops editing and empties the form', async () => {
+    await render()
+    click(labelled('Edit Test FM'))
+    await settle()
+    click(button('Cancel'))
+    expect(field('Name').value).toBe('')
+    expect(button('Add station')).toBeDefined()
+    expect(button('Save')).toBeUndefined()
+  })
+
+  test('a field the hub refuses (422) is marked, says what it wants, and takes focus', async () => {
+    api.addStation.mockRejectedValueOnce(
+      new ApiError(422, 'http_error', null, [
+        { type: 'value_error', loc: ['body', 'url'], msg: 'Value error, bad' },
+      ]),
+    )
+    await render()
+    type(field('Name'), 'Bad FM')
+    type(field('Stream URL'), 'ftp://example.com/s')
+    click(button('Add station'))
+    await settle()
+    const url = field('Stream URL')
+    expect(url.getAttribute('aria-invalid')).toBe('true')
+    expect(field('Name').getAttribute('aria-invalid')).toBe('false')
+    const problem = target.querySelector(`#${url.getAttribute('aria-describedby')}`)
+    expect(problem.textContent).toBe('Enter a URL that starts with http:// or https://')
+    expect(document.activeElement).toBe(url)
+    expect(url.value).toBe('ftp://example.com/s') // kept, to fix
+
+    type(url, 'http://example.com/s')
+    click(button('Add station'))
+    await settle()
+    expect(api.addStation).toHaveBeenCalledTimes(2)
+    expect(target.textContent).not.toContain('Enter a URL that starts')
+  })
+
+  test('a missing name is marked on the name', async () => {
+    api.addStation.mockRejectedValueOnce(
+      new ApiError(422, 'http_error', null, [{ type: 'string_too_short', loc: ['body', 'name'] }]),
+    )
+    await render()
+    click(button('Add station'))
+    await settle()
+    expect(field('Name').getAttribute('aria-invalid')).toBe('true')
+    expect(target.textContent).toContain('Enter a name')
+    expect(document.activeElement).toBe(field('Name'))
+  })
+
+  test('a save that fails otherwise: a toast, and the form keeps what was typed', async () => {
+    api.addStation.mockRejectedValue(new ApiError(0, 'network'))
+    await render()
+    type(field('Name'), 'New FM')
+    click(button('Add station'))
+    await settle()
+    expect(toast()).toBe("Can't reach the hub")
+    expect(field('Name').value).toBe('New FM')
+  })
+
+  test('delete asks first, in the page; Cancel keeps the station', async () => {
+    const confirm = vi.spyOn(window, 'confirm')
+    await render()
+    click(labelled('Delete Example FM'))
+    expect(confirm).not.toHaveBeenCalled()
+    expect(stations()[0].textContent).toContain('Delete Example FM?')
+    click(button('Cancel'))
+    await settle()
+    expect(api.deleteStation).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(labelled('Delete Example FM'))
+  })
+
+  test('delete, once confirmed, removes the station and reads the list again', async () => {
+    await render()
+    click(labelled('Delete Example FM'))
+    api.getStations.mockResolvedValue([TEST])
+    click(button('Delete'))
+    await settle()
+    expect(api.deleteStation).toHaveBeenCalledWith(1)
+    expect(stations().length).toBe(1)
+    expect(toast()).toBe('Deleted Example FM')
+    expect(document.activeElement).toBe(target.querySelector('#stations-heading'))
+  })
+
+  test('a delete that ends after the page is gone: nothing is read or focused', async () => {
+    const removal = deferred()
+    api.deleteStation.mockReturnValue(removal.promise)
+    await render()
+    click(labelled('Delete Example FM'))
+    click(button('Delete'))
+    leave()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    removal.resolve(null)
+    await settle()
+    expect(api.getStations).toHaveBeenCalledOnce()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  test('a refused save that ends after the page is gone focuses nothing', async () => {
+    const saving = deferred()
+    api.addStation.mockReturnValue(saving.promise)
+    await render()
+    click(button('Add station'))
+    leave()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    saving.reject(new ApiError(422, 'http_error', null, [{ loc: ['body', 'name'] }]))
+    await settle()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  test('deleting the station being edited stops the edit', async () => {
+    await render()
+    click(labelled('Edit Example FM'))
+    await settle()
+    click(labelled('Delete Example FM'))
+    click(button('Delete'))
+    await settle()
+    expect(button('Add station')).toBeDefined()
+    expect(field('Name').value).toBe('')
+  })
+})
