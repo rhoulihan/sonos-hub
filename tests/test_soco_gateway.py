@@ -7,12 +7,14 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlparse
 
 import pytest
 import soco
 import soco.events
-from requests.exceptions import ConnectTimeout
+from requests.exceptions import ConnectTimeout, HTTPError
 from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 
 from sonos_hub import soco_events, soco_gateway, soco_library
@@ -27,13 +29,14 @@ from sonos_hub.gateway import (
     UnknownRoom,
 )
 from sonos_hub.main import build_gateway
-from sonos_hub.model import Group, Room, Track
+from sonos_hub.model import Group, LineIn, Room, RoomSettings, Track
 from sonos_hub.soco_events import SERVICES
 from sonos_hub.soco_gateway import (
     DOWN_S,
     SocoGateway,
     TopologyGroup,
     TopologyMember,
+    lists_line_in,
     parse_zone_group_state,
 )
 from sonos_hub.state_hub import StateHub
@@ -79,6 +82,16 @@ TOPOLOGY = _zgs(
     (PATIO, _member(PATIO)),
 )
 NO_TRACK = dict.fromkeys(("title", "artist", "album", "album_art", "position", "uri"), "")
+# A real Play:3's device description (no line-in), and the service a speaker with one also lists.
+PLAY3_DESCRIPTION = (
+    Path(__file__).parent / "fixtures" / "device_description_play3.xml"
+).read_text()
+AUDIO_IN_SERVICE = (
+    "<service><serviceType>urn:schemas-upnp-org:service:AudioIn:1</serviceType>"
+    "<serviceId>urn:upnp-org:serviceId:AudioIn</serviceId>"
+    "<controlURL>/AudioIn/Control</controlURL><eventSubURL>/AudioIn/Event</eventSubURL>"
+    "<SCPDURL>/xml/AudioIn1.xml</SCPDURL></service>"
+)
 
 
 class FakeSubscription:
@@ -141,10 +154,31 @@ class FakeZone:
         self.zone_name, self.icon, self.configuration = name, ICON, "1"
         self.volume_value, self.muted, self.group_volume = 20, False, 20
         self.transport, self.track, self.media = "STOPPED", NO_TRACK, {"uri": "", "channel": ""}
+        # Room settings as the speaker keeps them: UPnP's strings, by the name of its reply.
+        self.settings = {
+            "CurrentBass": "0",
+            "CurrentTreble": "0",
+            "CurrentLoudness": "1",
+            "LF": "100",  # each channel's volume: SoCo's balance
+            "RF": "100",
+            "CurrentLEDState": "On",
+            "CurrentButtonLockState": "Off",
+            "CurrentName": "Audio Component",  # the line-in's name and icon
+            "CurrentIcon": "AudioComponent",
+            "CurrentLeftLineInLevel": "4",
+            "CurrentRightLineInLevel": "4",
+            "RoomUUID": "",  # autoplay: off
+            "CurrentVolume": "50",
+            "UseVolume": "0",
+            "IncludeLinkedZones": "0",
+        }
+        self.line_in = False  # whether its device description lists AudioIn (a line-in socket)
         self.calls: list[str] = []
         self.sent: list[tuple[str, object]] = []  # commands that went through, with their args
+        self.asked: list[tuple[str, object]] = []  # settings read, with their args
         self.refuse: dict[str, Exception] = {}
         self.info_timeouts: list[object] = []
+        self.description_timeouts: list[object] = []
         self.subscriptions: list[FakeSubscription] = []
         # Actions take SoCo's explicit argument list; a call without one would make real SoCo
         # fetch the service description first, outside REQUEST_TIMEOUT.
@@ -155,7 +189,38 @@ class FakeZone:
             subscribe=partial(self._subscribe, "zoneGroupTopology"),
         )
         self.renderingControl = SimpleNamespace(
-            subscribe=partial(self._subscribe, "renderingControl")
+            subscribe=partial(self._subscribe, "renderingControl"),
+            GetBass=partial(self._ask, "GetBass", ["CurrentBass"]),
+            GetTreble=partial(self._ask, "GetTreble", ["CurrentTreble"]),
+            GetLoudness=partial(self._ask, "GetLoudness", ["CurrentLoudness"]),
+            GetVolume=self._channel_volume,
+            SetBass=partial(self._keep, "SetBass", {"DesiredBass": "CurrentBass"}),
+            SetTreble=partial(self._keep, "SetTreble", {"DesiredTreble": "CurrentTreble"}),
+            SetLoudness=partial(self._keep, "SetLoudness", {"DesiredLoudness": "CurrentLoudness"}),
+            SetVolume=self._set_channel_volume,
+        )
+        self.audioIn = SimpleNamespace(
+            GetAudioInputAttributes=partial(
+                self._ask_line_in, "GetAudioInputAttributes", ["CurrentName", "CurrentIcon"]
+            ),
+            SetAudioInputAttributes=partial(
+                self._keep_line_in,
+                "SetAudioInputAttributes",
+                {"DesiredName": "CurrentName", "DesiredIcon": "CurrentIcon"},
+            ),
+            GetLineInLevel=partial(
+                self._ask_line_in,
+                "GetLineInLevel",
+                ["CurrentLeftLineInLevel", "CurrentRightLineInLevel"],
+            ),
+            SetLineInLevel=partial(
+                self._keep_line_in,
+                "SetLineInLevel",
+                {
+                    "DesiredLeftLineInLevel": "CurrentLeftLineInLevel",
+                    "DesiredRightLineInLevel": "CurrentRightLineInLevel",
+                },
+            ),
         )
         self.groupRenderingControl = SimpleNamespace(
             SnapshotGroupVolume=lambda args: self._call("SnapshotGroupVolume", True),
@@ -178,7 +243,84 @@ class FakeZone:
                 },
             ),
             SetZoneAttributes=self._set_zone_attributes,
+            GetLEDState=partial(self._ask, "GetLEDState", ["CurrentLEDState"]),
+            SetLEDState=partial(self._keep, "SetLEDState", {"DesiredLEDState": "CurrentLEDState"}),
+            GetButtonLockState=partial(self._ask, "GetButtonLockState", ["CurrentButtonLockState"]),
+            SetButtonLockState=partial(
+                self._keep,
+                "SetButtonLockState",
+                {"DesiredButtonLockState": "CurrentButtonLockState"},
+            ),
+            # The autoplay actions echo their Source argument, cut to 4 characters, as S1 does.
+            GetAutoplayRoomUUID=partial(self._ask_autoplay, "GetAutoplayRoomUUID", ["RoomUUID"]),
+            SetAutoplayRoomUUID=partial(
+                self._keep, "SetAutoplayRoomUUID", {"RoomUUID": "RoomUUID"}
+            ),
+            GetAutoplayVolume=partial(self._ask_autoplay, "GetAutoplayVolume", ["CurrentVolume"]),
+            SetAutoplayVolume=partial(self._keep, "SetAutoplayVolume", {"Volume": "CurrentVolume"}),
+            GetUseAutoplayVolume=partial(self._ask_autoplay, "GetUseAutoplayVolume", ["UseVolume"]),
+            SetUseAutoplayVolume=partial(
+                self._keep, "SetUseAutoplayVolume", {"UseVolume": "UseVolume"}
+            ),
+            GetAutoplayLinkedZones=partial(
+                self._ask_autoplay, "GetAutoplayLinkedZones", ["IncludeLinkedZones"]
+            ),
+            SetAutoplayLinkedZones=partial(
+                self._keep, "SetAutoplayLinkedZones", {"IncludeLinkedZones": "IncludeLinkedZones"}
+            ),
         )
+
+    def _ask(self, action: str, keys: list[str], args: list[tuple[str, object]]) -> dict:
+        """A settings read: `keys` of `settings`, as SoCo gives a reply (every value a string)."""
+        self._call(action, None)
+        self.asked.append((action, args))
+        return {key: self.settings[key] for key in keys}
+
+    def _ask_autoplay(self, action: str, keys: list[str], args: list[tuple[str, object]]) -> dict:
+        return self._ask(action, keys, args) | {"Source": str(dict(args).get("Source", ""))[:4]}
+
+    def _ask_line_in(self, action: str, keys: list[str], args: list[tuple[str, object]]) -> dict:
+        self._no_line_in(action)
+        return self._ask(action, keys, args)
+
+    def _keep(self, action: str, kept: dict[str, str], args: list[tuple[str, object]]) -> bool:
+        """A settings write: each argument named in `kept` is kept, as a string, in `settings`."""
+        self._send(action, args)
+        for arg, value in args:
+            if arg in kept:
+                self.settings[kept[arg]] = str(value)
+        return True
+
+    def _keep_line_in(self, action: str, kept: dict[str, str], args) -> bool:
+        self._no_line_in(action)
+        return self._keep(action, kept, args)
+
+    def _no_line_in(self, action: str) -> None:
+        """A speaker without AudioIn has no such service: the hub must never ask it."""
+        if not self.line_in:
+            self.calls.append(action)
+            raise NotSupportedException(f"{action}: no AudioIn service")
+
+    def _channel_volume(self, args: list[tuple[str, object]]) -> dict:
+        self._call("GetVolume", None)
+        self.asked.append(("GetVolume", args))
+        return {"CurrentVolume": self.settings[str(dict(args)["Channel"])]}
+
+    def _set_channel_volume(self, args: list[tuple[str, object]]) -> bool:
+        self._send("SetVolume", args)
+        values = dict(args)
+        self.settings[str(values["Channel"])] = str(values["DesiredVolume"])
+        return True
+
+    def description(self, timeout: object) -> SimpleNamespace:
+        """Its /xml/device_description.xml, as requests.get gives it: the Play:3's real one,
+        with the AudioIn service a speaker with a line-in socket lists."""
+        self._call("device_description.xml", None)
+        self.description_timeouts.append(timeout)
+        xml = PLAY3_DESCRIPTION
+        if self.line_in:  # first in the top-level device's services, as a Play:5 lists it
+            xml = xml.replace("<serviceList>", "<serviceList>" + AUDIO_IN_SERVICE, 1)
+        return SimpleNamespace(status_code=200, content=xml.encode(), raise_for_status=lambda: None)
 
     def _call(self, action: str, result):
         self.calls.append(action)
@@ -254,8 +396,22 @@ class FakeZone:
 def network(monkeypatch):
     """IP -> FakeZone. An IP without a registered zone behaves like an unplugged speaker."""
     zones: dict[str, FakeZone] = {}
+
+    def zone_at(ip: str) -> FakeZone:
+        zone = zones.setdefault(ip, FakeZone(False))
+        zone.ip_address = ip  # as SoCo has it
+        return zone
+
     for module in (soco_gateway, soco_events):
-        monkeypatch.setattr(module, "SoCo", lambda ip: zones.setdefault(ip, FakeZone(False)))
+        monkeypatch.setattr(module, "SoCo", zone_at)
+
+    def http_get(url: str, timeout: object = None) -> SimpleNamespace:
+        """The one plain HTTP request the gateway makes: a speaker's device description."""
+        parts = urlparse(url)
+        assert (parts.port, parts.path) == (1400, "/xml/device_description.xml"), url
+        return zone_at(parts.hostname or "").description(timeout)
+
+    monkeypatch.setattr("requests.get", http_get)
     # SocoGateway sets these process-wide; restore them after the test.
     monkeypatch.setattr(soco.config, "REQUEST_TIMEOUT", soco.config.REQUEST_TIMEOUT)
     monkeypatch.setattr(soco.config, "EVENT_LISTENER_PORT", soco.config.EVENT_LISTENER_PORT)
@@ -1052,6 +1208,377 @@ def test_renames_go_one_at_a_time(network):
     second.join(5)
     assert [args[0][1] for _, args in network[IP[KITCHEN_R]].sent] == ["Cafe", "Study"]
     assert left.zone_name == network[IP[KITCHEN_R]].zone_name == "Study"
+
+
+# -- room settings -----------------------------------------------------------------------------
+
+INSTANCE = ("InstanceID", 0)
+SOURCE = ("Source", "")  # the autoplay actions' source: "" as the speakers answer it
+READ_SETTINGS = [
+    ("GetBass", [INSTANCE]),
+    ("GetTreble", [INSTANCE]),
+    ("GetLoudness", [INSTANCE, ("Channel", "Master")]),
+    ("GetVolume", [INSTANCE, ("Channel", "LF")]),
+    ("GetVolume", [INSTANCE, ("Channel", "RF")]),
+    ("GetLEDState", []),
+    ("GetButtonLockState", []),
+]
+LINE_IN_ACTIONS = {
+    "GetAudioInputAttributes",
+    "SetAudioInputAttributes",
+    "GetLineInLevel",
+    "SetLineInLevel",
+}
+PAIRED = _zgs((KITCHEN, _member(KITCHEN, PAIR) + _member(KITCHEN_R, INVISIBLE + PAIR)))
+
+
+def test_lists_line_in_by_the_audio_in_service_only():
+    assert not lists_line_in(PLAY3_DESCRIPTION.encode())  # VirtualLineIn is no socket
+    with_audio_in = PLAY3_DESCRIPTION.replace(
+        "<serviceList>", "<serviceList>" + AUDIO_IN_SERVICE, 1
+    )
+    assert lists_line_in(with_audio_in.encode())
+
+
+def test_room_settings_are_read_from_the_rooms_speaker_with_explicit_args(network):
+    gateway = _gateway(network)
+    den = network[IP[DEN]]
+    den.settings |= {
+        "CurrentBass": "-3",
+        "CurrentTreble": "4",
+        "CurrentLoudness": "0",
+        "LF": "100",
+        "RF": "60",
+        "CurrentLEDState": "Off",
+        "CurrentButtonLockState": "On",
+    }
+    assert gateway.room_settings(DEN) == RoomSettings(-3, 4, False, -40, False, True, None)
+    assert den.asked == READ_SETTINGS
+    assert den.description_timeouts == [3]  # bounded like every request
+    assert not LINE_IN_ACTIONS & set(den.calls)  # a Play:3 has no line-in to ask about
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "balance"),
+    [
+        ("100", "100", 0),
+        ("100", "0", -100),
+        ("0", "100", 100),
+        ("100", "75", -25),
+        ("75", "100", 25),
+    ],
+)
+def test_balance_is_the_right_channels_volume_less_the_lefts(network, left, right, balance):
+    gateway = _gateway(network)
+    network[IP[DEN]].settings |= {"LF": left, "RF": right}
+    assert gateway.room_settings(DEN).balance == balance
+
+
+def test_room_settings_of_a_speaker_with_a_line_in(network):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.line_in = True
+    assert gateway.room_settings(PATIO).line_in == LineIn("Audio Component", 4, None, None, False)
+    assert patio.asked[len(READ_SETTINGS) :] == [
+        ("GetAudioInputAttributes", []),
+        ("GetLineInLevel", []),
+        ("GetAutoplayRoomUUID", [SOURCE]),
+        ("GetUseAutoplayVolume", [SOURCE]),  # the volume is read only when autoplay sets it
+        ("GetAutoplayLinkedZones", [SOURCE]),
+    ]
+    patio.settings |= {
+        "RoomUUID": LIVING,
+        "UseVolume": "1",
+        "CurrentVolume": "35",
+        "IncludeLinkedZones": "1",
+        "CurrentLeftLineInLevel": "9",
+    }
+    patio.asked.clear()
+    assert gateway.room_settings(PATIO).line_in == LineIn("Audio Component", 9, LIVING, 35, True)
+    assert ("GetAutoplayVolume", [SOURCE]) in patio.asked
+
+
+def test_whether_a_speaker_has_a_line_in_is_read_once(network):
+    gateway = _gateway(network)
+    network[IP[PATIO]].line_in = True
+    gateway.room_settings(PATIO)
+    gateway.room_settings(PATIO)
+    gateway.update_room_settings(PATIO, {"line_in": {"level": 5}})
+    assert network[IP[PATIO]].description_timeouts == [3]
+
+
+def test_room_settings_of_an_unknown_room_or_a_stereo_partner_contact_nobody(network):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    for zone in network.values():
+        zone.calls.clear()
+    for uuid in ("RINCON_NOPE", KITCHEN_R):
+        with pytest.raises(UnknownRoom):
+            gateway.room_settings(uuid)
+        with pytest.raises(UnknownRoom):
+            gateway.update_room_settings(uuid, {"bass": 1})
+    assert all(zone.calls == [] for zone in network.values())
+
+
+def test_room_settings_of_an_unplugged_room_name_it(network):
+    gateway = _gateway(network, offline={DEN})
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.room_settings(DEN)
+    assert e.value.room_name == "Den"
+    with pytest.raises(SpeakerUnreachable):
+        gateway.update_room_settings(DEN, {"bass": 1})
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"CurrentBass": "loud"},
+        {"CurrentLoudness": "maybe"},
+        {"CurrentLEDState": "Dim"},
+        {"CurrentButtonLockState": ""},
+        {"RF": "x"},
+    ],
+    ids=lambda r: next(iter(r)),
+)
+def test_room_settings_that_cannot_be_read_are_a_speaker_error(network, caplog, reply):
+    gateway = _gateway(network)
+    network[IP[DEN]].settings |= reply
+    with pytest.raises(SpeakerError) as e:
+        gateway.room_settings(DEN)
+    assert e.value.room_name == "Den"
+
+
+@pytest.mark.parametrize("action", ["GetBass", "GetLEDState", "GetAutoplayRoomUUID"])
+def test_a_settings_reply_without_values_is_a_speaker_error(network, action):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.line_in = True
+    service = patio.renderingControl if action == "GetBass" else patio.deviceProperties
+    setattr(service, action, lambda args: True)  # SoCo gives True for a reply without values
+    with pytest.raises(SpeakerError):
+        gateway.room_settings(PATIO)
+
+
+@pytest.mark.parametrize("content", [b"<root", b"<html>Not Found</html>"])
+def test_a_device_description_that_cannot_be_read_is_a_speaker_error(network, content):
+    gateway = _gateway(network)
+    den = network[IP[DEN]]
+    reply = den.description(3)
+    den.description = lambda timeout: SimpleNamespace(
+        status_code=200, content=content, raise_for_status=reply.raise_for_status
+    )
+    with pytest.raises(SpeakerError):
+        gateway.room_settings(DEN)
+
+
+def test_a_device_description_refused_by_http_is_a_speaker_error(network):
+    gateway = _gateway(network)
+
+    def not_found():
+        raise HTTPError("404 Client Error: Not Found")
+
+    network[IP[DEN]].description = lambda timeout: SimpleNamespace(
+        status_code=404, content=b"", raise_for_status=not_found
+    )
+    with pytest.raises(SpeakerError):  # it answered: not unreachable
+        gateway.room_settings(DEN)
+
+
+def test_settings_are_written_with_explicit_args_and_read_back(network):
+    gateway = _gateway(network)
+    den = network[IP[DEN]]
+    changes = {
+        "bass": 3,
+        "treble": -2,
+        "loudness": False,
+        "balance": -40,
+        "status_light": False,
+        "buttons_locked": True,
+    }
+    gateway.update_room_settings(DEN, changes)
+    assert den.sent == [
+        ("SetBass", [INSTANCE, ("DesiredBass", 3)]),
+        ("SetTreble", [INSTANCE, ("DesiredTreble", -2)]),
+        ("SetLoudness", [INSTANCE, ("Channel", "Master"), ("DesiredLoudness", "0")]),
+        ("SetVolume", [INSTANCE, ("Channel", "LF"), ("DesiredVolume", 100)]),
+        ("SetVolume", [INSTANCE, ("Channel", "RF"), ("DesiredVolume", 60)]),
+        ("SetLEDState", [("DesiredLEDState", "Off")]),
+        ("SetButtonLockState", [("DesiredButtonLockState", "On")]),
+    ]
+    assert den.asked == []  # nothing is read first
+    assert gateway.room_settings(DEN) == RoomSettings(3, -2, False, -40, False, True, None)
+    gateway.update_room_settings(DEN, {"loudness": True, "status_light": True})
+    assert den.sent[-2:] == [
+        ("SetLoudness", [INSTANCE, ("Channel", "Master"), ("DesiredLoudness", "1")]),
+        ("SetLEDState", [("DesiredLEDState", "On")]),
+    ]
+    gateway.update_room_settings(DEN, {"buttons_locked": False})
+    assert den.sent[-1] == ("SetButtonLockState", [("DesiredButtonLockState", "Off")])
+
+
+def test_only_what_changes_is_sent(network):
+    gateway = _gateway(network)
+    den = network[IP[DEN]]
+    gateway.update_room_settings(DEN, {"treble": 5})
+    assert den.sent == [("SetTreble", [INSTANCE, ("DesiredTreble", 5)])]
+    den.calls.clear()
+    gateway.update_room_settings(DEN, {})
+    assert den.calls == []
+
+
+@pytest.mark.parametrize(
+    ("balance", "left", "right"),
+    [(0, 100, 100), (-100, 100, 0), (100, 0, 100), (-25, 100, 75), (25, 75, 100)],
+)
+def test_balance_turns_down_the_other_channel(network, balance, left, right):
+    gateway = _gateway(network)
+    gateway.update_room_settings(DEN, {"balance": balance})
+    assert network[IP[DEN]].sent == [
+        ("SetVolume", [INSTANCE, ("Channel", "LF"), ("DesiredVolume", left)]),
+        ("SetVolume", [INSTANCE, ("Channel", "RF"), ("DesiredVolume", right)]),
+    ]
+
+
+def test_a_stereo_pair_gets_eq_loudness_and_light_on_both_speakers(network):
+    gateway = _gateway(network, [HOME[2], HOME[4]], PAIRED)
+    gateway.snapshot()
+    left, right = network[IP[KITCHEN]], network[IP[KITCHEN_R]]
+    changes = {
+        "bass": 2,
+        "treble": 1,
+        "loudness": True,
+        "balance": 10,
+        "status_light": False,
+        "buttons_locked": True,
+    }
+    gateway.update_room_settings(KITCHEN, changes)
+    shared = ["SetBass", "SetTreble", "SetLoudness", "SetLEDState"]
+    assert [action for action, _ in left.sent] == [
+        *shared[:3],
+        "SetVolume",
+        "SetVolume",
+        *shared[3:],
+        "SetButtonLockState",
+    ]
+    # Balance is the pair's, and the touch controls lock both: sent to the room's own speaker.
+    assert [action for action, _ in right.sent] == shared
+    assert gateway.room_settings(KITCHEN).bass == 2
+    assert right.asked == []  # read from the room's own speaker only
+
+
+def test_a_speaker_folded_in_by_its_name_keeps_its_own_settings(network):
+    # Without a channel map (a satellite), a speaker is the room's by its name only.
+    gateway = _gateway(network)
+    gateway.snapshot()
+    gateway.update_room_settings(KITCHEN, {"bass": 4, "status_light": False})
+    assert network[IP[KITCHEN_R]].calls == []
+
+
+def test_a_stereo_partner_that_does_not_answer_names_the_room(network):
+    gateway = _gateway(network, [HOME[2], HOME[4]], PAIRED)
+    gateway.snapshot()
+    network[IP[KITCHEN_R]].online = False
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.update_room_settings(KITCHEN, {"bass": 4})
+    assert e.value.room_name == "Kitchen"
+
+
+def test_line_in_settings_are_written_with_explicit_args_and_read_back(network):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.line_in = True
+    patio.settings["CurrentIcon"] = "Turntable"
+    line_in = {
+        "name": "Record Player",
+        "level": 7,
+        "autoplay_room_uuid": LIVING,
+        "autoplay_volume": 30,
+        "autoplay_include_linked": True,
+    }
+    gateway.update_room_settings(PATIO, {"line_in": line_in})
+    assert patio.sent == [
+        (
+            "SetAudioInputAttributes",
+            [("DesiredName", "Record Player"), ("DesiredIcon", "Turntable")],
+        ),
+        ("SetLineInLevel", [("DesiredLeftLineInLevel", 7), ("DesiredRightLineInLevel", 7)]),
+        ("SetAutoplayRoomUUID", [("RoomUUID", LIVING), SOURCE]),
+        ("SetAutoplayVolume", [("Volume", 30), SOURCE]),  # the volume, then that it is used
+        ("SetUseAutoplayVolume", [("UseVolume", "1"), SOURCE]),
+        ("SetAutoplayLinkedZones", [("IncludeLinkedZones", "1"), SOURCE]),
+    ]
+    assert patio.asked == [("GetAudioInputAttributes", [])]  # for the icon it keeps
+    assert gateway.room_settings(PATIO).line_in == LineIn("Record Player", 7, LIVING, 30, True)
+
+
+def test_line_in_autoplay_off_and_volume_left_alone(network):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.line_in = True
+    patio.settings |= {"RoomUUID": LIVING, "UseVolume": "1", "IncludeLinkedZones": "1"}
+    changes = {
+        "autoplay_room_uuid": None,
+        "autoplay_volume": None,
+        "autoplay_include_linked": False,
+    }
+    gateway.update_room_settings(PATIO, {"line_in": changes})
+    assert patio.sent == [
+        ("SetAutoplayRoomUUID", [("RoomUUID", ""), SOURCE]),
+        ("SetUseAutoplayVolume", [("UseVolume", "0"), SOURCE]),
+        ("SetAutoplayLinkedZones", [("IncludeLinkedZones", "0"), SOURCE]),
+    ]
+    assert gateway.room_settings(PATIO).line_in == LineIn("Audio Component", 4, None, None, False)
+
+
+def test_line_in_settings_for_a_speaker_without_one_are_not_supported(network):
+    gateway = _gateway(network)
+    den = network[IP[DEN]]
+    for line_in in ({"level": 5}, {}):
+        with pytest.raises(NotSupported):
+            gateway.update_room_settings(DEN, {"bass": 1, "line_in": line_in})
+    assert den.sent == []  # not even the bass
+    assert not LINE_IN_ACTIONS & set(den.calls)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"bass": 11},
+        {"treble": -11},
+        {"balance": 101},
+        {"bass": True},
+        {"bass": "3"},
+        {"loudness": 1},
+        {"status_light": None},
+        {"volume": 10},
+        {"line_in": {"level": 0}},
+        {"line_in": {"level": 11}},
+        {"line_in": {"name": ""}},
+        {"line_in": {"autoplay_volume": 101}},
+        {"line_in": {"autoplay_room_uuid": ""}},
+        {"line_in": {"autoplay_include_linked": "yes"}},
+        {"line_in": {"icon": "x"}},
+        {"line_in": None},
+    ],
+    ids=repr,
+)
+def test_settings_out_of_range_are_a_value_error_and_send_nothing(network, changes):
+    gateway = _gateway(network)
+    network[IP[PATIO]].line_in = True
+    with pytest.raises(ValueError):
+        gateway.update_room_settings(PATIO, changes)
+    assert network[IP[PATIO]].calls == []
+
+
+@pytest.mark.parametrize("action", ["SetBass", "GetBass"])
+def test_a_setting_the_speaker_refuses_is_not_supported(network, action):
+    gateway = _gateway(network)
+    network[IP[DEN]].refuse[action] = SoCoUPnPException("UPnP Error 402", "402", "<x/>")
+    with pytest.raises(NotSupported):
+        if action == "SetBass":
+            gateway.update_room_settings(DEN, {"bass": 1})
+        else:
+            gateway.room_settings(DEN)
 
 
 # -- favorites, the queue, playing a URI (soco_library does the SoCo side) ---------------------

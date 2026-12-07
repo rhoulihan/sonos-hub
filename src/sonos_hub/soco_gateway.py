@@ -8,9 +8,10 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 from urllib.parse import urlparse
 
+import requests
 from soco import SoCo, config
 from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 from soco.groups import ZoneGroup
@@ -23,10 +24,21 @@ from sonos_hub.gateway import (
     SpeakerError,
     SpeakerUnreachable,
     UnknownRoom,
+    check_room_settings,
     check_spotify,
 )
 from sonos_hub.log_limit import LimitedWarnings
-from sonos_hub.model import Favorite, Group, QueueItem, Room, SystemState, Track, Transport
+from sonos_hub.model import (
+    Favorite,
+    Group,
+    LineIn,
+    QueueItem,
+    Room,
+    RoomSettings,
+    SystemState,
+    Track,
+    Transport,
+)
 from sonos_hub.soco_events import EventSubscriptions
 
 _LOG = logging.getLogger(__name__)
@@ -45,6 +57,14 @@ _UNREADABLE = (SoCoException, ET.ParseError)
 _REFUSALS = (SoCoUPnPException, NotSupportedException)
 # The arguments SoCo's play(), pause(), next() and previous() send.
 _TRANSPORT_ARGS = [("InstanceID", 0), ("Speed", 1)]
+_INSTANCE = ("InstanceID", 0)
+_MASTER = ("Channel", "Master")
+# The autoplay actions' Source. S1 speakers take any value and echo its first 4 characters; which
+# one the Sonos app sends is not documented. The hub reads and writes under "".
+_AUTOPLAY_SOURCE = ("Source", "")
+_DEVICE = "{urn:schemas-upnp-org:device-1-0}"
+# RoomSettings sent to both speakers of a stereo pair; the rest go to its visible one only.
+_PAIR_SETTINGS = ("bass", "treble", "loudness", "status_light")
 
 
 @dataclass(frozen=True)
@@ -239,6 +259,7 @@ class SocoGateway:
         self._warnings = LimitedWarnings(_LOG, clock)
         self._events = EventSubscriptions(event_port, clock)
         self._renaming = threading.Lock()  # one rename at a time, so a pair's never interleave
+        self._line_in: dict[str, bool] = {}  # speaker uuid -> whether it has a line-in socket
 
     def load(self, speakers: list[tuple[str, str]]) -> None:
         with self._lock:
@@ -384,6 +405,41 @@ class SocoGateway:
                 ip = known[member].ip if member in known else ""
                 speakers.append((_Target(target.name, ip), member in pair))
         return speakers
+
+    # -- room settings -----------------------------------------------------------
+
+    def room_settings(self, uuid: str) -> RoomSettings:
+        target = self._target(uuid)  # UnknownRoom before anything is sent
+        line_in = self._has_line_in(uuid, target)
+        return self._send_to(target, partial(_read_settings, line_in))
+
+    def update_room_settings(self, uuid: str, changes: dict[str, Any]) -> None:
+        """SonosGateway.update_room_settings, with explicit arguments. A stereo partner is the
+        room's by its channel map: one folded in by its name (a satellite) is left alone."""
+        check_room_settings(changes)
+        if not changes:
+            self._target(uuid)  # UnknownRoom all the same
+            return
+        speakers = self._speakers_of(uuid)
+        own = speakers[0][0]
+        if "line_in" in changes and not self._has_line_in(uuid, own):
+            raise NotSupported("this room's speaker has no line-in")
+        self._send_to(own, partial(_write_settings, changes))
+        shared = {key: changes[key] for key in _PAIR_SETTINGS if key in changes}
+        for target, paired in speakers[1:]:
+            if paired and shared:
+                self._send_to(target, partial(_write_settings, shared))
+
+    def _has_line_in(self, uuid: str, target: _Target) -> bool:
+        """Whether speaker `uuid`, at `target`, has a line-in socket: read once, from its device
+        description."""
+        with self._lock:
+            known = self._line_in.get(uuid)
+        if known is None:
+            known = self._send_to(target, _lists_line_in)
+            with self._lock:
+                self._line_in[uuid] = known
+        return known
 
     def party(self) -> None:
         """SonosGateway.party, on a fresh snapshot.
@@ -736,3 +792,150 @@ def _read_speaker(zone: SoCo) -> tuple[int, bool, str]:
     # get_speaker_info ignores config.REQUEST_TIMEOUT, so it gets its own bound.
     info = zone.get_speaker_info(timeout=REQUEST_TIMEOUT)
     return zone.volume, zone.mute, info["model_name"]
+
+
+# -- room settings: SoCo's properties' actions, with explicit arguments ---------------------------
+# SoCo's status_light and buttons_enabled send none (a fixed 10 s first), and it has no line-in
+# settings; its bass and treble add a Channel the speakers' descriptions don't list.
+
+
+def lists_line_in(description: bytes) -> bool:
+    """Whether a speaker's device description lists the AudioIn service: a line-in socket.
+
+    VirtualLineIn, which every speaker lists, is not one. ET.ParseError if it is not XML, and
+    ValueError if it is no device description.
+    """
+    device = ET.fromstring(description).find(f"{_DEVICE}device")
+    if device is None:
+        raise ValueError("not a device description")
+    services = device.iter(f"{_DEVICE}serviceType")
+    return any(":service:AudioIn:" in (service.text or "") for service in services)
+
+
+def _lists_line_in(zone: SoCo) -> bool:
+    url = f"http://{zone.ip_address}:1400/xml/device_description.xml"
+    reply = requests.get(url, timeout=REQUEST_TIMEOUT)
+    try:
+        reply.raise_for_status()
+        return lists_line_in(reply.content)
+    except (requests.HTTPError, ValueError) as e:  # it answered, but not with its description
+        raise SoCoException(f"unreadable device description: {e!r}") from e
+
+
+def _read_settings(line_in: bool, zone: SoCo) -> RoomSettings:
+    rendering, device = zone.renderingControl, zone.deviceProperties
+    bass = _number(rendering.GetBass([_INSTANCE]), "CurrentBass")
+    treble = _number(rendering.GetTreble([_INSTANCE]), "CurrentTreble")
+    loudness = _flag(rendering.GetLoudness([_INSTANCE, _MASTER]), "CurrentLoudness")
+    left = _number(rendering.GetVolume([_INSTANCE, ("Channel", "LF")]), "CurrentVolume")
+    right = _number(rendering.GetVolume([_INSTANCE, ("Channel", "RF")]), "CurrentVolume")
+    light = _on(device.GetLEDState([]), "CurrentLEDState")
+    locked = _on(device.GetButtonLockState([]), "CurrentButtonLockState")
+    return RoomSettings(
+        bass=bass,
+        treble=treble,
+        loudness=loudness,
+        balance=right - left,  # SoCo's balance, (left, right) volumes, as one number
+        status_light=light,
+        buttons_locked=locked,
+        line_in=_read_line_in(zone) if line_in else None,
+    )
+
+
+def _read_line_in(zone: SoCo) -> LineIn:
+    audio_in, device = zone.audioIn, zone.deviceProperties
+    name = _field(audio_in.GetAudioInputAttributes([]), "CurrentName")
+    # The Sonos app sets both channels' levels to one source level: the left one is it.
+    level = _number(audio_in.GetLineInLevel([]), "CurrentLeftLineInLevel")
+    room = _field(device.GetAutoplayRoomUUID([_AUTOPLAY_SOURCE]), "RoomUUID")
+    volume = None
+    if _flag(device.GetUseAutoplayVolume([_AUTOPLAY_SOURCE]), "UseVolume"):
+        volume = _number(device.GetAutoplayVolume([_AUTOPLAY_SOURCE]), "CurrentVolume")
+    linked = _flag(device.GetAutoplayLinkedZones([_AUTOPLAY_SOURCE]), "IncludeLinkedZones")
+    return LineIn(name, level, room or None, volume, linked)
+
+
+def _write_settings(changes: dict[str, Any], zone: SoCo) -> None:
+    """Send `changes` (checked by check_room_settings) to one speaker, one action each."""
+    rendering, device = zone.renderingControl, zone.deviceProperties
+    if "bass" in changes:
+        rendering.SetBass([_INSTANCE, ("DesiredBass", changes["bass"])])
+    if "treble" in changes:
+        rendering.SetTreble([_INSTANCE, ("DesiredTreble", changes["treble"])])
+    if "loudness" in changes:
+        rendering.SetLoudness([_INSTANCE, _MASTER, ("DesiredLoudness", _bit(changes["loudness"]))])
+    if "balance" in changes:
+        # As SoCo's balance: the side it leans to at full volume, the other turned down.
+        balance = changes["balance"]
+        rendering.SetVolume(
+            [_INSTANCE, ("Channel", "LF"), ("DesiredVolume", 100 - max(balance, 0))]
+        )
+        rendering.SetVolume(
+            [_INSTANCE, ("Channel", "RF"), ("DesiredVolume", 100 + min(balance, 0))]
+        )
+    if "status_light" in changes:
+        device.SetLEDState([("DesiredLEDState", "On" if changes["status_light"] else "Off")])
+    if "buttons_locked" in changes:
+        locked = "On" if changes["buttons_locked"] else "Off"
+        device.SetButtonLockState([("DesiredButtonLockState", locked)])
+    if "line_in" in changes:
+        _write_line_in(changes["line_in"], zone)
+
+
+def _write_line_in(changes: dict[str, Any], zone: SoCo) -> None:
+    audio_in, device = zone.audioIn, zone.deviceProperties
+    if "name" in changes:
+        icon = _field(audio_in.GetAudioInputAttributes([]), "CurrentIcon")  # kept as it is
+        audio_in.SetAudioInputAttributes([("DesiredName", changes["name"]), ("DesiredIcon", icon)])
+    if "level" in changes:
+        level = changes["level"]
+        audio_in.SetLineInLevel(
+            [("DesiredLeftLineInLevel", level), ("DesiredRightLineInLevel", level)]
+        )
+    if "autoplay_room_uuid" in changes:
+        room = changes["autoplay_room_uuid"] or ""  # "": no autoplay
+        device.SetAutoplayRoomUUID([("RoomUUID", room), _AUTOPLAY_SOURCE])
+    if "autoplay_volume" in changes:
+        volume = changes["autoplay_volume"]
+        if volume is not None:  # the volume first, so autoplay never uses an old one
+            device.SetAutoplayVolume([("Volume", volume), _AUTOPLAY_SOURCE])
+        device.SetUseAutoplayVolume([("UseVolume", _bit(volume is not None)), _AUTOPLAY_SOURCE])
+    if "autoplay_include_linked" in changes:
+        linked = _bit(changes["autoplay_include_linked"])
+        device.SetAutoplayLinkedZones([("IncludeLinkedZones", linked), _AUTOPLAY_SOURCE])
+
+
+def _field(reply: object, key: str) -> str:
+    """`reply[key]`; SoCoException for a reply without it (SoCo gives True for one without
+    values)."""
+    value = reply.get(key) if isinstance(reply, dict) else None
+    if not isinstance(value, str):
+        raise SoCoException(f"reply without {key}")
+    return value
+
+
+def _number(reply: object, key: str) -> int:
+    try:
+        return int(_field(reply, key))
+    except ValueError as e:
+        raise SoCoException(f"{key} is not a whole number") from e
+
+
+def _flag(reply: object, key: str) -> bool:
+    """A UPnP boolean."""
+    value = _field(reply, key).lower()
+    if value not in ("0", "1", "false", "true", "no", "yes"):
+        raise SoCoException(f"{key} is not a boolean")
+    return value in ("1", "true", "yes")
+
+
+def _on(reply: object, key: str) -> bool:
+    """An "On"/"Off" state."""
+    value = _field(reply, key)
+    if value not in ("On", "Off"):
+        raise SoCoException(f"{key} is neither On nor Off")
+    return value == "On"
+
+
+def _bit(value: bool) -> str:
+    return "1" if value else "0"

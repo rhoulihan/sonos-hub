@@ -491,6 +491,49 @@ test.describe('settings', () => {
     await expect(title(page, 'Garden')).toHaveText('Garden')
   })
 
+  test("room settings reach the room's speaker; only a speaker with a line-in shows one", async ({
+    page,
+    hub,
+  }) => {
+    const patio = await hub.room('Patio') // a Connect:Amp: it has a line-in
+    const den = await hub.room('Den') // a Play:3: it has none
+    const read = (room) => hub.request('GET', `/api/rooms/${room.uuid}/settings`)
+    await settings(page).click()
+    const rooms = page.getByRole('list', { name: 'Rooms' })
+    await button(rooms, 'Settings for Patio').click()
+    const sheet = page.getByRole('dialog', { name: 'Patio settings' })
+    const bass = sheet.getByRole('slider', { name: 'Bass' })
+    await expect(bass).toHaveValue('0')
+
+    await bass.fill('4')
+    await expect.poll(async () => (await read(patio)).bass).toBe(4)
+    await sheet.getByRole('slider', { name: 'Balance' }).fill('-30')
+    await expect.poll(async () => (await read(patio)).balance).toBe(-30)
+    await sheet.getByRole('switch', { name: 'Loudness' }).click()
+    await expect.poll(async () => (await read(patio)).loudness).toBe(false)
+    await button(sheet, 'Reset').click()
+    await expect.poll(async () => [(await read(patio)).bass, (await read(patio)).balance]).toEqual([
+      0, 0,
+    ])
+    await expect(bass).toHaveValue('0')
+
+    await sheet.getByLabel('Autoplay room').selectOption('Den')
+    await expect.poll(async () => (await read(patio)).line_in.autoplay_room_uuid).toBe(den.uuid)
+    await sheet.getByRole('switch', { name: 'Set the volume' }).click()
+    await expect(sheet.getByRole('slider', { name: 'Autoplay volume' })).toHaveValue('50')
+    await expect.poll(async () => (await read(patio)).line_in.autoplay_volume).toBe(50)
+
+    await button(sheet, 'Done').click()
+    await expect(sheet).toBeHidden()
+    await expect(button(rooms, 'Settings for Patio')).toBeFocused()
+
+    await button(rooms, 'Settings for Den').click()
+    const denSheet = page.getByRole('dialog', { name: 'Den settings' })
+    await expect(denSheet.getByRole('slider', { name: 'Treble' })).toHaveValue('0')
+    await expect(denSheet.getByRole('heading', { name: 'Line-in' })).toHaveCount(0)
+    expect((await read(den)).line_in).toBeNull()
+  })
+
   test('Spotify: disconnect once confirmed, then connect again with the pasted address', async ({
     page,
     hub,

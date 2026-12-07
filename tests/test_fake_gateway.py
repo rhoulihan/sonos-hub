@@ -11,7 +11,7 @@ from sonos_hub.gateway import (
     UnknownItem,
     UnknownRoom,
 )
-from sonos_hub.model import QueueItem
+from sonos_hub.model import LineIn, QueueItem, RoomSettings
 
 MIX, SONG = "spotify:playlist:EXAMPLEMIX", "spotify:track:EXAMPLETRACK"
 
@@ -86,6 +86,69 @@ def test_rename_room_renames_it_records_the_call_and_notifies():
     assert g.snapshot().rooms[patio].name == "Garden"
     assert g.calls == [("rename_room", patio, "Garden")] and changes == [1]
     assert "Garden" in {s.name for s in g.discover("192.168.1.0/24")}
+
+
+FLAT = RoomSettings(0, 0, True, 0, True, False, None)  # every room's settings at the start
+
+
+def test_room_settings_start_flat_and_only_line_in_speakers_have_a_line_in():
+    # As its device description would say: the Play:5 (Kitchen) and Connect:Amp (Patio) list
+    # AudioIn, the Play:3s don't.
+    g = FakeGateway()
+    line_in = LineIn("Audio Component", 4, None, None, False)
+    assert g.room_settings(_uuid(g, "Den")) == FLAT
+    assert g.room_settings(_uuid(g, "Living Room")) == FLAT
+    assert g.room_settings(_uuid(g, "Kitchen")).line_in == line_in
+    assert g.room_settings(_uuid(g, "Patio")) == RoomSettings(0, 0, True, 0, True, False, line_in)
+
+
+def test_update_room_settings_changes_only_what_it_names_records_and_notifies():
+    g = FakeGateway()
+    changes = []
+    g.subscribe(lambda: changes.append(1))
+    patio, den = _uuid(g, "Patio"), _uuid(g, "Den")
+    g.update_room_settings(patio, {"bass": -4, "balance": 30, "line_in": {"level": 8}})
+    g.update_room_settings(patio, {"line_in": {"autoplay_room_uuid": den, "autoplay_volume": 25}})
+    after = g.room_settings(patio)
+    assert (after.bass, after.treble, after.balance) == (-4, 0, 30)
+    assert after.line_in == LineIn("Audio Component", 8, den, 25, False)
+    assert g.calls == [
+        ("update_room_settings", patio, {"bass": -4, "balance": 30, "line_in": {"level": 8}}),
+        (
+            "update_room_settings",
+            patio,
+            {"line_in": {"autoplay_room_uuid": den, "autoplay_volume": 25}},
+        ),
+    ]
+    assert changes == [1, 1]
+    assert g.room_settings(den) == FLAT  # each room has its own
+
+
+def test_line_in_settings_for_a_room_without_one_are_not_supported():
+    g = FakeGateway()
+    den = _uuid(g, "Den")
+    with pytest.raises(NotSupported):
+        g.update_room_settings(den, {"bass": 2, "line_in": {"level": 3}})
+    assert g.room_settings(den) == FLAT and g.calls == []
+
+
+@pytest.mark.parametrize("changes", [{"bass": 11}, {"loudness": "on"}, {"line_in": {"level": 0}}])
+def test_update_room_settings_out_of_range_is_a_value_error(changes):
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    with pytest.raises(ValueError):
+        g.update_room_settings(patio, changes)
+    assert g.calls == []
+
+
+def test_room_settings_of_an_offline_room_raise():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    g.offline.add(patio)
+    for call in (g.room_settings, lambda u: g.update_room_settings(u, {"bass": 1})):
+        with pytest.raises(SpeakerUnreachable) as e:
+            call(patio)
+        assert e.value.room_name == "Patio"
 
 
 def test_rename_an_offline_room_raises_and_keeps_its_name():
@@ -224,6 +287,8 @@ def test_client_uses_fake_fixture(client, fake, ids):
         lambda g: g.join(_uuid(g, "Patio"), "NOPE"),
         lambda g: g.queue("NOPE"),
         lambda g: g.rename_room("NOPE", "Garden"),
+        lambda g: g.room_settings("NOPE"),
+        lambda g: g.update_room_settings("NOPE", {"bass": 1}),
     ],
 )
 def test_unknown_room_raises_unknown_room(call):

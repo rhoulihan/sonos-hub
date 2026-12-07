@@ -10,7 +10,19 @@ import RoomNames from './RoomNames.svelte'
 vi.mock('../lib/api.js', async (importOriginal) => ({
   ...(await importOriginal()),
   renameRoom: vi.fn(),
+  getRoomSettings: vi.fn(),
+  updateRoomSettings: vi.fn(),
 }))
+
+const SETTINGS = {
+  bass: 0,
+  treble: 0,
+  loudness: true,
+  balance: 0,
+  status_light: true,
+  buttons_locked: false,
+  line_in: null,
+}
 
 let target
 let component
@@ -28,12 +40,12 @@ async function settle() {
   flushSync()
 }
 
-const rows = () => [...target.querySelectorAll('li')]
+const rows = () => [...target.querySelectorAll('.rooms > li')]
 const row = (name) => rows().find((li) => li.textContent.includes(name))
 const button = (text) =>
   [...target.querySelectorAll('button')].find((b) => b.textContent.trim() === text)
 const labelled = (label) => target.querySelector(`[aria-label="${label}"]`)
-const field = () => target.querySelector('input')
+const field = () => target.querySelector('#room-name')
 const text = (element) => element.textContent.replace(/\s+/g, ' ').trim()
 const toast = () => appToast.text
 
@@ -67,12 +79,23 @@ beforeEach(() => {
   document.body.append(target)
   appToast.clear()
   api.renameRoom.mockReset().mockResolvedValue(null)
+  api.getRoomSettings.mockReset().mockResolvedValue(SETTINGS)
+  // jsdom has no showModal(): open and close as a browser does, with its close event.
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false
+    this.dispatchEvent(new Event('close'))
+  }
 })
 
 afterEach(() => {
   if (component) unmount(component)
   component = null
   target.remove()
+  delete HTMLDialogElement.prototype.showModal
+  delete HTMLDialogElement.prototype.close
   vi.restoreAllMocks()
 })
 
@@ -80,20 +103,23 @@ describe('the list', () => {
   test('every room by name, with its model and whether it is online', () => {
     render(home({ rooms: { PAT: { model: 'Connect:Amp' }, DEN: { online: false } } }))
     expect(rows().map((li) => text(li.querySelector('.room-text')))).toEqual([
-      'Den Play:3 · Offline Rename it once it is back online',
+      'Den Play:3 · Offline Rename it or change its settings once it is back online',
       'Kitchen Play:3 · Online',
       'Living Room Play:3 · Online',
       'Patio Connect:Amp · Online',
     ])
   })
 
-  test('an offline room cannot be renamed, and says why', () => {
+  test('an offline room cannot be renamed or set up, and says why', () => {
     render(home({ rooms: { DEN: { online: false } } }))
-    const rename = labelled('Rename Den')
-    expect(rename.disabled).toBe(true)
-    const reason = target.querySelector(`#${rename.getAttribute('aria-describedby')}`)
-    expect(reason.textContent).toBe('Rename it once it is back online')
+    for (const name of ['Rename Den', 'Settings for Den']) {
+      const button = labelled(name)
+      expect(button.disabled).toBe(true)
+      const reason = target.querySelector(`#${button.getAttribute('aria-describedby')}`)
+      expect(reason.textContent).toBe('Rename it or change its settings once it is back online')
+    }
     expect(labelled('Rename Patio').disabled).toBe(false)
+    expect(labelled('Settings for Patio').disabled).toBe(false)
   })
 
   test('before the first state: loading; a house without rooms: a hint', () => {
@@ -371,5 +397,34 @@ describe('when the hub says no', () => {
     await settle()
     expect(toast()).toBe('Renamed Patio to Garden')
     expect(field()).toBeNull()
+  })
+})
+
+describe('room settings', () => {
+  test("Settings… opens the room's sheet; closed, focus is back on its button", async () => {
+    render()
+    const open = labelled('Settings for Patio')
+    expect(open.textContent.trim()).toBe('Settings…')
+    open.focus()
+    click(open)
+    await settle()
+    const dialog = target.querySelector('dialog')
+    expect(dialog.open).toBe(true)
+    expect(dialog.querySelector('h2').textContent).toBe('Patio settings')
+    expect(api.getRoomSettings).toHaveBeenCalledWith('PAT')
+    dialog.querySelector('button.done').focus()
+    click([...dialog.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Done'))
+    await settle()
+    expect(dialog.open).toBe(false)
+    expect(document.activeElement).toBe(labelled('Settings for Patio'))
+  })
+
+  test('the sheet names the room as the live state has it', async () => {
+    render()
+    click(labelled('Settings for Patio'))
+    await settle()
+    live.set(home({ rooms: { PAT: { name: 'Garden' } } }))
+    flushSync()
+    expect(target.querySelector('dialog h2').textContent).toBe('Garden settings')
   })
 })

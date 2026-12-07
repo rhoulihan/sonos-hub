@@ -80,6 +80,14 @@ export const join = (uuid, coordinator) =>
 export const unjoin = (uuid) => call('POST', path`/api/rooms/${uuid}/unjoin`)
 /** Rename the room on its speakers (the Sonos app shows the new name too): 1 to 30 characters. */
 export const renameRoom = (uuid, name) => call('POST', path`/api/rooms/${uuid}/name`, { name })
+// A room's settings, read from its speaker: {bass, treble (-10 to 10), loudness, balance (-100
+// left to 100 right), status_light, buttons_locked, line_in}. line_in is null when the speaker has
+// no line-in socket, else {name, level (1 to 10), autoplay_room_uuid, autoplay_volume (0 to 100),
+// autoplay_include_linked}. updateRoomSettings sends any of them, and of line_in's: a null
+// autoplay_room_uuid turns autoplay off, a null autoplay_volume leaves the volume as it is.
+export const getRoomSettings = (uuid) => call('GET', path`/api/rooms/${uuid}/settings`)
+export const updateRoomSettings = (uuid, changes) =>
+  call('PATCH', path`/api/rooms/${uuid}/settings`, changes)
 export const party = () => call('POST', '/api/party')
 
 export const getFavorites = () => call('GET', '/api/favorites')

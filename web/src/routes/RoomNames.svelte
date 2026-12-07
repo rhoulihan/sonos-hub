@@ -1,7 +1,8 @@
 <script>
-  // Settings › Rooms: every room with its model and whether it is online, and Rename, which renames
-  // the room on the speakers themselves, so the Sonos app shows the new name too. A room's buttons
-  // share one row (.actions), the place for more of them (room settings, pairing).
+  // Settings › Rooms: every room with its model and whether it is online; Rename, which renames
+  // the room on the speakers themselves, so the Sonos app shows the new name too; and Settings…,
+  // its sound and speaker settings in a sheet (RoomSettings). A room's buttons share one row
+  // (.actions), the place for more of them (pairing).
   //
   // The rooms come from the live state: a renamed room shows its new name when the hub's state
   // does. Asking before a name another room has is in the page (not window.confirm(), which TV
@@ -14,6 +15,7 @@
   import { roomsByName } from '../lib/groups.js'
   import { trackMounted } from '../lib/mounted.js'
   import { toast } from '../lib/toast.svelte.js'
+  import RoomSettings from './RoomSettings.svelte'
 
   let { live } = $props()
 
@@ -34,6 +36,9 @@
   let input = $state()
   let renameButtons = $state({}) // uuid -> its Rename button
   let renamed = $state(null) // {uuid, name}: a rename the live state doesn't show yet
+  let sheet = $state() // the RoomSettings sheet
+  let settingsButtons = $state({}) // uuid -> its Settings… button
+  let opener = null // the uuid whose Settings… opened the sheet
 
   // A new name can move the room's row, and a row that moves loses focus. Once the state has the
   // name, focus goes back to its Rename button, unless it has moved on to something else.
@@ -140,6 +145,17 @@
   }
 
   const focus = (node) => node.focus() // an attachment: it runs as the element is drawn
+
+  function openSettings(room) {
+    opener = room.uuid
+    sheet.open(room)
+  }
+
+  /** The sheet has closed: focus goes back to the button that opened it, if it is still there. */
+  function settingsClosed() {
+    const button = mounted() && settingsButtons[opener]
+    if (button && !button.disabled) button.focus()
+  }
 </script>
 
 {#if !rooms}
@@ -209,7 +225,9 @@
             <span class="room-name">{room.name}</span>
             <span class="meta">{room.model} · {room.online ? 'Online' : 'Offline'}</span>
             {#if !room.online}
-              <span class="reason" id="offline-{room.uuid}">Rename it once it is back online</span>
+              <span class="reason" id="offline-{room.uuid}">
+                Rename it or change its settings once it is back online
+              </span>
             {/if}
           </span>
           <span class="actions">
@@ -224,12 +242,25 @@
             >
               Rename
             </button>
+            <button
+              class="secondary settings"
+              type="button"
+              aria-label="Settings for {room.name}"
+              aria-describedby={room.online ? undefined : `offline-${room.uuid}`}
+              disabled={!room.online}
+              bind:this={settingsButtons[room.uuid]}
+              onclick={() => openSettings(room)}
+            >
+              Settings…
+            </button>
           </span>
         {/if}
       </li>
     {/each}
   </ul>
 {/if}
+
+<RoomSettings bind:this={sheet} rooms={rooms ?? []} onclose={settingsClosed} />
 
 <style>
   .hint {
@@ -262,13 +293,11 @@
     font-weight: 600;
   }
 
+  /* It wraps, not cut short: beside a room's two buttons a phone has room for little. */
   .meta {
     display: block;
-    overflow: hidden;
     color: var(--muted);
     font-size: 0.9rem;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .reason {
@@ -351,7 +380,8 @@
     margin-top: 12px;
   }
 
-  .secondary.cancel {
+  .secondary.cancel,
+  .secondary.settings {
     margin-left: 8px;
   }
 

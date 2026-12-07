@@ -14,7 +14,14 @@ from fastapi import FastAPI, Path, Query, Request, WebSocket, WebSocketDisconnec
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 from pydantic_core import PydanticCustomError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
@@ -27,6 +34,8 @@ from sonos_hub.config import Settings
 from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.fake_spotify import FakeSpotifyAuth, FakeSpotifyLibrary
 from sonos_hub.gateway import (
+    LINE_IN_LEVELS,
+    SETTING_RANGES,
     NotSupported,
     PartlyRenamed,
     PlayMode,
@@ -74,17 +83,69 @@ class JoinBody(_Body):
     coordinator: str  # the uuid of the group's coordinator
 
 
-class RoomNameBody(_Body):
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]
+def _no_control_characters(name: str) -> str:
+    """Control characters (tabs, line breaks, ...) are refused, as a 422 of their own type. Half a
+    surrogate pair, no character at all, never comes here: pydantic refuses it."""
+    if any(unicodedata.category(c) == "Cc" for c in name):
+        raise PydanticCustomError("control_characters", "must not hold control characters")
+    return name
 
-    @field_validator("name")
-    @classmethod
-    def _no_control_characters(cls, name: str) -> str:
-        """Control characters (tabs, line breaks, ...) are refused, as a 422 of their own type.
-        Half a surrogate pair, no character at all, never comes here: pydantic refuses it."""
-        if any(unicodedata.category(c) == "Cc" for c in name):
-            raise PydanticCustomError("control_characters", "must not hold control characters")
-        return name
+
+# A name as the Sonos app shows it: a room's, or a line-in's. Trimmed, 1 to 30 characters.
+Name = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=30),
+    AfterValidator(_no_control_characters),
+]
+
+
+class RoomNameBody(_Body):
+    name: Name
+
+
+def _range(low_high: tuple[int, int]) -> Any:
+    low, high = low_high
+    return Field(ge=low, le=high)
+
+
+def _not_null(value: object) -> object:
+    """For a PATCH field that has no null: one sent is refused (one left out is no change)."""
+    if value is None:
+        raise PydanticCustomError("not_null", "must not be null")
+    return value
+
+
+class _Patch(_Body):
+    """A PATCH body: any of its fields, and no others. A field left out is left as it is."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class LineInPatch(_Patch):
+    name: Name | None = None
+    level: Annotated[int, _range(LINE_IN_LEVELS)] | None = None
+    # A room's uuid, or null: no autoplay.
+    autoplay_room_uuid: Annotated[str, StringConstraints(pattern=r"^RINCON_[0-9A-F]+$")] | None = (
+        None
+    )
+    autoplay_volume: Annotated[int, Field(ge=0, le=100)] | None = None  # null: left as it is
+    autoplay_include_linked: bool | None = None
+
+    _no_null = field_validator("name", "level", "autoplay_include_linked")(_not_null)
+
+
+class RoomSettingsPatch(_Patch):
+    bass: Annotated[int, _range(SETTING_RANGES["bass"])] | None = None
+    treble: Annotated[int, _range(SETTING_RANGES["treble"])] | None = None
+    loudness: bool | None = None
+    balance: Annotated[int, _range(SETTING_RANGES["balance"])] | None = None
+    status_light: bool | None = None
+    buttons_locked: bool | None = None
+    line_in: LineInPatch | None = None
+
+    _no_null = field_validator(
+        "bass", "treble", "loudness", "balance", "status_light", "buttons_locked", "line_in"
+    )(_not_null)
 
 
 class FavoriteBody(_Body):
@@ -435,6 +496,17 @@ def create_app(
         speakers = room.member_uuids if room is not None else (uuid,)
         await run_in_threadpool(store.rename_speakers, speakers, body.name)
         await refresh("a rename")
+
+    @app.get("/api/rooms/{uuid}/settings")
+    async def room_settings(uuid: str) -> dict[str, Any]:
+        """The room's settings, read from its speaker now: the state doesn't hold them."""
+        return (await call(gateway.room_settings, uuid)).to_dict()
+
+    @app.patch("/api/rooms/{uuid}/settings", status_code=204)
+    async def update_room_settings(uuid: str, body: RoomSettingsPatch) -> None:
+        """Change any of the room's settings on its speakers. They change no group's music, so it
+        neither waits for nor stops Liked Songs being queued."""
+        await call(gateway.update_room_settings, uuid, body.model_dump(exclude_unset=True))
 
     @app.post("/api/rooms/{uuid}/join", status_code=204)
     async def join(uuid: str, body: JoinBody) -> None:

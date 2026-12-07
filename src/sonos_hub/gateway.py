@@ -2,14 +2,20 @@
 
 import re
 from collections.abc import Callable
-from typing import Literal, Protocol, get_args, runtime_checkable
+from typing import Any, Literal, Protocol, get_args, runtime_checkable
 
-from sonos_hub.model import Favorite, QueueItem, SystemState
+from sonos_hub.model import Favorite, QueueItem, RoomSettings, SystemState
 
 PlayMode = Literal["replace", "next", "end"]
 # What play_spotify adds: a track, album or playlist URI as Spotify's Web API gives it. Sonos's
 # ShareLink adds these on S1 (checked on the speakers); podcast episodes and shows are left out.
 _SPOTIFY_URI = re.compile(r"spotify:(?:track|album|playlist):[0-9A-Za-z]+")
+
+# RoomSettings' ranges, as the speakers' service descriptions give them; a line-in's source level
+# as the Sonos app offers it.
+SETTING_RANGES = {"bass": (-10, 10), "treble": (-10, 10), "balance": (-100, 100)}
+SETTING_SWITCHES = ("loudness", "status_light", "buttons_locked")
+LINE_IN_LEVELS = (1, 10)
 
 
 class SpeakerUnreachable(Exception):
@@ -68,6 +74,51 @@ def check_spotify(uris: list[str], mode: str) -> None:
             raise NotSupported(
                 f"item {number} of {len(uris)} is not a Spotify track, album or playlist"
             )
+
+
+def check_room_settings(changes: dict[str, Any]) -> None:
+    """ValueError unless `changes` holds only RoomSettings' fields, each of its type and in
+    range, with `line_in` (if any) a dict of only LineIn's fields."""
+    for key, value in changes.items():
+        if key in SETTING_RANGES:
+            _check_number(key, value, *SETTING_RANGES[key])
+        elif key in SETTING_SWITCHES:
+            _check_switch(key, value)
+        elif key == "line_in":
+            if not isinstance(value, dict):
+                raise ValueError("line_in must be a dict of its settings")
+            _check_line_in(value)
+        else:
+            raise ValueError(f"unknown room setting: {key!r}")
+
+
+def _check_line_in(changes: dict[str, Any]) -> None:
+    for key, value in changes.items():
+        if key == "name":
+            if not isinstance(value, str) or not value:
+                raise ValueError("a line-in's name must be some text")
+        elif key == "level":
+            _check_number(key, value, *LINE_IN_LEVELS)
+        elif key == "autoplay_room_uuid":
+            if value is not None and (not isinstance(value, str) or not value):
+                raise ValueError("autoplay_room_uuid must be a room's uuid, or None")
+        elif key == "autoplay_volume":
+            if value is not None:
+                _check_number(key, value, 0, 100)
+        elif key == "autoplay_include_linked":
+            _check_switch(key, value)
+        else:
+            raise ValueError(f"unknown line-in setting: {key!r}")
+
+
+def _check_number(key: str, value: object, low: int, high: int) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+        raise ValueError(f"{key} must be a whole number from {low} to {high}")
+
+
+def _check_switch(key: str, value: object) -> None:
+    if value is not True and value is not False:
+        raise ValueError(f"{key} must be True or False")
 
 
 @runtime_checkable
@@ -139,6 +190,23 @@ class SonosGateway(Protocol):
         SpeakerUnreachable, named by the room; one that refuses the name is NotSupported. The
         speakers that took the name by then are given their old one back; if that fails too, the
         room's speakers are left with different names, and it is PartlyRenamed (a SpeakerError).
+        """
+
+    def room_settings(self, uuid: str) -> RoomSettings:
+        """The room's settings, read now from its own speaker (a stereo pair's visible one). Its
+        `line_in` is there only if the speaker reports a line-in socket (its device description
+        lists AudioIn), whatever its model."""
+
+    def update_room_settings(self, uuid: str, changes: dict[str, Any]) -> None:
+        """Change the room's settings on its speakers, so the Sonos app shows them too: any of
+        RoomSettings' fields, by name, and `line_in` a dict of any of LineIn's. A stereo pair's
+        two speakers both get bass, treble, loudness and the status light; balance, the touch
+        controls lock and the line-in go to its visible speaker, whose balance is the pair's and
+        whose lock locks both. A speaker folded in by its name (a satellite) keeps its own.
+
+        Settings check_room_settings refuses raise ValueError, and `line_in` for a speaker
+        without one NotSupported, with nothing sent. The changes are sent one by one, and the
+        ones sent before a failure stay.
         """
 
     def subscribe(self, on_change: Callable[[], None]) -> None: ...

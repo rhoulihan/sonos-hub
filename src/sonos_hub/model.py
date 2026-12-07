@@ -93,3 +93,27 @@ class SpotifyItem(_ToDict):
     title: str
     subtitle: str | None  # a playlist's owner; an album's or a track's artists
     art_url: str | None
+
+
+@dataclass(frozen=True)
+class LineIn(_ToDict):
+    """A speaker's line-in socket, as the Sonos app's line-in settings have it."""
+
+    name: str  # what the Sonos app calls the source, e.g. "Audio Component"
+    level: int  # the source level, 1-10: higher for a quieter source
+    autoplay_room_uuid: str | None  # the room it plays in when a signal comes; None: no autoplay
+    autoplay_volume: int | None  # the volume autoplay sets, 0-100; None: it leaves it as it is
+    autoplay_include_linked: bool  # autoplay plays in the rooms grouped with that room too
+
+
+@dataclass(frozen=True)
+class RoomSettings(_ToDict):
+    """A room's sound and speaker settings, as its speaker has them."""
+
+    bass: int  # -10..10
+    treble: int  # -10..10
+    loudness: bool
+    balance: int  # -100 (left only) .. 0 (centre) .. 100 (right only)
+    status_light: bool
+    buttons_locked: bool  # the touch controls on the speaker do nothing
+    line_in: LineIn | None  # None: the speaker has no line-in socket

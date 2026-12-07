@@ -4,6 +4,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.gateway import (
@@ -12,9 +13,20 @@ from sonos_hub.gateway import (
     SpeakerUnreachable,
     UnknownItem,
     UnknownRoom,
+    check_room_settings,
     check_spotify,
 )
-from sonos_hub.model import Favorite, Group, QueueItem, Room, SystemState, Track, Transport
+from sonos_hub.model import (
+    Favorite,
+    Group,
+    LineIn,
+    QueueItem,
+    Room,
+    RoomSettings,
+    SystemState,
+    Track,
+    Transport,
+)
 
 # (uuid, name, model, ip) -- the placeholder home from the design spec.
 _HOME = [
@@ -27,6 +39,11 @@ _FAVORITES = [
     Favorite("FV:2/1", "Morning Jazz", None),
     Favorite("FV:2/2", "Example Radio", None),
 ]
+# The speakers whose device description lists AudioIn, as a Play:5's and a Connect:Amp's do: they
+# have a line-in socket. Every room starts with these settings.
+_LINE_IN_SPEAKERS = {"RINCON_000E58A1B2C501400", "RINCON_000E58A1B2C601400"}
+_SETTINGS = RoomSettings(0, 0, True, 0, True, False, None)
+_LINE_IN = LineIn("Audio Component", 4, None, None, False)
 
 
 def _clamp(volume: int) -> int:
@@ -54,6 +71,9 @@ class FakeGateway:
     play_spotify queues one entry per URI, titled from `spotify_titles` (filled by FAKE mode's
     Spotify library), else by the URI itself. URIs in `spotify_refused` are refused as a speaker
     would: one alone is NotSupported, one of several is skipped.
+
+    Each room's settings are kept in `settings`; Kitchen (a Play:5) and Patio (a Connect:Amp)
+    have a line-in.
     """
 
     def __init__(self, seed: str = "home") -> None:
@@ -68,6 +88,10 @@ class FakeGateway:
         self._rooms = {
             uuid: Room(uuid, name, model, ip, 20, False, True, (uuid,))
             for uuid, name, model, ip in _HOME
+        }
+        self.settings = {
+            uuid: replace(_SETTINGS, line_in=_LINE_IN if uuid in _LINE_IN_SPEAKERS else None)
+            for uuid in self._rooms
         }
         living, den, kitchen, patio = (row[0] for row in _HOME)
         self._groups = [_Group(living, [living, den, kitchen]), _Group(patio, [patio])]
@@ -100,6 +124,11 @@ class FakeGateway:
         with self._lock:
             items = self.queues.get(self._leader(coord), [])
             return [replace(item, index=i) for i, item in enumerate(items)]
+
+    def room_settings(self, uuid: str) -> RoomSettings:
+        with self._lock:
+            self._check(uuid)
+            return self.settings[uuid]
 
     def discover(self, subnet: str) -> list[SpeakerInfo]:
         """Discover for FAKE mode, without the network: every speaker that answers (not
@@ -156,6 +185,18 @@ class FakeGateway:
     def rename_room(self, uuid: str, name: str) -> None:
         with self._mutation("rename_room", uuid, name, rooms=(uuid,)):
             self._rooms[uuid] = replace(self._rooms[uuid], name=name)
+
+    def update_room_settings(self, uuid: str, changes: dict[str, Any]) -> None:
+        with self._mutation("update_room_settings", uuid, changes, rooms=(uuid,)):
+            check_room_settings(changes)
+            current = self.settings[uuid]
+            line_in = current.line_in
+            if "line_in" in changes:
+                if line_in is None:
+                    raise NotSupported("this room's speaker has no line-in")
+                line_in = replace(line_in, **changes["line_in"])
+            rest = {key: value for key, value in changes.items() if key != "line_in"}
+            self.settings[uuid] = replace(current, **rest, line_in=line_in)
 
     def join(self, uuid: str, coord: str) -> None:
         with self._mutation("join", uuid, coord, rooms=(uuid, coord)):
