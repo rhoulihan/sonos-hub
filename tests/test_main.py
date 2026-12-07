@@ -23,4 +23,5 @@ def test_main_sets_up_logging_then_runs_the_app(tmp_path, monkeypatch):
     assert config["level"] == "WARNING"
     for field in ("%(asctime)s", "%(levelname)s", "%(name)s", "%(message)s"):
         assert field in config["format"]
-    assert served == [{"host": "0.0.0.0", "port": 8099, "log_level": "warning"}]
+    # uvicorn's own loggers keep no handlers of their own, so their lines have the same format.
+    assert served == [{"host": "0.0.0.0", "port": 8099, "log_level": "warning", "log_config": None}]

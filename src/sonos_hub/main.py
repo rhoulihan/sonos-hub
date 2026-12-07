@@ -40,6 +40,7 @@ def main() -> None:
         host="0.0.0.0",
         port=settings.port,
         log_level=settings.log_level.lower(),
+        log_config=None,  # uvicorn's lines go to the root handler above, in the same format
     )
 
 
