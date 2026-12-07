@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
 
+from sonos_hub import fake_art
 from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.gateway import (
     NotSupported,
@@ -56,10 +57,12 @@ _HOME = [
     ("RINCON_000E58A1B2C501400", "Kitchen", "Play:5", "192.168.1.23"),
     ("RINCON_000E58A1B2C601400", "Patio", "Connect:Amp", "192.168.1.24"),
 ]
+# The favorites, and what a Spotify play shows, have placeholder covers the FAKE hub draws.
 _FAVORITES = [
-    Favorite("FV:2/1", "Morning Jazz", None),
-    Favorite("FV:2/2", "Example Radio", None),
+    Favorite("FV:2/1", "Morning Jazz", fake_art.url("sunrise")),
+    Favorite("FV:2/2", "Example Radio", fake_art.url("radio")),
 ]
+_SPOTIFY_ART = fake_art.url("record")
 # The speakers whose device description lists AudioIn, as a Play:5's and a Connect:Amp's do: they
 # have a line-in socket. Every room starts with these settings.
 _LINE_IN_SPEAKERS = {"RINCON_000E58A1B2C501400", "RINCON_000E58A1B2C601400"}
@@ -129,7 +132,8 @@ class FakeGateway:
     play_spotify queues one entry per URI, titled from `spotify_titles` (filled by FAKE mode's
     Spotify library), else by the URI itself. URIs in `spotify_refused` are refused as a speaker
     would: one alone is NotSupported, one of several is skipped. A favorite or Spotify play has
-    PLACEHOLDER_ARTIST for its artist, and a URI, so it has a tempo and can be tapped.
+    PLACEHOLDER_ARTIST for its artist, and a URI, so it has a tempo and can be tapped, and a
+    placeholder cover (fake_art).
 
     Each room's settings are kept in `settings`; Kitchen (a Play:5) and Patio (a Connect:Amp)
     have a line-in. Its autoplay is read and set only while the hub offers it, as the speakers'.
@@ -439,7 +443,7 @@ class FakeGateway:
                     0,
                     self.spotify_titles.get(uri, uri),
                     PLACEHOLDER_ARTIST,
-                    None,
+                    _SPOTIFY_ART,
                     PLACEHOLDER_LENGTH_S,
                 )
                 for uri in added
@@ -448,7 +452,12 @@ class FakeGateway:
                 raise NotSupported("the fake speaker added none of the Spotify items")
             if mode == "replace":
                 self.queues[leader] = items
-                track = Track(title=items[0].title, artist=PLACEHOLDER_ARTIST, uri=added[0])
+                track = Track(
+                    title=items[0].title,
+                    artist=PLACEHOLDER_ARTIST,
+                    art_url=_SPOTIFY_ART,
+                    uri=added[0],
+                )
                 self._start(leader, track, queue_index=0, duration_s=items[0].duration_s)
             elif mode == "next":
                 playing = self._group_of(leader).queue_index

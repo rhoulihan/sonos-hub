@@ -62,17 +62,13 @@ describe('glyphArt', () => {
 })
 
 describe('nowPlayingFrame', () => {
-  test('the art fills columns 0–31', () => {
-    const buf = createBuffer(128, 32)
-    const art = new Uint8Array(1024)
-    art[0] = 1
-    art[31 * 32 + 31] = 1
-    art[5 * 32 + 7] = 1
-    nowPlayingFrame(buf, np({ art }), 0)
-    expect(lit(buf, 0, 0, 32, 32)).toBe(3)
-    expect(dot(buf, 0, 0)).toBe(1)
-    expect(dot(buf, 31, 31)).toBe(1)
-    expect(dot(buf, 7, 5)).toBe(1)
+  test('with art, columns 0–31 are left dark: the painter draws it there', () => {
+    for (const glyph of ['note', 'radio']) {
+      const buf = createBuffer(128, 32)
+      nowPlayingFrame(buf, np({ art: new Uint8Array(64 * 64).fill(4), glyph }), 0)
+      expect(lit(buf, 0, 0, 32, 32)).toBe(0)
+      expect(lit(buf, 36, 0)).toBeGreaterThan(0) // the text is drawn
+    }
   })
 
   test('without art, the glyph', () => {
@@ -87,7 +83,9 @@ describe('nowPlayingFrame', () => {
 
   test('nothing between the art and x = 36', () => {
     const buf = createBuffer(128, 32)
-    nowPlayingFrame(buf, np({ art: new Uint8Array(1024).fill(1) }), 1.7)
+    nowPlayingFrame(buf, np({ art: new Uint8Array(4096).fill(4) }), 1.7)
+    expect(lit(buf, 32, 0, 36, 30)).toBe(0)
+    nowPlayingFrame(buf, np({ art: null }), 1.7)
     expect(lit(buf, 32, 0, 36, 30)).toBe(0)
   })
 

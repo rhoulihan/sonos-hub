@@ -20,7 +20,10 @@ import {
 import { ditherBayer } from './dither.js'
 import { foldText } from './font.js'
 
-/** The art's side in dots; now playing's text starts at TEXT_X. Other screens indent MARGIN. */
+/**
+ * The art's side in cells (a glyph's in dots; a cover's the painter draws at double density); now
+ * playing's text starts at TEXT_X. Other screens indent MARGIN.
+ */
 const ART = 32
 const TEXT_X = 36
 const MARGIN = 2
@@ -124,8 +127,8 @@ const GLYPH_ART = Object.freeze({ note: renderGlyph(drawNote), radio: renderGlyp
 export const glyphArt = (kind) => (kind === 'radio' ? GLYPH_ART.radio : GLYPH_ART.note)
 
 /** A 32 × 32 bitmap in columns and rows 0–31. */
-function drawArt(buf, art) {
-  for (let i = 0; i < ART * ART; i++) if (art[i]) setDot(buf, i % ART, Math.floor(i / ART))
+function drawGlyph(buf, bitmap) {
+  for (let i = 0; i < ART * ART; i++) if (bitmap[i]) setDot(buf, i % ART, Math.floor(i / ART))
 }
 
 // ---- Now playing ---------------------------------------------------------------------------
@@ -138,7 +141,8 @@ const TRANSPORT = new Map([
 
 /**
  * Now playing, for np = {art, glyph, rooms, title, artist, album, positionS, durationS, transport}:
- * - the art (a 32 × 32 bitmap), or else the glyph ('note' or 'radio'), in columns 0–31;
+ * - columns 0–31: with art (the cover's 64 × 64 levels, from art.js), left dark for the painter,
+ *   which draws the art over them at double density; else the glyph ('note' or 'radio');
  * - line 1 from x = 36: ▶, ‖ or ■, then the rooms (a name or a list), scrolling if too long;
  * - line 2: the parts of title · artist · album there are, scrolling if too long;
  * - line 3: the position as m:ss on the left and the duration on the right;
@@ -149,7 +153,7 @@ export function nowPlayingFrame(buf, np, t) {
   const { art, glyph, rooms, title, artist, album, positionS, durationS, transport } = np ?? {}
   const { cols } = buf
   clear(buf)
-  drawArt(buf, art ?? glyphArt(glyph))
+  if (!art) drawGlyph(buf, glyphArt(glyph))
 
   drawText(buf, TRANSPORT.get(transport) ?? '■', TEXT_X, 1)
   const roomsText = Array.isArray(rooms) ? rooms.join(' + ') : (rooms ?? '')

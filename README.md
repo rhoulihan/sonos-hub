@@ -129,8 +129,9 @@ reader can read what it shows, and the page always has the full title too.
 **Modes.** While it shows a group, **DISP** (or a tap on the dots) cycles three modes, and each
 device remembers its choice:
 
-- **Now playing** (above): the cover art in dots (a note or a radio when there's none), the rooms,
-  the title, artist and album, scrolling when they don't fit, and the time with a progress bar.
+- **Now playing** (above): the cover art in finer dots, four to each of the display's own and in
+  five brightnesses (a note or a radio when there's none), the rooms, the title, artist and album,
+  scrolling when they don't fit, and the time with a progress bar.
 - **Spectrum** (below): bars that pulse on the song's beat. They stop when it pauses, drop at a new
   song and scale with the group's volume.
 - **Clock:** the time and the date.
@@ -467,6 +468,7 @@ src/sonos_hub/
   soco_library.py   Favorites, radio, the queue and Spotify (ShareLink) on top of SoCo
   soco_alarms.py    Sonos alarms on top of SoCo
   fake_gateway.py   the simulated home for demo mode and tests
+  fake_art.py       demo mode's placeholder covers, drawn by the hub (nobody's artwork)
   spotify_auth.py   Spotify sign-in (PKCE with a pasted address) and token refresh
   spotify_library.py  Spotify's Web API: recent, playlists, albums, liked songs, search
   spotify_errors.py the Spotify errors the API turns into codes

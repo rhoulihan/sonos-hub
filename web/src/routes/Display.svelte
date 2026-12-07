@@ -19,7 +19,8 @@
   // transport on a group shown because of the page or a recent touch (`pinned`), never one shown
   // by its turn in the rotation. Errors go to a role="alert" region. The canvas repaints at most
   // 20 times a second (10 on the TV), only when its dots change, never while the page is hidden,
-  // and with still frames under prefers-reduced-motion.
+  // and with still frames under prefers-reduced-motion. Now playing's cover art is the painter's
+  // own layer, at double density, drawn again only for another picture or size.
   import { onMount, untrack } from 'svelte'
   import Key from '../kit/Key.svelte'
   import Panel from '../kit/Panel.svelte'
@@ -165,11 +166,13 @@
   let spectrumFor // the group and track the bars follow
   let still = null // {key, data, state}: still bars (reduced motion), worked out once
   const art = createArtCache({ load: (url) => loadArt(url) })
+  let cover = null // the frame's cover art (64 × 64 levels), which the painter draws over buf
 
-  /** One frame of the layer showing at rAF time `ms`, into `buf`. */
+  /** One frame of the layer showing at rAF time `ms`, into `buf` (and `cover`). */
   function draw(ms) {
     const now = Date.now()
     const t = reduced ? 0 : ms / 1000 // animation time: still frames under reduced motion
+    cover = null
     if (showing === 'form') formScreen(now, t)
     else if (showing === 'message') messageScreen(now)
     else if (showing === 'value') valueFrame(buf, display.value)
@@ -213,10 +216,11 @@
     } else if (display.mode === 'clock') {
       clockFrame(buf, clockDate(now), t)
     } else {
+      cover = art.get(track?.art_url) ?? null // the glyph until it loads, and if it fails
       nowPlayingFrame(
         buf,
         {
-          art: art.get(track?.art_url) ?? null, // the glyph until it loads, and if it fails
+          art: cover,
           glyph: track?.station ? 'radio' : 'note',
           rooms,
           title: track?.title ?? track?.station ?? null,
@@ -266,7 +270,7 @@
     if (since < interval - 4) return
     last = since < 2 * interval ? last + interval : ms
     draw(ms)
-    painter?.paint(buf)
+    painter?.paint(buf, cover)
   }
 
   function start() {

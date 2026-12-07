@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createBuffer, setDot } from './buffer.js'
-import { DOT_ROWS, LEVELS, createPainter, dotCols, levelOf } from './painter.js'
+import {
+  ART_CELLS,
+  ART_DOTS,
+  DOT_ROWS,
+  LEVELS,
+  createPainter,
+  dotCols,
+  levelOf,
+} from './painter.js'
 
 describe('dotCols: 32 dots tall; 128 wide under 600 px, else min(256, floor(width / 4))', () => {
   test.each([
@@ -42,13 +50,16 @@ describe('in jsdom, where a canvas has no 2D context', () => {
     const buf = createBuffer(painter.cols, DOT_ROWS)
     setDot(buf, 3, 3)
     expect(painter.paint(buf)).toBe(false)
+    expect(painter.paint(buf, new Uint8Array(64 * 64).fill(4))).toBe(false)
   })
 })
 
 describe('with a 2D context', () => {
   let ctx
 
-  /** A stand-in 2D context that records drawImage. */
+  let made // every offscreen canvas's context, as {canvas, ctx}
+
+  /** A stand-in 2D context that records drawImage, arc and its gradients. */
   function fakeContext() {
     return {
       drawImage: vi.fn(),
@@ -57,14 +68,19 @@ describe('with a 2D context', () => {
       beginPath: vi.fn(),
       arc: vi.fn(),
       fill: vi.fn(),
-      createRadialGradient: () => ({ addColorStop: vi.fn() }),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
     }
   }
 
   beforeEach(() => {
     ctx = fakeContext()
+    made = []
     // Every canvas, the sprites' too, gets one; the page's canvas is checked through `ctx`.
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => fakeContext())
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function () {
+      const c = fakeContext()
+      made.push({ canvas: this, ctx: c })
+      return c
+    })
   })
 
   afterEach(() => vi.restoreAllMocks())
@@ -129,5 +145,153 @@ describe('with a 2D context', () => {
     expect(p.paint(buf)).toBe(true)
     p.resize(1280, 1)
     expect(p.paint(buf)).toBe(false)
+  })
+})
+
+describe('cover art: a layer of 64 × 64 dots at half the pitch over cells 0–31', () => {
+  let ctx
+  let made
+
+  function fakeContext() {
+    return {
+      drawImage: vi.fn(),
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+    }
+  }
+
+  beforeEach(() => {
+    ctx = fakeContext()
+    made = []
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function () {
+      const c = fakeContext()
+      made.push({ canvas: this, ctx: c })
+      return c
+    })
+  })
+
+  afterEach(() => vi.restoreAllMocks())
+
+  /** A painter 360 CSS px wide at 2 device px a CSS px: 128 dots, 5.625 device px apart. */
+  function painter(width = 360, dpr = 2) {
+    const canvas = document.createElement('canvas')
+    canvas.getContext = () => ctx
+    const p = createPainter(canvas)
+    p.resize(width, dpr)
+    return p
+  }
+
+  const contextOf = (canvas) => made.find((m) => m.canvas === canvas).ctx
+  /** The art layer the page was painted with last, and its context. */
+  function layerPainted() {
+    const call = ctx.drawImage.mock.calls.find(([source]) => source.width < 720)
+    return { layer: call[0], at: call.slice(1), lctx: contextOf(call[0]) }
+  }
+
+  test('the art sits in cells 0–31: 64 dots a side', () => {
+    expect(ART_CELLS).toBe(32)
+    expect(ART_DOTS).toBe(64)
+  })
+
+  test('each art dot is a sprite centred at half pitch, inside the art cells', () => {
+    const p = painter()
+    const pitch = 720 / 128
+    const fine = pitch / 2
+    const art = new Uint8Array(64 * 64)
+    art[0] = 4 // top left, full
+    art[1 * 64 + 2] = 2 // (2, 1), half
+    art[63 * 64 + 63] = 1 // bottom right, a quarter
+    const buf = createBuffer(p.cols, DOT_ROWS)
+    expect(p.paint(buf, art)).toBe(true)
+    // The page: its dark dots, then the art layer at (0, 0) over the art cells.
+    expect(ctx.drawImage).toHaveBeenCalledTimes(2)
+    const { layer, at, lctx } = layerPainted()
+    expect(at).toEqual([0, 0])
+    expect(layer.width).toBe(Math.floor(pitch * 32))
+    expect(layer.height).toBe(Math.floor(pitch * 32))
+    // The layer: its own dark dots, then one sprite per lit art dot.
+    const [first, ...dots] = lctx.drawImage.mock.calls
+    expect(first.slice(1)).toEqual([0, 0])
+    expect(dots).toHaveLength(3)
+    const want = [
+      [0, 0],
+      [2, 1],
+      [63, 63],
+    ]
+    dots.forEach(([sprite, x, y], i) => {
+      const [ax, ay] = want[i]
+      expect(sprite.width).toBe(Math.ceil(fine * 1.5)) // scaled with the pitch
+      expect(x + sprite.width / 2).toBeCloseTo((ax + 0.5) * fine)
+      expect(y + sprite.height / 2).toBeCloseTo((ay + 0.5) * fine)
+      expect((ax + 0.5) * fine).toBeLessThan(layer.width)
+    })
+    // Levels 4, 2 and 1 are the painter's brightness 1, 0.5 and 0.25: three different sprites.
+    expect(new Set(dots.map(([sprite]) => sprite)).size).toBe(3)
+  })
+
+  test("the art's dark dots and glow are scaled to half pitch", () => {
+    const p = painter()
+    const pitch = 720 / 128
+    p.paint(createBuffer(p.cols, DOT_ROWS), new Uint8Array(64 * 64).fill(4))
+    const { lctx } = layerPainted()
+    const base = contextOf(lctx.drawImage.mock.calls[0][0])
+    expect(base.arc).toHaveBeenCalledTimes(64 * 64)
+    const fine = pitch / 2
+    expect(base.arc.mock.calls[0]).toEqual([fine / 2, fine / 2, 0.32 * fine, 0, 2 * Math.PI])
+    expect(base.arc.mock.calls[64 * 64 - 1][0]).toBeCloseTo(63.5 * fine)
+    const sprite = contextOf(lctx.drawImage.mock.calls[1][0])
+    const glow = sprite.createRadialGradient.mock.calls[0]
+    expect(glow[5]).toBeCloseTo(0.75 * fine)
+  })
+
+  test('the layer is drawn once a picture: frames that change only the text reuse it', () => {
+    const p = painter()
+    const art = new Uint8Array(64 * 64).fill(3)
+    const buf = createBuffer(p.cols, DOT_ROWS)
+    expect(p.paint(buf, art)).toBe(true)
+    const { layer, lctx } = layerPainted()
+    const drawn = lctx.drawImage.mock.calls.length
+    for (let x = 40; x < 60; x++) {
+      setDot(buf, x, 12) // the marquee moves
+      ctx.drawImage.mockClear()
+      expect(p.paint(buf, art)).toBe(true)
+      expect(ctx.drawImage.mock.calls[1][0]).toBe(layer)
+    }
+    expect(lctx.drawImage.mock.calls.length).toBe(drawn)
+    ctx.drawImage.mockClear()
+    expect(p.paint(buf, art)).toBe(false) // nothing changed: nothing painted
+    expect(ctx.drawImage).not.toHaveBeenCalled()
+  })
+
+  test('another picture, or none, is a change; a resize draws the layer again', () => {
+    const p = painter()
+    const buf = createBuffer(p.cols, DOT_ROWS)
+    const a = new Uint8Array(64 * 64).fill(1)
+    const b = new Uint8Array(64 * 64).fill(2)
+    expect(p.paint(buf, a)).toBe(true)
+    expect(p.paint(buf, b)).toBe(true)
+    ctx.drawImage.mockClear()
+    expect(p.paint(buf, null)).toBe(true) // the glyph's turn: no layer
+    expect(ctx.drawImage).toHaveBeenCalledTimes(1)
+    expect(p.paint(buf, b)).toBe(true)
+    const before = layerPainted().lctx.drawImage.mock.calls.length
+    p.resize(1280, 1)
+    const wide = createBuffer(p.cols, DOT_ROWS)
+    ctx.drawImage.mockClear()
+    expect(p.paint(wide, b)).toBe(true)
+    const { layer, lctx } = layerPainted()
+    expect(layer.width).toBe(Math.floor((1280 / 256) * 32))
+    expect(lctx.drawImage.mock.calls.length).toBeGreaterThan(0)
+    expect(before).toBeGreaterThan(0)
+  })
+
+  test('art of the wrong size is not drawn', () => {
+    const p = painter()
+    const buf = createBuffer(p.cols, DOT_ROWS)
+    expect(p.paint(buf, new Uint8Array(1024).fill(1))).toBe(true)
+    expect(ctx.drawImage).toHaveBeenCalledTimes(1) // the dark dots alone
   })
 })

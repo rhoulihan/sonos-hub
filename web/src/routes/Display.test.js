@@ -9,6 +9,7 @@ import { MODE_KEY, display } from '../lib/display.svelte.js'
 import { loadArt } from '../lib/dots/art.js'
 import { focus } from '../lib/focus.svelte.js'
 import * as frames from '../lib/dots/frames.js'
+import { createPainter } from '../lib/dots/painter.js'
 import { toast } from '../lib/toast.svelte.js'
 import Display from './Display.svelte'
 
@@ -20,6 +21,16 @@ vi.mock('../lib/dots/art.js', async (importOriginal) => ({
   ...(await importOriginal()),
   loadArt: vi.fn(),
 }))
+// The real painter, its paint watched: what the display was asked to paint, art and all.
+vi.mock('../lib/dots/painter.js', async (importOriginal) => {
+  const real = await importOriginal()
+  const createPainter = vi.fn((...args) => {
+    const painter = real.createPainter(...args)
+    painter.paint = vi.fn(painter.paint)
+    return painter
+  })
+  return { ...real, createPainter }
+})
 // The real frames, watched: what the display was asked to draw.
 vi.mock('../lib/dots/frames.js', async (importOriginal) => {
   const real = await importOriginal()
@@ -264,14 +275,44 @@ describe('now playing', () => {
     expect(loadArt).toHaveBeenCalledTimes(2)
   })
 
-  test('art that loads is drawn', async () => {
-    const dots = new Uint8Array(1024).fill(1)
-    vi.mocked(loadArt).mockResolvedValue(dots)
+  /** What the display's painter was asked to paint last: [buf, art]. */
+  const painted = () => lastCall(vi.mocked(createPainter).mock.results.at(-1).value.paint)
+
+  test('art that loads is painted (at double density); the frame leaves its cells', async () => {
+    const levels = new Uint8Array(64 * 64).fill(3)
+    vi.mocked(loadArt).mockResolvedValue(levels)
+    render({ state: playingHome(), shown: 'LR' })
+    step()
+    expect(painted()[1]).toBe(null) // still loading: the glyph, in the buffer
+    await settle()
+    step()
+    expect(lastCall(frames.nowPlayingFrame)[1].art).toBe(levels)
+    expect(painted()[1]).toBe(levels)
+  })
+
+  test('the art is painted only while now playing shows', async () => {
+    const levels = new Uint8Array(64 * 64).fill(3)
+    vi.mocked(loadArt).mockResolvedValue(levels)
     render({ state: playingHome(), shown: 'LR' })
     step()
     await settle()
     step()
-    expect(lastCall(frames.nowPlayingFrame)[1].art).toBe(dots)
+    expect(painted()[1]).toBe(levels)
+    toast.show('Added to Patio’s queue') // a message over the group
+    step()
+    expect(painted()[1]).toBe(null)
+    toast.clear()
+    step()
+    expect(painted()[1]).toBe(levels)
+    display.cycle() // spectrum
+    step()
+    expect(painted()[1]).toBe(null)
+    display.cycle() // clock
+    step()
+    expect(painted()[1]).toBe(null)
+    props.shown = null // idle
+    step()
+    expect(painted()[1]).toBe(null)
   })
 })
 
