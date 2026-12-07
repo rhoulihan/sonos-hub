@@ -16,7 +16,10 @@ def anyio_backend():
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(_env_file=None, fake=True, db_path=str(tmp_path / "hub.db"))
+    # TestClient's requests go to http://testserver: a host name the hub must be told it has.
+    return Settings(
+        _env_file=None, fake=True, db_path=str(tmp_path / "hub.db"), allowed_hosts="testserver"
+    )
 
 
 @pytest.fixture

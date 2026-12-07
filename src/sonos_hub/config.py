@@ -1,7 +1,8 @@
 import ipaddress
+from typing import Annotated
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 MIN_SUBNET_PREFIX = 22  # a /22 is 1022 hosts: a fallback scan of 64 probes at a time takes ~8 s
 
@@ -15,6 +16,16 @@ class Settings(BaseSettings):
     fake: bool = False
     event_port: int = 1401
     static_dir: str = "web/dist"
+    # Host names the hub answers to besides IP addresses and localhost, e.g. hub.local; from a
+    # comma-separated SONOS_HUB_ALLOWED_HOSTS.
+    allowed_hosts: Annotated[tuple[str, ...], NoDecode] = ()
+
+    @field_validator("allowed_hosts", mode="before")
+    @classmethod
+    def _comma_separated(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(name.strip().lower() for name in value.split(",") if name.strip())
+        return value
 
     @field_validator("subnet")
     @classmethod

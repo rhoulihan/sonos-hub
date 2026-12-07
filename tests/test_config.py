@@ -28,3 +28,9 @@ def test_subnet_from_the_environment_is_validated_at_startup(monkeypatch):
     monkeypatch.setenv("SONOS_HUB_SUBNET", "10.0.0.0/16")
     with pytest.raises(ValidationError, match="/22"):
         Settings(_env_file=None)
+
+
+def test_allowed_hosts_are_a_comma_separated_list(monkeypatch):
+    assert Settings(_env_file=None).allowed_hosts == ()
+    monkeypatch.setenv("SONOS_HUB_ALLOWED_HOSTS", " hub.local, Sonos.LAN ,")
+    assert Settings(_env_file=None).allowed_hosts == ("hub.local", "sonos.lan")

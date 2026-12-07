@@ -15,6 +15,9 @@ docker compose ps             # STATUS shows (healthy) once /api/health answers
 ```
 
 Open `http://192.168.1.10:8080` (the hub machine's address), then Settings › Discover speakers.
+The hub answers only to IP addresses, `localhost` and the host names listed in
+`SONOS_HUB_ALLOWED_HOSTS` (e.g. `hub.local`, to open `http://hub.local:8080`), and refuses
+commands sent by other web sites' pages.
 The container uses the host network: port `8080` (HTTP, `SONOS_HUB_PORT`) and `1401` (UPnP
 events from the speakers, `SONOS_HUB_EVENT_PORT`) must be free on the host.
 

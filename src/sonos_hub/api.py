@@ -28,6 +28,7 @@ from sonos_hub.gateway import (
     UnknownItem,
     UnknownRoom,
 )
+from sonos_hub.guard import HostOriginGuard
 from sonos_hub.model import Station
 from sonos_hub.state_hub import StateHub
 from sonos_hub.store import Store
@@ -129,6 +130,7 @@ def create_app(
             store.close()
 
     app = FastAPI(title="Sonos Hub", version=__version__, lifespan=lifespan)
+    app.add_middleware(HostOriginGuard, allowed_hosts=settings.allowed_hosts)
     app.state.gateway = gateway
     app.state.store = store
     app.state.settings = settings
