@@ -59,6 +59,18 @@ async function shoot(page, name) {
   await page.screenshot({ path: images + name, animations: 'disabled', caret: 'hide' })
 }
 
+/** Scroll `locator` (a section's heading) to just below the top of the page. */
+async function scrollToTop(locator) {
+  await locator.evaluate((element) => {
+    element.scrollIntoView({ block: 'start' })
+    window.scrollBy(0, -16)
+  })
+}
+
+async function openSettings(page) {
+  await page.getByRole('navigation').getByRole('link', { name: 'Settings' }).click()
+}
+
 async function rooms(page) {
   await page.goto('/')
   // The app's stack starts at system-ui, which a bare Linux box maps to DejaVu Sans: render as
@@ -125,10 +137,54 @@ test.describe('phone', () => {
   test('settings, after Discover', async ({ page, hub }) => {
     await liven(hub)
     await rooms(page)
-    await page.getByRole('navigation').getByRole('link', { name: 'Settings' }).click()
+    await openSettings(page)
     await page.getByRole('button', { name: 'Discover speakers', exact: true }).click()
     await expect(page.getByText('Found 4 speakers')).toBeVisible()
     await shoot(page, 'settings-discover.png')
+  })
+
+  test('settings, rooms', async ({ page, hub }) => {
+    await liven(hub)
+    await rooms(page)
+    await openSettings(page)
+    await expect(page.getByRole('list', { name: 'Rooms' }).getByRole('listitem')).toHaveCount(4)
+    await scrollToTop(page.getByRole('heading', { name: 'Rooms', exact: true }))
+    await shoot(page, 'settings-rooms.png')
+  })
+
+  test('room settings', async ({ page, hub }) => {
+    await liven(hub)
+    await rooms(page)
+    await openSettings(page)
+    await page.getByRole('button', { name: 'Settings for Patio', exact: true }).click()
+    // Patio is the FAKE home's Connect:Amp, so its sheet has a line-in too.
+    const sheet = page.getByRole('dialog', { name: 'Patio settings' })
+    await expect(sheet.getByRole('slider', { name: 'Bass' })).toHaveValue('0')
+    await expect(sheet.getByRole('slider', { name: 'Source level' })).toBeVisible()
+    await shoot(page, 'room-settings.png')
+  })
+
+  test('alarms', async ({ page, hub }) => {
+    await liven(hub)
+    await rooms(page)
+    await openSettings(page)
+    // The FAKE hub's placeholder alarms.
+    await expect(page.getByRole('list', { name: 'Alarms' }).getByRole('listitem')).toHaveCount(2)
+    await scrollToTop(page.getByRole('heading', { name: 'Alarms', exact: true }))
+    await shoot(page, 'alarms.png')
+  })
+
+  test('spotify connect', async ({ page, hub }) => {
+    await liven(hub)
+    await rooms(page)
+    await openSettings(page)
+    const heading = page.getByRole('heading', { name: 'Spotify', exact: true })
+    const spotify = page.locator('section', { has: heading })
+    await expect(spotify).toContainText('Connected as Demo User')
+    await spotify.getByRole('button', { name: 'Reconnect', exact: true }).click()
+    await expect(spotify.getByRole('link', { name: 'Open Spotify' })).toBeVisible()
+    await scrollToTop(heading)
+    await shoot(page, 'spotify-connect.png')
   })
 })
 

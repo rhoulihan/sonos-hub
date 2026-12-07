@@ -7,7 +7,7 @@
   </defs>
   <rect width="100%" height="100%" fill="#ffffff"/>
 <text x="24" y="34" font-size="13" fill="#C74634" font-weight="700" text-anchor="start">ARCHITECTURE</text>
-<text x="24" y="54" font-size="10.5" fill="#5b6570" text-anchor="start">One container on a machine on your LAN: browsers talk to it, it talks to the speakers. Nothing leaves the LAN.</text>
+<text x="24" y="54" font-size="10.5" fill="#5b6570" text-anchor="start">One container on your LAN: browsers talk to it, it talks to the speakers. Only Spotify browsing (optional) goes out.</text>
 <rect x="236" y="76" width="528" height="52" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
 <rect x="236.8" y="79.0" width="4" height="46" fill="#334155"/>
 <text x="252" y="98" font-size="12" fill="#1a1a1a" font-weight="700" text-anchor="start">Browsers</text>
@@ -18,6 +18,10 @@
 <text x="594" y="106" font-size="11" fill="#334155" font-weight="600" text-anchor="middle">PC</text>
 <rect x="652" y="88" width="84" height="28" rx="5" ry="5" fill="#f8f8f8" stroke="#334155" stroke-width="1.2"/>
 <text x="694" y="106" font-size="11" fill="#334155" font-weight="600" text-anchor="middle">TV</text>
+<rect x="24" y="76" width="172" height="52" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<rect x="24.8" y="79.0" width="4" height="46" fill="#334155"/>
+<text x="40" y="98" font-size="12" fill="#1a1a1a" font-weight="700" text-anchor="start">Spotify Web API</text>
+<text x="40" y="114" font-size="10" fill="#5b6570" text-anchor="start">optional · browse, search</text>
 <rect x="24" y="160" width="764" height="376" rx="10" ry="10" fill="#ffffff" stroke="#C74634" stroke-width="1.8"/>
 <text x="40" y="186" font-size="13" fill="#C74634" font-weight="700" text-anchor="start">sonos-hub</text>
 <text x="40" y="204" font-size="10" fill="#5b6570" text-anchor="start">one Docker container</text>
@@ -29,7 +33,7 @@
 <rect x="236.8" y="243.0" width="4" height="62" fill="#2563eb"/>
 <text x="350" y="262" font-size="12" fill="#1a1a1a" font-weight="700" text-anchor="middle">REST  /api/*</text>
 <text x="350" y="278" font-size="10" fill="#5b6570" text-anchor="middle">commands · favorites · stations</text>
-<text x="350" y="294" font-size="10" fill="#5b6570" text-anchor="middle">queue · Discover</text>
+<text x="350" y="294" font-size="10" fill="#5b6570" text-anchor="middle">queue · alarms · Spotify · Discover</text>
 <rect x="536" y="240" width="228" height="68" rx="6" ry="6" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
 <rect x="536.8" y="243.0" width="4" height="62" fill="#16a34a"/>
 <text x="650" y="262" font-size="12" fill="#1a1a1a" font-weight="700" text-anchor="middle">WebSocket  /ws</text>
@@ -62,16 +66,20 @@
 <rect x="48.8" y="243.0" width="4" height="182" fill="#334155"/>
 <text x="124" y="270" font-size="12" fill="#1a1a1a" font-weight="700" text-anchor="middle">SQLite</text>
 <text x="124" y="286" font-size="9.5" fill="#5b6570" text-anchor="middle">/data/hub.db</text>
-<text x="124" y="330" font-size="10" fill="#1a1a1a" text-anchor="middle">speakers, by UUID</text>
-<text x="124" y="344" font-size="9" fill="#5b6570" text-anchor="middle">saved by Discover</text>
-<text x="124" y="378" font-size="10" fill="#1a1a1a" text-anchor="middle">radio stations</text>
-<text x="124" y="392" font-size="9" fill="#5b6570" text-anchor="middle">added in Settings</text>
+<text x="124" y="318" font-size="10" fill="#1a1a1a" text-anchor="middle">speakers, by UUID</text>
+<text x="124" y="332" font-size="9" fill="#5b6570" text-anchor="middle">saved by Discover</text>
+<text x="124" y="356" font-size="10" fill="#1a1a1a" text-anchor="middle">radio stations</text>
+<text x="124" y="370" font-size="9" fill="#5b6570" text-anchor="middle">added in Settings</text>
+<text x="124" y="394" font-size="10" fill="#1a1a1a" text-anchor="middle">Spotify sign-in</text>
+<text x="124" y="408" font-size="9" fill="#5b6570" text-anchor="middle">owner-only file</text>
 <line x1="350" y1="128" x2="350" y2="178.32" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
 <text x="358" y="150" font-size="9.5" fill="#2563eb" text-anchor="start">HTTP :8080</text>
 <line x1="350" y1="212" x2="350" y2="238.32" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
 <line x1="650" y1="240" x2="650" y2="213.68" stroke="#16a34a" stroke-width="1.6" marker-end="url(#ar)"/>
 <line x1="650" y1="180" x2="650" y2="129.68" stroke="#16a34a" stroke-width="1.6" marker-end="url(#ar)"/>
 <text x="658" y="150" font-size="9.5" fill="#16a34a" text-anchor="start">live state</text>
+<path d="M 236,256 L 216,256 L 216,102 L 197.68,102" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ar)"/>
+<text x="206" y="150" font-size="9.5" fill="#2563eb" text-anchor="end">HTTPS</text>
 <line x1="350" y1="308" x2="350" y2="338.32" stroke="#2563eb" stroke-width="1.6" marker-end="url(#ar)"/>
 <text x="358" y="328" font-size="9" fill="#2563eb" text-anchor="start">commands</text>
 <path d="M 464,274 L 500,274 L 500,356 L 534.32,356" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ar)"/>
