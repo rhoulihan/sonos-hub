@@ -24,6 +24,7 @@ from sonos_hub.gateway import (
     PlayMode,
     SpeakerError,
     SpeakerUnreachable,
+    StillAdding,
     UnknownItem,
     UnknownRoom,
     check_alarm,
@@ -65,7 +66,8 @@ REQUEST_TIMEOUT = 3  # seconds per speaker request, so an unplugged speaker fail
 # it again, once DOWN_S seconds have passed since it failed. Commands still try it.
 DOWN_S = 30
 # A speaker that did not answer: requests' RequestException (timeouts, refused connections, HTTP
-# errors) is an OSError. Only these make a speaker down, or a command's SpeakerUnreachable.
+# errors) is an OSError. Only these make a speaker down, or a command's SpeakerUnreachable; but a
+# long Spotify add or queue removal that times out reading the reply is StillAdding (soco_library).
 _NETWORK_ERRORS = (OSError,)
 # A reply a command got that can't be read (SoCo's parsers): SpeakerError.
 _UNREADABLE = (SoCoException, ET.ParseError)
@@ -770,8 +772,8 @@ class SocoGateway:
         except SpeakerUnreachable:
             self._down.failed(target.ip)
             raise
-        except (SpeakerError, NotSupported):
-            self._down.answered(target.ip)  # it answered, if not as hoped
+        except (SpeakerError, NotSupported, StillAdding):
+            self._down.answered(target.ip)  # it answered, if not as hoped (or not yet)
             raise
         self._down.answered(target.ip)
         return result
@@ -957,9 +959,14 @@ class _Reading:
 @contextmanager
 def _speaker_errors(room_name: str, warnings: LimitedWarnings) -> Iterator[None]:
     """A refused action raises NotSupported, a network failure SpeakerUnreachable, and a reply
-    that can't be read SpeakerError (with a rate-limited warning)."""
+    that can't be read SpeakerError (with a rate-limited warning). A queue change the speaker
+    took but hasn't answered yet (soco_library's long adds and removals) raises StillAdding: it
+    is no network failure, as the speaker took the connection."""
     try:
         yield
+    except soco_library.QueueStillChanging as e:
+        _LOG.info("%s took a queue change and hasn't answered yet", room_name)
+        raise StillAdding(room_name) from e
     except _REFUSALS as e:
         raise NotSupported(str(e)) from e
     except _NETWORK_ERRORS as e:

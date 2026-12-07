@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 from urllib.parse import parse_qs, quote, urlencode
 
 import httpx
@@ -80,6 +80,19 @@ _NO_PROFILE = "Couldn't read your Spotify profile. Choose Connect to try again."
 def http_client() -> httpx.Client:
     """The client for calls to Spotify in production."""
     return httpx.Client(timeout=HTTP_TIMEOUT_S)
+
+
+@runtime_checkable
+class SpotifySignIn(Protocol):
+    """What the API uses of a Spotify sign-in: SpotifyAuth, or FAKE mode's FakeSpotifyAuth."""
+
+    def begin(self) -> str: ...
+
+    def complete(self, pasted: str) -> str: ...
+
+    def status(self) -> dict[str, Any]: ...
+
+    def logout(self) -> None: ...
 
 
 class SpotifyAuth:

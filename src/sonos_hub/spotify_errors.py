@@ -44,3 +44,10 @@ class SpotifyForbidden(SpotifyError):
         super().__init__(
             "Spotify refused the hub: check the app owner's Premium and the app's user list"
         )
+
+
+class SpotifyLikedEmpty(SpotifyError):
+    """Liked Songs was asked to play, but the owner has no liked song the speakers could play."""
+
+    def __init__(self) -> None:
+        super().__init__("Liked Songs is empty")

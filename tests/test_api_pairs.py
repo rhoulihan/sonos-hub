@@ -3,6 +3,8 @@ two rooms again, on the speakers themselves."""
 
 import pytest
 
+from sonos_hub.model import Separated
+
 
 @pytest.fixture
 def apart(fake):
@@ -215,3 +217,33 @@ def test_a_right_speaker_the_hub_cannot_rename_keeps_the_pairs_name_and_the_repl
     assert (r.status_code, r.json()) == (200, {"room": den, "name": "Library", "same_name": True})
     rooms = deaf_client.get("/api/state").json()["rooms"]
     assert (rooms[living]["name"], rooms[den]["name"]) == ("Library", "Library")
+
+
+def test_a_right_speaker_left_with_the_pairs_name_keeps_its_remembered_name(
+    apart, deaf_client, ids, fake, store
+):
+    # Its rename failed (same_name): the name it had before the pair is still wanted, for the
+    # owner's Rename, or a later separation.
+    living, den = ids["Living Room"], ids["Den"]
+    assert _pair(deaf_client, living, den).status_code == 204
+    assert deaf_client.post(f"/api/rooms/{living}/name", json={"name": "Library"}).is_success
+    fake.offline.add(den)
+    assert deaf_client.delete(f"/api/pairs/{living}").json()["same_name"] is True
+    assert store.pair_names() == {den: "Den"}
+
+
+def test_a_right_speaker_whose_name_was_not_read_keeps_its_remembered_name(
+    apart, client, ids, fake, store, monkeypatch
+):
+    living, den = ids["Living Room"], ids["Den"]
+    assert _pair(client, living, den).status_code == 204
+    separate = fake.separate_stereo_pair
+
+    def unread(uuid, names=None):
+        separate(uuid, names)
+        return Separated(den)  # separated, but its name couldn't be read
+
+    monkeypatch.setattr(fake, "separate_stereo_pair", unread)
+    r = client.delete(f"/api/pairs/{living}")
+    assert (r.status_code, r.json()) == (200, {"room": den, "name": None, "same_name": False})
+    assert store.pair_names() == {den: "Den"}

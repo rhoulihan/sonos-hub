@@ -34,12 +34,14 @@
   </span>
 {/if}
 {#if shown}
-  <!-- Over the glyph, and hidden until it has loaded. -->
+  <!-- Over the glyph, and hidden until it has loaded. No referrer: the hub's address is no
+       business of Spotify's or a station's site. -->
   <img
     class="art"
     class:loading={!ready}
     src={shown}
     alt=""
+    referrerpolicy="no-referrer"
     onload={() => (loaded = shown)}
     onerror={() => (broken = shown)}
   />

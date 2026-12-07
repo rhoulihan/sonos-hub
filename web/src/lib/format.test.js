@@ -54,6 +54,15 @@ describe('errorText', () => {
   test('a 503 without a room name', () =>
     expect(errorText(new ApiError(503, 'unreachable'))).toBe("A speaker isn't responding"))
 
+  test('a speaker still adding a long playlist is named, and not as offline', () => {
+    expect(errorText(new ApiError(503, 'still_adding', 'Patio'))).toBe(
+      'Patio is still adding — it may take a moment',
+    )
+    expect(errorText(new ApiError(503, 'still_adding'))).toBe(
+      'A speaker is still adding — it may take a moment',
+    )
+  })
+
   test('the hub could not be reached', () =>
     expect(errorText(new ApiError(0, 'network'))).toBe("Can't reach the hub"))
 
@@ -82,6 +91,7 @@ describe('errorText', () => {
     ],
     [503, 'spotify_busy', "Spotify isn't answering just now: try again in a minute"],
     [502, 'spotify_error', "Spotify sent a reply the hub couldn't read"],
+    [409, 'spotify_liked_empty', 'Your Liked Songs is empty'],
   ])("Spotify's %i %s", (status, code, text) =>
     expect(errorText(new ApiError(status, code))).toBe(text))
 

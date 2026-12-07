@@ -33,7 +33,6 @@ from starlette.types import Scope
 from sonos_hub import __version__, discovery
 from sonos_hub.config import Settings
 from sonos_hub.discovery import SpeakerInfo
-from sonos_hub.fake_spotify import FakeSpotifyAuth, FakeSpotifyLibrary
 from sonos_hub.gateway import (
     ALARM_TIME,
     LINE_IN_LEVELS,
@@ -48,21 +47,23 @@ from sonos_hub.gateway import (
     SonosGateway,
     SpeakerError,
     SpeakerUnreachable,
+    StillAdding,
     UnknownItem,
     UnknownRoom,
 )
 from sonos_hub.guard import HostOriginGuard
 from sonos_hub.model import WEEK, Alarm, AlarmSource, Day, Repeat, Station
-from sonos_hub.spotify_auth import SpotifyAuth, http_client
+from sonos_hub.spotify_auth import SpotifyAuth, SpotifySignIn, http_client
 from sonos_hub.spotify_errors import (
     SpotifyBusy,
     SpotifyError,
     SpotifyForbidden,
+    SpotifyLikedEmpty,
     SpotifyLoginError,
     SpotifyNotConfigured,
     SpotifyNotConnected,
 )
-from sonos_hub.spotify_library import Page, SpotifyLibrary
+from sonos_hub.spotify_library import Page, SpotifyLibrary, SpotifyReader
 from sonos_hub.state_hub import StateHub
 from sonos_hub.store import Store
 
@@ -295,16 +296,19 @@ SpotifyQuery = Annotated[str, Query(min_length=1, max_length=100, pattern=r"\S")
 
 
 async def gateway_error(request: Request, exc: Exception) -> JSONResponse:
-    """The gateway's errors as JSON: 503 names the unreachable room, 502 the room whose reply
-    couldn't be read or that a rename left partly renamed, 404 the kind of unknown id, a 409 for a
-    pairing gives its reason, a sentence for the user, and an alarm the hub won't save is a 422
-    on the field that is wrong."""
+    """The gateway's errors as JSON: 503 names the unreachable room, or the room still adding
+    Spotify music it took (`still_adding`: not offline), 502 the room whose reply couldn't be read
+    or that a rename left partly renamed, 404 the kind of unknown id, a 409 for a pairing gives
+    its reason, a sentence for the user, and an alarm the hub won't save is a 422 on the field
+    that is wrong."""
     match exc:
         case InvalidAlarm(field=field, kind=kind):  # as FastAPI's own 422 has it
             detail = [{"loc": ["body", field], "msg": str(exc), "type": kind}]
             return JSONResponse({"detail": detail}, status_code=422)
         case SpeakerUnreachable(room_name=room):
             return JSONResponse({"error": "unreachable", "room": room}, status_code=503)
+        case StillAdding(room_name=room):
+            return JSONResponse({"error": "still_adding", "room": room}, status_code=503)
         case PartlyRenamed(room_name=room):
             return JSONResponse({"error": "partly_renamed", "room": room}, status_code=502)
         case SpeakerError(room_name=room):
@@ -332,6 +336,8 @@ async def spotify_error(request: Request, exc: Exception) -> JSONResponse:
             return JSONResponse({"error": "spotify_not_connected"}, status_code=409)
         case SpotifyForbidden():
             return JSONResponse({"error": "spotify_forbidden"}, status_code=409)
+        case SpotifyLikedEmpty():
+            return JSONResponse({"error": "spotify_liked_empty"}, status_code=409)
         case SpotifyBusy():
             return JSONResponse({"error": "spotify_busy"}, status_code=503)
         case SpotifyError():
@@ -378,8 +384,8 @@ def create_app(
     store: Store,
     settings: Settings,
     discover_speakers: DiscoverSpeakers | None = None,
-    spotify_auth: SpotifyAuth | FakeSpotifyAuth | None = None,
-    spotify_library: SpotifyLibrary | FakeSpotifyLibrary | None = None,
+    spotify_auth: SpotifySignIn | None = None,
+    spotify_library: SpotifyReader | None = None,
 ) -> FastAPI:
     """The hub's API and SPA. `discover_speakers` runs POST /api/discover's search; by default
     sonos_hub.discovery.discover (multicast, then a subnet scan).
@@ -430,6 +436,7 @@ def create_app(
     app.add_exception_handler(RequestValidationError, validation_error)
     for error in (
         SpeakerUnreachable,
+        StillAdding,
         SpeakerError,
         UnknownRoom,
         UnknownItem,
@@ -659,14 +666,17 @@ def create_app(
         """Make a stereo pair two rooms again; a room that is no pair: 409 with the reason. The
         right speaker gets its name before the pair back if it is left with the pair's. The reply
         is the Separated: the right room's uuid and name, and `same_name` if renaming it failed,
-        so the two rooms have one name."""
+        so the two rooms have one name.
+
+        The remembered name is forgotten only once the right speaker has a name of its own: kept
+        while it has the pair's (same_name) or its name couldn't be read."""
         key = await group_key(uuid)
         names = await run_in_threadpool(store.pair_names)
         separated = await regroup_command([key], gateway.separate_stereo_pair, uuid, names)
-        if separated.room is not None:
-            await run_in_threadpool(store.forget_pair_name, separated.room)
-            if separated.name is not None:
-                await run_in_threadpool(store.rename_speakers, [separated.room], separated.name)
+        if separated.room is not None and separated.name is not None:
+            if not separated.same_name:
+                await run_in_threadpool(store.forget_pair_name, separated.room)
+            await run_in_threadpool(store.rename_speakers, [separated.room], separated.name)
         return separated.to_dict()
 
     @app.post("/api/party", status_code=204)
@@ -852,7 +862,7 @@ def create_app(
         await group_key(coord)  # an unknown room is a 404 before Spotify is asked
         uris = await run_in_threadpool(library.liked_uris)
         if not uris:
-            raise NotSupported("no liked songs to play")
+            raise SpotifyLikedEmpty
         if body.mode == "replace":
             group = await source_command(gateway.play_spotify, coord, uris[:1], "replace")
             queue_liked(coord, group, uris[1:], "end", len(uris), queued=1)

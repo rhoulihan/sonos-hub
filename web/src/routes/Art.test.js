@@ -88,3 +88,8 @@ test('a glyph of its own for a song or album (the default), a station, and Liked
   expect(drawn[0]).toBe(drawn[1])
   expect(new Set(drawn).size).toBe(3)
 })
+
+test("art from Spotify or a station's site is fetched without telling it the hub's address", () => {
+  render('https://i.scdn.co/image/example')
+  expect(img().getAttribute('referrerpolicy')).toBe('no-referrer')
+})

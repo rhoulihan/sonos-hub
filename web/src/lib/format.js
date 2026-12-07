@@ -25,6 +25,7 @@ const SPOTIFY = new Map([
   ],
   ['spotify_busy', "Spotify isn't answering just now: try again in a minute"],
   ['spotify_error', "Spotify sent a reply the hub couldn't read"],
+  ['spotify_liked_empty', 'Your Liked Songs is empty'],
 ])
 
 /**
@@ -38,6 +39,10 @@ export function errorText(error) {
   }
   if (error.error === 'cannot_pair') return error.reason || "Those speakers can't be paired"
   if (SPOTIFY.has(error.error)) return SPOTIFY.get(error.error)
+  // It took a long add (a big playlist) and hasn't answered yet: it isn't offline.
+  if (error.error === 'still_adding') {
+    return `${error.room ?? 'A speaker'} is still adding — it may take a moment`
+  }
   if (error.status === 503) return `${error.room ?? 'A speaker'} isn't responding`
   if (error.status === 502 && error.error === 'speaker_error') {
     return `${error.room ?? 'A speaker'} sent a reply the hub couldn't read`

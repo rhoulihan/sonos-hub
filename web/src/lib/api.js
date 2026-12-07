@@ -3,11 +3,11 @@
 /**
  * A request the hub refused, or one that never reached it.
  * `status` is the HTTP status (0 when the hub could not be reached), `error` the hub's code
- * (`unreachable`, `speaker_error`, `partly_renamed`, `unknown_room`, `unknown_item`,
- * `not_supported`, `cannot_pair`, `discover_in_progress`, `spotify_*`; `http_error` when the reply
- * has none, as for a 422; `network` for status 0), and `room` the name of the speaker that did not
- * answer (503), whose reply the hub couldn't read or that a rename left partly renamed (502), else
- * null.
+ * (`unreachable`, `still_adding`, `speaker_error`, `partly_renamed`, `unknown_room`,
+ * `unknown_item`, `not_supported`, `cannot_pair`, `discover_in_progress`, `spotify_*`;
+ * `http_error` when the reply has none, as for a 422; `network` for status 0), and `room` the name
+ * of the speaker that did not answer or is still adding Spotify music it took (503), whose reply
+ * the hub couldn't read or that a rename left partly renamed (502), else null.
  * `detail` is the reply's `detail`, if any: on a 422, FastAPI's list of the request fields it
  * refused (`{loc: ['body', 'url'], type, ...}`).
  * `reason` is the reply's `reason`, if any: a sentence for the user, saying what to do next after a

@@ -1,4 +1,5 @@
 import logging
+import os
 from pathlib import Path
 
 import uvicorn
@@ -11,6 +12,8 @@ from sonos_hub.fake_spotify import FakeSpotifyAuth, FakeSpotifyLibrary
 from sonos_hub.gateway import SonosGateway
 from sonos_hub.soco_gateway import SocoGateway
 from sonos_hub.store import Store
+
+_LOG = logging.getLogger(__name__)
 
 
 def build_gateway(settings: Settings, store: Store) -> SonosGateway:
@@ -43,6 +46,20 @@ def build_app(settings: Settings) -> FastAPI:
     )
 
 
+def private_files(db_path: str) -> None:
+    """Make every file the hub creates from now on, and the database it may have made before
+    (hub.db, -wal and -shm), readable by the hub's own user only: hub.db holds the Spotify
+    sign-in. One the hub may not change (another user's) is warned about, not fatal."""
+    os.umask(0o077)
+    for path in (db_path + suffix for suffix in ("", "-wal", "-shm")):
+        try:
+            os.chmod(path, 0o600)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            _LOG.warning("couldn't make %s private: %s", path, e.strerror)
+
+
 def main() -> None:
     settings = Settings()
     logging.basicConfig(
@@ -51,6 +68,7 @@ def main() -> None:
     # httpx logs every request's URL at INFO, and a Spotify search's URL holds what was typed.
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
+    private_files(settings.db_path)  # before the store opens the database
     uvicorn.run(
         build_app(settings),
         host="0.0.0.0",

@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import pytest
 import soco
 import soco.events
-from requests.exceptions import ConnectTimeout, HTTPError
+from requests.exceptions import ConnectTimeout, HTTPError, ReadTimeout
 from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 
 from sonos_hub import gateway as gateway_module
@@ -29,6 +29,7 @@ from sonos_hub.gateway import (
     SonosGateway,
     SpeakerError,
     SpeakerUnreachable,
+    StillAdding,
     UnknownItem,
     UnknownRoom,
 )
@@ -2188,6 +2189,40 @@ def test_play_spotify_tells_how_many_uris_went_in(network, monkeypatch):
     gateway.snapshot()
     monkeypatch.setattr(soco_library, "play_spotify", lambda zone, coord, uris, mode: 1)
     assert gateway.play_spotify(DEN, [SONG, SONG], "end") == 1
+
+
+def test_a_spotify_add_still_going_on_names_the_room_and_leaves_the_speaker_up(
+    network, monkeypatch
+):
+    # The coordinator took the add (a long playlist) and is still at it: it is not offline, and
+    # the next reading asks it as ever.
+    gateway = _gateway(network, clock=Clock())
+    gateway.snapshot()
+
+    def still_adding(zone, coord, uris, mode):
+        _ = zone.uid  # the request went out to the coordinator
+        raise soco_library.QueueStillChanging("still adding") from ReadTimeout("read timed out")
+
+    monkeypatch.setattr(soco_library, "play_spotify", still_adding)
+    with pytest.raises(StillAdding) as e:
+        gateway.play_spotify(DEN, [SONG], "replace")
+    assert e.value.room_name == "Living Room"  # Den's group's coordinator
+    living = network[IP[LIVING]]
+    living.calls.clear()
+    assert gateway.snapshot().rooms[LIVING].online
+    assert living.calls  # asked again, not left alone as a down speaker
+
+
+def test_a_read_timeout_outside_a_spotify_add_is_unreachable_as_ever(network, monkeypatch):
+    gateway = _gateway(network, clock=Clock())
+    gateway.snapshot()
+
+    def remove(zone, index):
+        raise ReadTimeout("read timed out")
+
+    monkeypatch.setattr(soco_library, "remove_from_queue", remove)
+    with pytest.raises(SpeakerUnreachable):
+        gateway.remove_from_queue(DEN, 0)
 
 
 @pytest.mark.parametrize("uris", [["spotify:episode:EXAMPLEEPISODE"], []])

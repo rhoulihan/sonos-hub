@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, TypedDict
+from typing import Any, Protocol, TypedDict, runtime_checkable
 
 import httpx
 
@@ -53,6 +53,24 @@ class Page(TypedDict):
 
     items: list[SpotifyItem]
     next_offset: int | None
+
+
+@runtime_checkable
+class SpotifyReader(Protocol):
+    """What the API uses of a Spotify library: SpotifyLibrary, or FAKE mode's
+    FakeSpotifyLibrary."""
+
+    def recent(self, limit: int = RECENT_MAX) -> list[SpotifyItem]: ...
+
+    def playlists(self, offset: int = 0) -> Page: ...
+
+    def albums(self, offset: int = 0) -> Page: ...
+
+    def liked(self, offset: int = 0) -> Page: ...
+
+    def liked_uris(self, max: int = 100) -> list[str]: ...
+
+    def search(self, q: str) -> dict[str, list[SpotifyItem]]: ...
 
 
 class SpotifyLibrary:
@@ -163,10 +181,10 @@ class SpotifyLibrary:
             return cached[1]
         try:
             if kind == "playlist":
-                body = self._find(f"/playlists/{id_}", {"fields": PLAYLIST_FIELDS})
+                body = self._find("/playlists/{id}", id_, {"fields": PLAYLIST_FIELDS})
                 item = _playlist(body, uri=key)
             else:
-                item = _album(self._find(f"/albums/{id_}"), uri=key)
+                item = _album(self._find("/albums/{id}", id_), uri=key)
         except SpotifyError as e:
             if type(e) is not SpotifyError:  # busy, refusing the hub, signed out: all fail
                 raise
@@ -186,13 +204,19 @@ class SpotifyLibrary:
         """Spotify's JSON object for GET `path`."""
         return _body(self._call(path, params), path)
 
-    def _find(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        """As _get, but None when Spotify won't show the thing (403) or has no such thing (404)."""
-        reply = self._call(path, params)
-        return None if reply.status_code in (403, 404) else _body(reply, path)
+    def _find(
+        self, template: str, id_: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        """As _get for `template` with `id_` for its {id}, but None when Spotify won't show the
+        thing (403) or has no such thing (404). It is logged by `template`: an id is private."""
+        reply = self._call(template.format(id=id_), params, shown=template)
+        return None if reply.status_code in (403, 404) else _body(reply, template)
 
-    def _call(self, path: str, params: dict[str, Any] | None) -> httpx.Response:
-        """Spotify's reply to GET `path`, after one refresh for a 401 and one wait for a 429."""
+    def _call(
+        self, path: str, params: dict[str, Any] | None, shown: str | None = None
+    ) -> httpx.Response:
+        """Spotify's reply to GET `path`, after one refresh for a 401 and one wait for a 429.
+        A failure is logged with `shown` for the path, if given."""
         token = self._auth.access_token()
         refreshed = waited = False
         while True:
@@ -211,7 +235,7 @@ class SpotifyLibrary:
             _LOG.warning("Spotify refused a refreshed access token")
             raise SpotifyNotConnected
         if status == 429 or status >= 500:
-            _LOG.warning("Spotify answered %d for %s", status, path)
+            _LOG.warning("Spotify answered %d for %s", status, shown or path)
             raise SpotifyBusy(f"Spotify answered {status}")
         return reply
 
@@ -236,7 +260,8 @@ def _retry_after(reply: httpx.Response) -> float | None:
 
 
 def _body(reply: httpx.Response, path: str) -> dict[str, Any]:
-    """A 200 reply's JSON object. SpotifyForbidden for a 403, SpotifyError for anything else.
+    """A 200 reply's JSON object. SpotifyForbidden for a 403, SpotifyError for anything else,
+    logged with `path` (a template, such as /playlists/{id}, for a lookup by id).
 
     (_call has already raised for a 401, 429 or 5xx.)
     """

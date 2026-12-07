@@ -7,8 +7,11 @@ already sends these to the coordinator, so the check buys nothing.
 """
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from xml.sax.saxutils import escape
 
+from requests.exceptions import ReadTimeout
 from soco import SoCo, config
 from soco.data_structures import DidlContainer, DidlFavorite, DidlObject
 from soco.data_structures_entry import from_didl_string
@@ -24,11 +27,29 @@ QUEUE_PAGE = 100  # queue entries per Browse
 QUEUE_LIMIT = 1000  # entries listed at most; a longer queue is listed up to here
 FAVORITES_LIMIT = 1000  # favorites read, in one Browse
 # Seconds a speaker may take to answer an add of a music service's playlist or album, which it
-# first fetches from the service (Home Assistant allows 30). Connecting gets REQUEST_TIMEOUT.
-ADD_TIMEOUT = 30
+# first fetches from the service, or a removal of a range of a long queue (a 50-track playlist
+# took one S1 speaker 4 s). Connecting gets REQUEST_TIMEOUT, so an unplugged speaker fails as fast
+# as ever. One that took the request but hasn't answered by then raises QueueStillChanging.
+ADD_TIMEOUT = 120
 
 _INSTANCE = ("InstanceID", 0)
 _PLAY_ARGS = [_INSTANCE, ("Speed", 1)]  # what SoCo's play() sends
+
+
+class QueueStillChanging(Exception):
+    """A speaker took an add to its queue, or a removal from it, but hadn't answered within
+    ADD_TIMEOUT: it may still be making it. It answered the connection, so it is not down."""
+
+
+@contextmanager
+def _slow_queue_change() -> Iterator[None]:
+    """A read timeout (the speaker took the request but sent no answer in time) as
+    QueueStillChanging; a failure to connect stays the network error it is."""
+    try:
+        yield
+    except ReadTimeout as e:
+        raise QueueStillChanging("the speaker is still changing its queue") from e
+
 
 # The metadata SoCo's play_uri() sends with a title: Sonos shows the URI as a radio station of
 # that name (TuneIn's service descriptor).
@@ -200,10 +221,13 @@ def clear_queue(zone: SoCo) -> None:
 
 
 def remove_range(zone: SoCo, start: int, count: int) -> None:
-    """Remove `count` entries from entry `start` (1-based) on, in one action."""
-    zone.avTransport.RemoveTrackRangeFromQueue(
-        [_INSTANCE, ("UpdateID", 0), ("StartingIndex", start), ("NumberOfTracks", count)]
-    )
+    """Remove `count` entries from entry `start` (1-based) on, in one action, with ADD_TIMEOUT
+    to answer: QueueStillChanging if it doesn't."""
+    with _slow_queue_change():
+        zone.avTransport.RemoveTrackRangeFromQueue(
+            [_INSTANCE, ("UpdateID", 0), ("StartingIndex", start), ("NumberOfTracks", count)],
+            timeout=(config.REQUEST_TIMEOUT, ADD_TIMEOUT),
+        )
 
 
 def _play_queue_at(zone: SoCo, coordinator_uuid: str, track_number: int) -> None:
@@ -255,6 +279,10 @@ def play_spotify(zone: SoCo, coordinator_uuid: str, uris: list[str], mode: PlayM
     last first, so they keep their order. If none goes in, whatever the speaker added after all
     (an add answered without where it went) is taken back by the queue's growth, in one action,
     so the queue is left as it was.
+
+    An add or removal the speaker took but hasn't answered within ADD_TIMEOUT raises
+    QueueStillChanging at once: nothing is taken back and nothing played, as the speaker may yet
+    finish it (a `replace` then leaves the old queue, with what was added after it).
     """
     check_spotify(uris, mode)
     share = ShareLinkPlugin(zone)
@@ -303,9 +331,13 @@ def _add_share_link(share: ShareLinkPlugin, uri: str, position: int, as_next: bo
     its first track went to. An error names the URI's kind only: a playlist's id is private."""
     kind = uri.split(":")[1]  # check_spotify has passed it: spotify:<kind>:<id>
     try:
-        first = share.add_share_link_to_queue(
-            uri, position=position, as_next=as_next, timeout=(config.REQUEST_TIMEOUT, ADD_TIMEOUT)
-        )
+        with _slow_queue_change():
+            first = share.add_share_link_to_queue(
+                uri,
+                position=position,
+                as_next=as_next,
+                timeout=(config.REQUEST_TIMEOUT, ADD_TIMEOUT),
+            )
     except SoCoUPnPException as e:
         raise NotSupported(f"the speaker refused a Spotify {kind}") from e
     # ShareLink reads FirstTrackNumberEnqueued as int(reply[...]): a reply without one (SoCo's

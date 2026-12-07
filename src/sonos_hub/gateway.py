@@ -61,6 +61,16 @@ class SpeakerError(Exception):
         self.room_name = room_name
 
 
+class StillAdding(Exception):
+    """A speaker took an add of Spotify music to its queue (or a removal from it) but hadn't
+    answered in the time allowed (soco_library.ADD_TIMEOUT): a long playlist it may still be
+    adding. It answered the connection, so it is not taken to be down."""
+
+    def __init__(self, room_name: str) -> None:
+        super().__init__(f"still adding: {room_name}")
+        self.room_name = room_name
+
+
 class PartlyRenamed(SpeakerError):
     """A rename failed part way, and naming back the speakers that took the name failed too: the
     room's speakers are left with different names."""
@@ -221,7 +231,7 @@ def check_pair(state: SystemState, left: str, right: str) -> None:
 def separated_name(pair_name: str, remembered: str | None, taken: Iterable[str]) -> str:
     """The name for a stereo pair's right speaker that the separation leaves with the pair's name
     `pair_name`: `remembered`, its name before it was paired, unless a room of `taken` has it now
-    (in any case); else the pair's with the first number no room has ("Living Room 2"), the
+    (in any case); else the pair's with the first number no room has ("Kitchen 2"), the
     pair's cut short to keep it within NAME_MAX characters."""
     used = {name.casefold() for name in taken}
     if remembered and remembered.casefold() not in used:
@@ -362,7 +372,8 @@ class SonosGateway(Protocol):
         URIs check_spotify refuses raise NotSupported with nothing sent. Of several URIs, one the
         speaker refuses is skipped; NotSupported only if it adds none (or refuses the only one).
         A call that fails so takes back anything the speaker added after all: the queue stays as
-        it was.
+        it was. A speaker that took an add or removal but is slow to answer raises StillAdding,
+        with nothing taken back or played: it may yet finish it.
         """
 
     def set_play_mode(self, coord: str, shuffle: bool, repeat: Repeat) -> None:

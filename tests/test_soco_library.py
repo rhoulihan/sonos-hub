@@ -10,6 +10,7 @@ from xml.sax.saxutils import escape
 
 import pytest
 import soco
+from requests.exceptions import ConnectTimeout, ReadTimeout
 from soco import SoCo
 from soco.exceptions import SoCoUPnPException
 from soco.music_library import MusicLibrary
@@ -107,6 +108,7 @@ class Coordinator:
         self.expands: dict[str, list[str]] = {}  # an enqueued URI -> the entries it becomes
         self.refuse: set[str] = set()  # enqueued URIs answered with a UPnP fault
         self.add_reply: object = None  # AddURIToQueue's reply, if not the usual one
+        self.fail: dict[str, Exception] = {}  # an action -> what it raises, once recorded
         self.sent: list[tuple[str, list]] = []
         self.options: list[tuple[str, dict]] = []  # keyword options an action was sent with
         self.browsed: list[dict] = []
@@ -154,6 +156,8 @@ class Coordinator:
         self.sent.append((action, args))
         if options:
             self.options.append((action, options))
+        if action in self.fail:
+            raise self.fail[action]
         a = dict(args)
         if action == "AddURIToQueue":
             uri = a["EnqueuedURI"]
@@ -698,4 +702,63 @@ def test_an_add_gives_the_speaker_longer_to_answer_but_not_to_connect(monkeypatc
     soco_library.play_spotify(zone, COORD, [MIX, SONG], "end")
     timeout = (3, soco_library.ADD_TIMEOUT)
     assert zone.options == [("AddURIToQueue", {"timeout": timeout})] * 2
-    assert soco_library.ADD_TIMEOUT > 3
+    assert soco_library.ADD_TIMEOUT == 120  # a long playlist on a busy speaker takes a while
+
+
+@pytest.mark.parametrize(
+    ("queue", "uris", "mode", "start", "count"),
+    [("XY", [SONG], "replace", 1, 2), ("", [SONG], "end", 1, 1)],
+    ids=["replace-removes-the-old-queue", "a-failed-add-is-taken-back"],
+)
+def test_a_range_removal_gives_the_speaker_as_long_to_answer(
+    monkeypatch, queue, uris, mode, start, count
+):
+    # Removing a long queue in one action takes the speaker a while too.
+    monkeypatch.setattr(soco.config, "REQUEST_TIMEOUT", 3)
+    zone = _spotify_zone(queue=queue)
+    if mode == "end":
+        zone.add_reply = {}  # it went in, but no reply says where: taken back
+    try:
+        soco_library.play_spotify(zone, COORD, uris, mode)
+    except NotSupported:
+        pass
+    assert _remove_range(start, count) in zone.sent
+    timeout = (3, soco_library.ADD_TIMEOUT)
+    assert ("RemoveTrackRangeFromQueue", {"timeout": timeout}) in zone.options
+
+
+def test_remove_range_gives_the_speaker_as_long_to_answer(monkeypatch):
+    monkeypatch.setattr(soco.config, "REQUEST_TIMEOUT", 3)
+    zone = _spotify_zone(queue="ABCD")
+    soco_library.remove_range(zone, 2, 2)
+    assert zone.queue == ["A", "D"]
+    assert zone.options == [("RemoveTrackRangeFromQueue", {"timeout": (3, 120)})]
+
+
+@pytest.mark.parametrize("mode", ["replace", "next", "end"])
+def test_an_add_the_speaker_took_but_has_not_answered_is_still_going_on(mode):
+    # It accepted the connection and is still adding (a long playlist): the hub neither takes
+    # anything back nor plays, as the speaker may yet add it.
+    zone = _spotify_zone(queue="AB")
+    zone.source, zone.track_number = QUEUE_SOURCE, 1
+    zone.fail["AddURIToQueue"] = ReadTimeout("read timed out")
+    with pytest.raises(soco_library.QueueStillChanging) as exc:
+        soco_library.play_spotify(zone, COORD, [MIX, SONG], mode)
+    assert isinstance(exc.value.__cause__, ReadTimeout)
+    assert [a for a in _actions(zone) if not a.startswith("Get")] == ["AddURIToQueue"]
+
+
+def test_a_removal_the_speaker_took_but_has_not_answered_is_still_going_on():
+    zone = _spotify_zone(queue="XY")
+    zone.fail["RemoveTrackRangeFromQueue"] = ReadTimeout("read timed out")
+    with pytest.raises(soco_library.QueueStillChanging):
+        soco_library.play_spotify(zone, COORD, [SONG], "replace")
+    assert _actions(zone)[-1] == "RemoveTrackRangeFromQueue"  # and nothing played
+
+
+@pytest.mark.parametrize("action", ["AddURIToQueue", "RemoveTrackRangeFromQueue"])
+def test_a_speaker_that_does_not_take_the_connection_is_a_network_error_as_ever(action):
+    zone = _spotify_zone(queue="XY")
+    zone.fail[action] = ConnectTimeout("connect timed out")
+    with pytest.raises(ConnectTimeout):
+        soco_library.play_spotify(zone, COORD, [SONG], "replace")

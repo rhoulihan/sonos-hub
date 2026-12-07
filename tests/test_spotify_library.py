@@ -16,6 +16,7 @@ from sonos_hub.spotify_errors import (
     SpotifyBusy,
     SpotifyError,
     SpotifyForbidden,
+    SpotifyLikedEmpty,
     SpotifyLoginError,
     SpotifyNotConfigured,
     SpotifyNotConnected,
@@ -641,6 +642,41 @@ def test_a_context_spotify_answers_oddly_about_is_left_out(library, api, reply):
     assert ALBUM not in _uris(library.recent())
 
 
+@pytest.mark.parametrize(
+    ("path", "reply", "logged"),
+    [
+        (
+            "/albums/examplealbum0000000001",
+            _status(503),
+            "Spotify answered 503 for /albums/{id}",
+        ),
+        (
+            "/playlists/examplemix000000000001",
+            _status(400, "Invalid base62 id"),
+            "Spotify answered 400 for /playlists/{id}",
+        ),
+        (
+            "/playlists/examplemix000000000001",
+            httpx.Response(200, text="<html>Example error</html>"),
+            "Spotify's reply for /playlists/{id} couldn't be read",
+        ),
+    ],
+    ids=["busy", "odd", "unreadable"],
+)
+def test_a_context_lookup_is_logged_by_its_path_not_its_id(
+    library, api, caplog, path, reply, logged
+):
+    # A playlist's id is private: the log names the kind of lookup only.
+    api.answers[path] = reply
+    with caplog.at_level(logging.INFO, logger="sonos_hub.spotify_library"):
+        try:
+            library.recent()
+        except SpotifyBusy:
+            pass
+    assert logged in caplog.text
+    assert path.rsplit("/", 1)[1] not in caplog.text
+
+
 def test_a_context_answered_oddly_is_asked_about_again_next_time(library, api):
     # Unlike a 403 or 404, an odd reply may not last: it isn't remembered.
     api.answers["/albums/examplealbum0000000001"] = _status(400, "Placeholder")
@@ -680,7 +716,14 @@ def test_a_context_lookup_in_flight_holds_up_no_other_call(library, api):
 
 @pytest.mark.parametrize(
     "error",
-    [SpotifyNotConfigured, SpotifyNotConnected, SpotifyLoginError, SpotifyBusy, SpotifyForbidden],
+    [
+        SpotifyNotConfigured,
+        SpotifyNotConnected,
+        SpotifyLoginError,
+        SpotifyBusy,
+        SpotifyForbidden,
+        SpotifyLikedEmpty,
+    ],
 )
 def test_every_spotify_error_is_a_spotify_error(error):
     assert issubclass(error, SpotifyError)

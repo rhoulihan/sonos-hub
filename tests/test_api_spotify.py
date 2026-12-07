@@ -9,6 +9,8 @@ import base64
 import hashlib
 import json
 import logging
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -23,10 +25,12 @@ from fastapi.testclient import TestClient
 
 from sonos_hub import api as api_module
 from sonos_hub.api import create_app
+from sonos_hub.fake_spotify import FakeSpotifyAuth, FakeSpotifyLibrary
+from sonos_hub.gateway import StillAdding
 from sonos_hub.main import build_app
 from sonos_hub.model import QueueItem
-from sonos_hub.spotify_auth import AUTHORIZE_URL, ME_URL, TOKEN_URL, SpotifyAuth
-from sonos_hub.spotify_library import SpotifyLibrary
+from sonos_hub.spotify_auth import AUTHORIZE_URL, ME_URL, TOKEN_URL, SpotifyAuth, SpotifySignIn
+from sonos_hub.spotify_library import SpotifyLibrary, SpotifyReader
 
 FIXTURES = Path(__file__).parent / "fixtures" / "spotify"  # recorded shapes, placeholder content
 CLIENT_ID = "example-client-id"
@@ -313,6 +317,22 @@ def test_the_http_client_create_app_makes_is_closed_at_shutdown(
     assert made[0].is_closed
 
 
+def test_the_api_takes_the_real_spotify_and_fake_modes_alike_without_loading_the_fake(store):
+    # FAKE mode's Spotify is main's to wire in: the API knows only what it calls.
+    http = httpx.Client()
+    auth = SpotifyAuth(store, CLIENT_ID, http)
+    fake_auth = FakeSpotifyAuth()
+    assert isinstance(auth, SpotifySignIn) and isinstance(fake_auth, SpotifySignIn)
+    assert isinstance(SpotifyLibrary(auth, http), SpotifyReader)
+    assert isinstance(FakeSpotifyLibrary(fake_auth), SpotifyReader)
+    http.close()
+    code = "import sys, sonos_hub.api; print('sonos_hub.fake_spotify' in sys.modules)"
+    loaded = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert loaded.stdout.strip() == "False"
+
+
 # -- the library -----------------------------------------------------------------------------------
 
 
@@ -506,6 +526,19 @@ def test_play_spotify_on_an_offline_room_is_503(signed_in, ids, fake):
     assert (r.status_code, r.json()) == (503, {"error": "unreachable", "room": "Patio"})
 
 
+def test_a_speaker_still_adding_is_503_naming_it_and_it_stays_online(
+    signed_in, ids, fake, monkeypatch
+):
+    # It took the add (a long playlist) and hasn't answered yet: no offline room, a clearer text.
+    def still_adding(coord, uris, mode):
+        raise StillAdding("Patio")
+
+    monkeypatch.setattr(fake, "play_spotify", still_adding)
+    r = signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": MIX})
+    assert (r.status_code, r.json()) == (503, {"error": "still_adding", "room": "Patio"})
+    assert signed_in.get("/api/state").json()["rooms"][ids["Patio"]]["online"]
+
+
 # -- Liked Songs: the first plays at once, the rest follow -----------------------------------------
 
 
@@ -575,10 +608,11 @@ def test_liked_songs_when_signed_out_are_409_and_nothing_plays(api, ids, fake):
 
 
 @pytest.mark.parametrize("mode", ["replace", "next", "end"])
-def test_no_liked_songs_is_409(signed_in, ids, fake, spotify, mode):
+def test_no_liked_songs_is_409_of_its_own(signed_in, ids, fake, spotify, mode):
+    # Not "isn't supported for this source": the owner's Liked Songs is empty.
     spotify.answers["/me/tracks"] = _fixture("saved_tracks") | {"items": [], "total": 0}
     r = signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json={"uri": "liked", "mode": mode})
-    assert (r.status_code, r.json()) == (409, {"error": "not_supported"})
+    assert (r.status_code, r.json()) == (409, {"error": "spotify_liked_empty"})
     assert fake.calls == []
 
 
