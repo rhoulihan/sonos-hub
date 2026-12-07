@@ -67,6 +67,14 @@ test.describe('the console and the phone', () => {
   /** How far the page is wider than the screen (0: nothing to scroll sideways). */
   const sideways = (page) =>
     page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  /**
+   * Whether the display's canvas is sized for its box: it is sized again 100 ms after a resize
+   * settles, and the strips under it move then. (412 and 360 px are both 128 dots wide.)
+   */
+  const sized = (page) =>
+    page
+      .locator('.display canvas')
+      .evaluate((c) => Math.abs(c.width - c.getBoundingClientRect().width * devicePixelRatio) <= 1)
   const strips = async (page) => [
     await box(page.getByRole('article').nth(0)),
     await box(page.getByRole('article').nth(1)),
@@ -79,6 +87,7 @@ test.describe('the console and the phone', () => {
   }) => {
     await page.setViewportSize({ width: 360, height: 780 })
     await expect.poll(() => dots(page)).toBe(128)
+    await expect.poll(() => sized(page)).toBe(true)
     const screen = await box(page.locator('.display'))
     expect([screen.x, screen.y, screen.width]).toEqual([0, 0, 360])
 
