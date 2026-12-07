@@ -90,6 +90,12 @@ describe('errorText', () => {
     expect(errorText(new ApiError(422, 'spotify_login', null, null, reason))).toBe(reason)
   })
 
+  test("rooms that can't pair: the hub's reason", () => {
+    const reason = 'Den is grouped with other rooms: ungroup it first'
+    expect(errorText(new ApiError(409, 'cannot_pair', null, null, reason))).toBe(reason)
+    expect(errorText(new ApiError(409, 'cannot_pair'))).toBe("Those speakers can't be paired")
+  })
+
   test('a failed Spotify sign-in without a reason', () =>
     expect(errorText(new ApiError(422, 'spotify_login'))).toBe(
       "That sign-in didn't work. Choose Connect to try again.",

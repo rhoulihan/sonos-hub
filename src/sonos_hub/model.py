@@ -41,6 +41,8 @@ class Room(_ToDict):
     muted: bool
     online: bool
     member_uuids: tuple[str, ...]  # includes stereo-pair partners
+    # Its speakers are a stereo pair: their channel map has one the left channel, one the right.
+    stereo_pair: bool = False
 
 
 @dataclass(frozen=True)

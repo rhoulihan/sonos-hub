@@ -12,6 +12,7 @@ export const room = (uuid, name, extra = {}) => ({
   muted: false,
   online: true,
   member_uuids: [uuid],
+  stereo_pair: false,
   ...extra,
 })
 

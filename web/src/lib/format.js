@@ -27,12 +27,16 @@ const SPOTIFY = new Map([
   ['spotify_error', "Spotify sent a reply the hub couldn't read"],
 ])
 
-/** A failed request, for a toast. A failed Spotify sign-in is the hub's reason: what to do next. */
+/**
+ * A failed request, for a toast. A failed Spotify sign-in is the hub's reason (what to do next),
+ * and so is a pairing it refused (why).
+ */
 export function errorText(error) {
   if (!(error instanceof ApiError)) return 'Something went wrong'
   if (error.error === 'spotify_login') {
     return error.reason || "That sign-in didn't work. Choose Connect to try again."
   }
+  if (error.error === 'cannot_pair') return error.reason || "Those speakers can't be paired"
   if (SPOTIFY.has(error.error)) return SPOTIFY.get(error.error)
   if (error.status === 503) return `${error.room ?? 'A speaker'} isn't responding`
   if (error.status === 502 && error.error === 'speaker_error') {

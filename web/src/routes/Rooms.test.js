@@ -513,13 +513,13 @@ describe('play modes and the sleep timer', () => {
     expect(sleepButton(living).textContent.trim()).toBe('30 min')
   })
 
-  test('a running timer can be cancelled', () => {
+  test('a running timer can be turned off', () => {
     render(home({ living: { sleep_remaining_s: 600 } }))
     const living = card('Living Room')
     click(sleepButton(living))
-    const cancel = labelled(sleepAfter(living), 'Cancel timer')
-    expect(cancel.textContent.trim()).toBe('Cancel')
-    click(cancel)
+    const off = labelled(sleepAfter(living), 'Turn off timer')
+    expect(off.textContent.trim()).toBe('Turn off')
+    click(off)
     expect(api.setSleepTimer).toHaveBeenCalledWith('LR', null)
   })
 

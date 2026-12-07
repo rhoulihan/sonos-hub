@@ -21,6 +21,7 @@ from pydantic import (
     Field,
     StringConstraints,
     field_validator,
+    model_validator,
 )
 from pydantic_core import PydanticCustomError
 from starlette.concurrency import run_in_threadpool
@@ -37,6 +38,7 @@ from sonos_hub.gateway import (
     LINE_IN_LEVELS,
     SETTING_RANGES,
     SLEEP_MINUTES,
+    CannotPair,
     NotSupported,
     PartlyRenamed,
     PlayMode,
@@ -162,6 +164,20 @@ class SleepBody(_Body):
     minutes: Annotated[int, _range(SLEEP_MINUTES)] | None  # required: null cancels the timer
 
 
+class PairBody(_Body):
+    """Two rooms to make one stereo pair: `left` plays the left channel and names the pair."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    left: str
+    right: str
+
+    @model_validator(mode="after")
+    def _two_rooms(self) -> "PairBody":
+        if self.left == self.right:
+            raise PydanticCustomError("same_room", "left and right must be two rooms")
+        return self
+
+
 class FavoriteBody(_Body):
     id: str  # a Sonos favorite's item id, e.g. "FV:2/3"
 
@@ -217,7 +233,8 @@ SpotifyQuery = Annotated[str, Query(min_length=1, max_length=100, pattern=r"\S")
 
 async def gateway_error(request: Request, exc: Exception) -> JSONResponse:
     """The gateway's errors as JSON: 503 names the unreachable room, 502 the room whose reply
-    couldn't be read or that a rename left partly renamed, 404 the kind of unknown id."""
+    couldn't be read or that a rename left partly renamed, 404 the kind of unknown id, and a 409
+    for a pairing gives its reason, a sentence for the user."""
     match exc:
         case SpeakerUnreachable(room_name=room):
             return JSONResponse({"error": "unreachable", "room": room}, status_code=503)
@@ -229,6 +246,8 @@ async def gateway_error(request: Request, exc: Exception) -> JSONResponse:
             return JSONResponse({"error": "unknown_room"}, status_code=404)
         case UnknownItem():
             return JSONResponse({"error": "unknown_item"}, status_code=404)
+        case CannotPair(reason=reason):
+            return JSONResponse({"error": "cannot_pair", "reason": reason}, status_code=409)
         case NotSupported():
             return JSONResponse({"error": "not_supported"}, status_code=409)
     raise exc
@@ -548,6 +567,20 @@ def create_app(
     @app.post("/api/rooms/{uuid}/unjoin", status_code=204)
     async def unjoin(uuid: str) -> None:
         await regroup_command([await group_key(uuid)], gateway.unjoin, uuid)
+
+    # -- stereo pairs: they change groups, so they are counted as join and unjoin are ---------
+
+    @app.post("/api/pairs", status_code=204)
+    async def create_stereo_pair(body: PairBody) -> None:
+        """Make two rooms one stereo pair, named after the left one. Rooms that can't pair (of
+        another model, offline, grouped or paired already): 409 with the reason."""
+        groups = [await group_key(body.left), await group_key(body.right)]
+        await regroup_command(groups, gateway.create_stereo_pair, body.left, body.right)
+
+    @app.delete("/api/pairs/{uuid}", status_code=204)
+    async def separate_stereo_pair(uuid: str) -> None:
+        """Make a stereo pair two rooms again; a room that is no pair: 409 with the reason."""
+        await regroup_command([await group_key(uuid)], gateway.separate_stereo_pair, uuid)
 
     @app.post("/api/party", status_code=204)
     async def party() -> None:

@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from sonos_hub.model import Room, Track
@@ -196,3 +198,27 @@ def test_a_stereo_half_in_no_group_joins_the_room_its_channel_map_names():
     right = RawSpeaker(KR, "3", "Cafe", "Play:5", 0, False, False, False)  # cached: an old name
     st = build_state([left, right], [RawGroup(KL, [KL], "STOPPED", {}, {}, 20)])
     assert list(st.rooms) == [KL] and st.rooms[KL].member_uuids == (KL, KR)
+
+
+def test_a_room_is_a_stereo_pair_when_its_channel_map_says_so():
+    # Its speakers' ChannelMapSet gives one the left channel and the other the right.
+    pair = [replace(s, stereo_pair=True) for s in _kitchen_pair()]
+    patio = RawSpeaker(P, "4", "Patio", "Connect:Amp", 20, False, True, True)
+    groups = [
+        RawGroup(KL, [KL, KR], "STOPPED", {}, {}, 20),
+        RawGroup(P, [P], "STOPPED", {}, {}, 20),
+    ]
+    st = build_state([*pair, patio], groups)
+    assert (st.rooms[KL].stereo_pair, st.rooms[P].stereo_pair) == (True, False)
+    assert st.to_dict()["rooms"][KL]["stereo_pair"] is True
+
+
+def test_speakers_folded_in_by_name_or_by_a_map_without_left_and_right_are_no_stereo_pair():
+    # A home theatre's satellites go by their name; a Sub bonded to a speaker is in its channel
+    # map, but as the subwoofer ("<uuid>:LF,RF;<sub>:SW,SW"): neither is a stereo pair.
+    sub = [
+        RawSpeaker(KL, "2", "Kitchen", "Play:5", 20, False, True, True, PAIR),
+        RawSpeaker(KR, "3", "Kitchen", "Sub", 20, False, False, True, PAIR),
+    ]
+    st = build_state(sub, [RawGroup(KL, [KL, KR], "STOPPED", {}, {}, 20)])
+    assert st.rooms[KL].member_uuids == (KL, KR) and st.rooms[KL].stereo_pair is False

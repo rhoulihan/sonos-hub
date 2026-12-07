@@ -1,7 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fakeLive } from '../../test/fake-live.svelte.js'
-import { deferred, home } from '../../test/home.js'
+import { deferred, group, home } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
@@ -12,6 +12,8 @@ vi.mock('../lib/api.js', async (importOriginal) => ({
   renameRoom: vi.fn(),
   getRoomSettings: vi.fn(),
   updateRoomSettings: vi.fn(),
+  createPair: vi.fn(),
+  separatePair: vi.fn(),
 }))
 
 const SETTINGS = {
@@ -79,6 +81,8 @@ beforeEach(() => {
   document.body.append(target)
   appToast.clear()
   api.renameRoom.mockReset().mockResolvedValue(null)
+  api.createPair.mockReset().mockResolvedValue(null)
+  api.separatePair.mockReset().mockResolvedValue(null)
   api.getRoomSettings.mockReset().mockResolvedValue(SETTINGS)
   // jsdom has no showModal(): open and close as a browser does, with its close event.
   HTMLDialogElement.prototype.showModal = function () {
@@ -103,20 +107,20 @@ describe('the list', () => {
   test('every room by name, with its model and whether it is online', () => {
     render(home({ rooms: { PAT: { model: 'Connect:Amp' }, DEN: { online: false } } }))
     expect(rows().map((li) => text(li.querySelector('.room-text')))).toEqual([
-      'Den Play:3 · Offline Rename it or change its settings once it is back online',
+      'Den Play:3 · Offline Change it once it is back online',
       'Kitchen Play:3 · Online',
       'Living Room Play:3 · Online',
       'Patio Connect:Amp · Online',
     ])
   })
 
-  test('an offline room cannot be renamed or set up, and says why', () => {
+  test('an offline room cannot be renamed, set up or paired, and says why', () => {
     render(home({ rooms: { DEN: { online: false } } }))
-    for (const name of ['Rename Den', 'Settings for Den']) {
+    for (const name of ['Rename Den', 'Settings for Den', 'Pair Den']) {
       const button = labelled(name)
       expect(button.disabled).toBe(true)
       const reason = target.querySelector(`#${button.getAttribute('aria-describedby')}`)
-      expect(reason.textContent).toBe('Rename it or change its settings once it is back online')
+      expect(reason.textContent).toBe('Change it once it is back online')
     }
     expect(labelled('Rename Patio').disabled).toBe(false)
     expect(labelled('Settings for Patio').disabled).toBe(false)
@@ -426,5 +430,234 @@ describe('room settings', () => {
     live.set(home({ rooms: { PAT: { name: 'Garden' } } }))
     flushSync()
     expect(target.querySelector('dialog h2').textContent).toBe('Garden settings')
+  })
+})
+
+describe('stereo pairs', () => {
+  // Every room on its own: Living Room and Den (Play:3s) can pair; Kitchen is a Play:5.
+  const apart = (rooms = {}) => {
+    const models = { KIT: { model: 'Play:5' }, PAT: { model: 'Connect:Amp' } }
+    const state = home({ rooms: { ...models, ...rooms } })
+    state.groups = Object.keys(state.rooms).map((uuid) => group(uuid, [uuid]))
+    return state
+  }
+  const paired = () => {
+    const state = apart({ LR: { member_uuids: ['LR', 'DEN'], stereo_pair: true } })
+    delete state.rooms.DEN
+    state.groups = state.groups.filter((g) => g.coordinator_uuid !== 'DEN')
+    return state
+  }
+  const panel = () => target.querySelector('.pairing')
+  const radio = (legend, name) => {
+    const set = [...panel().querySelectorAll('fieldset')].find(
+      (f) => f.querySelector('legend').textContent === legend,
+    )
+    return [...set.querySelectorAll('label')].find((l) => text(l) === name)?.querySelector('input')
+  }
+  const choices = (legend) => {
+    const set = [...panel().querySelectorAll('fieldset')].find(
+      (f) => f.querySelector('legend').textContent === legend,
+    )
+    return set ? [...set.querySelectorAll('label')].map(text) : []
+  }
+  const confirmPair = () => [...panel().querySelectorAll('button')].find((b) => text(b) === 'Pair')
+
+  function choose(input) {
+    input.click()
+    flushSync()
+  }
+
+  test('Pair… on a room of one speaker with another of its model; Separate on a pair', () => {
+    render(apart())
+    expect(labelled('Pair Living Room').textContent.trim()).toBe('Pair…')
+    expect(labelled('Pair Den')).not.toBeNull()
+    expect(labelled('Pair Kitchen')).toBeNull() // no other Play:5
+    expect(labelled('Pair Patio')).toBeNull()
+    live.set(paired())
+    flushSync()
+    expect(labelled('Pair Living Room')).toBeNull()
+    expect(labelled('Separate Living Room').textContent.trim()).toBe('Separate')
+    expect(text(row('Living Room').querySelector('.meta'))).toBe('Play:3 · Stereo pair · Online')
+  })
+
+  test('a room of several speakers but no stereo pair is neither paired nor separated', () => {
+    render(apart({ LR: { member_uuids: ['LR', 'SAT'] } })) // a home theatre's satellite
+    expect(labelled('Pair Living Room')).toBeNull()
+    expect(labelled('Separate Living Room')).toBeNull()
+    expect(labelled('Pair Den')).toBeNull() // Living Room is no partner for it
+  })
+
+  test('Pair… offers the online rooms of its model; the only one is chosen already', async () => {
+    render(apart({ KIT: { model: 'Play:3', online: false } }))
+    click(labelled('Pair Living Room'))
+    await settle()
+    expect(panel().getAttribute('aria-label')).toBe('Pair Living Room')
+    expect(choices('Pair with')).toEqual(['Den'])
+    expect(radio('Pair with', 'Den').checked).toBe(true)
+    expect(document.activeElement).toBe(radio('Pair with', 'Den'))
+    expect(choices('Left speaker')).toEqual(['Living Room', 'Den'])
+    expect(radio('Left speaker', 'Living Room').checked).toBe(true)
+    expect(panel().textContent).toContain('The pair will be called Living Room')
+    expect(confirmPair().disabled).toBe(false)
+  })
+
+  test('the left speaker names the pair; Pair asks first, then pairs', async () => {
+    render(apart())
+    click(labelled('Pair Living Room'))
+    await settle()
+    choose(radio('Left speaker', 'Den'))
+    expect(panel().textContent).toContain('The pair will be called Den')
+    click(confirmPair())
+    const question = panel().querySelector('[role="group"].ask')
+    expect(question.getAttribute('aria-label')).toBe(
+      'The two speakers will become one room, named after the left speaker',
+    )
+    expect(api.createPair).not.toHaveBeenCalled()
+    click([...question.querySelectorAll('button')].find((b) => text(b) === 'Pair'))
+    await settle()
+    expect(api.createPair).toHaveBeenCalledWith('DEN', 'LR')
+    expect(toast()).toBe('Paired Den and Living Room')
+    expect(panel()).toBeNull()
+    expect(document.activeElement).toBe(labelled('Rename Den'))
+  })
+
+  test('of several, none is chosen first; another choice puts its room on the left', async () => {
+    render(apart({ KIT: { model: 'Play:3' } }))
+    click(labelled('Pair Living Room'))
+    await settle()
+    expect(choices('Pair with')).toEqual(['Den', 'Kitchen'])
+    expect(radio('Pair with', 'Den').checked || radio('Pair with', 'Kitchen').checked).toBe(false)
+    expect(choices('Left speaker')).toEqual([])
+    expect(confirmPair().disabled).toBe(true)
+    choose(radio('Pair with', 'Den'))
+    choose(radio('Left speaker', 'Den'))
+    choose(radio('Pair with', 'Kitchen'))
+    expect(choices('Left speaker')).toEqual(['Living Room', 'Kitchen'])
+    expect(radio('Left speaker', 'Living Room').checked).toBe(true)
+  })
+
+  test('grouped rooms: it says which must be ungrouped first, and Pair is off', async () => {
+    render() // Living Room, Den and Kitchen (all Play:3s here) grouped
+    click(labelled('Pair Living Room'))
+    await settle()
+    const problem = () => text(panel().querySelector('.problem'))
+    expect(problem()).toBe('Living Room is grouped with other rooms: ungroup it first')
+    choose(radio('Pair with', 'Den'))
+    expect(problem()).toBe('Living Room and Den are grouped with other rooms: ungroup them first')
+    expect(confirmPair().disabled).toBe(true)
+    expect(radio('Pair with', 'Den').getAttribute('aria-describedby')).toBe(
+      panel().querySelector('.problem').id,
+    )
+  })
+
+  test('none of its model online and on its own: it says so', async () => {
+    render(apart({ DEN: { online: false } }))
+    click(labelled('Pair Living Room'))
+    await settle()
+    expect(text(panel())).toContain('No other Play:3 is online to pair with')
+    expect(panel().querySelector('fieldset')).toBeNull()
+    expect(document.activeElement).toBe(button('Close'))
+  })
+
+  test('Close or Escape closes it, sends nothing and puts focus back on Pair…', async () => {
+    render(apart())
+    click(labelled('Pair Living Room'))
+    await settle()
+    click(button('Close'))
+    await settle()
+    expect(panel()).toBeNull()
+    expect(document.activeElement).toBe(labelled('Pair Living Room'))
+    click(labelled('Pair Living Room'))
+    await settle()
+    key(radio('Left speaker', 'Den'), 'Escape')
+    await settle()
+    expect(panel()).toBeNull()
+    expect(document.activeElement).toBe(labelled('Pair Living Room'))
+    expect(api.createPair).not.toHaveBeenCalled()
+  })
+
+  test('one room at a time: Rename elsewhere closes it, Pair… closes a rename', async () => {
+    render(apart())
+    click(labelled('Pair Living Room'))
+    await settle()
+    click(labelled('Rename Den'))
+    await settle()
+    expect(panel()).toBeNull()
+    expect(field()).not.toBeNull()
+    click(labelled('Pair Living Room'))
+    await settle()
+    expect(field()).toBeNull()
+    expect(panel()).not.toBeNull()
+  })
+
+  test('a pairing the hub refuses: its reason in a toast, the choice kept', async () => {
+    const reason = 'Den is grouped with other rooms: ungroup it first'
+    api.createPair.mockRejectedValue(new ApiError(409, 'cannot_pair', null, null, reason))
+    render(apart())
+    click(labelled('Pair Living Room'))
+    await settle()
+    click(confirmPair())
+    click([...panel().querySelectorAll('.ask button')].find((b) => text(b) === 'Pair'))
+    await settle()
+    expect(toast()).toBe(reason)
+    expect(panel()).not.toBeNull()
+    expect(document.activeElement).toBe(radio('Pair with', 'Den'))
+  })
+
+  test('busy until the hub answers: Pair is off meanwhile', async () => {
+    const reply = deferred()
+    api.createPair.mockReturnValue(reply.promise)
+    render(apart())
+    click(labelled('Pair Living Room'))
+    await settle()
+    click(confirmPair())
+    click([...panel().querySelectorAll('.ask button')].find((b) => text(b) === 'Pair'))
+    expect(confirmPair().disabled).toBe(true)
+    reply.resolve(null)
+    await settle()
+    expect(api.createPair).toHaveBeenCalledTimes(1)
+  })
+
+  test('a pairing that ends after the page is gone is only toasted', async () => {
+    const reply = deferred()
+    api.createPair.mockReturnValue(reply.promise)
+    render(apart())
+    click(labelled('Pair Living Room'))
+    await settle()
+    click(confirmPair())
+    click([...panel().querySelectorAll('.ask button')].find((b) => text(b) === 'Pair'))
+    unmount(component)
+    component = null
+    reply.resolve(null)
+    await settle()
+    expect(toast()).toBe('Paired Living Room and Den')
+  })
+
+  test('Separate asks first, then separates; focus is back on Rename', async () => {
+    render(paired())
+    click(labelled('Separate Living Room'))
+    expect(text(row('Living Room'))).toContain('Separate Living Room into two rooms?')
+    expect(api.separatePair).not.toHaveBeenCalled()
+    click(button('Separate'))
+    await settle()
+    expect(api.separatePair).toHaveBeenCalledWith('LR')
+    expect(toast()).toBe('Living Room is two rooms again')
+    expect(document.activeElement).toBe(labelled('Rename Living Room'))
+  })
+
+  test('a separation the hub refuses: a toast says why', async () => {
+    api.separatePair.mockRejectedValue(new ApiError(503, 'unreachable', 'Living Room'))
+    render(paired())
+    click(labelled('Separate Living Room'))
+    click(button('Separate'))
+    await settle()
+    expect(toast()).toBe("Living Room isn't responding")
+  })
+
+  test('an offline pair cannot be separated', () => {
+    const state = paired()
+    state.rooms.LR.online = false
+    render(state)
+    expect(labelled('Separate Living Room').disabled).toBe(true)
   })
 })

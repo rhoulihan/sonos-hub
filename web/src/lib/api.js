@@ -4,13 +4,15 @@
  * A request the hub refused, or one that never reached it.
  * `status` is the HTTP status (0 when the hub could not be reached), `error` the hub's code
  * (`unreachable`, `speaker_error`, `partly_renamed`, `unknown_room`, `unknown_item`,
- * `not_supported`, `discover_in_progress`, `spotify_*`; `http_error` when the reply has none, as
- * for a 422; `network` for status 0), and `room` the name of the speaker that did not answer (503),
- * whose reply the hub couldn't read or that a rename left partly renamed (502), else null.
+ * `not_supported`, `cannot_pair`, `discover_in_progress`, `spotify_*`; `http_error` when the reply
+ * has none, as for a 422; `network` for status 0), and `room` the name of the speaker that did not
+ * answer (503), whose reply the hub couldn't read or that a rename left partly renamed (502), else
+ * null.
  * `detail` is the reply's `detail`, if any: on a 422, FastAPI's list of the request fields it
  * refused (`{loc: ['body', 'url'], type, ...}`).
- * `reason` is the reply's `reason`, if any: on a failed Spotify sign-in (422 `spotify_login`), a
- * sentence for the user saying what to do next.
+ * `reason` is the reply's `reason`, if any: a sentence for the user, saying what to do next after a
+ * failed Spotify sign-in (422 `spotify_login`), or why two rooms can't pair or a room is no pair to
+ * separate (409 `cannot_pair`).
  */
 export class ApiError extends Error {
   constructor(status, error, room = null, detail = null, reason = null) {
@@ -99,6 +101,11 @@ export const getRoomSettings = (uuid) => call('GET', path`/api/rooms/${uuid}/set
 export const updateRoomSettings = (uuid, changes) =>
   call('PATCH', path`/api/rooms/${uuid}/settings`, changes)
 export const party = () => call('POST', '/api/party')
+// Stereo pairs. Two rooms of one model, each online and on its own, become one room: `left` plays
+// the left channel and names it. Separating a pair makes it two rooms again. Rooms that can't pair,
+// or a room that is no pair: 409 cannot_pair, with the reason.
+export const createPair = (left, right) => call('POST', '/api/pairs', { left, right })
+export const separatePair = (uuid) => call('DELETE', path`/api/pairs/${uuid}`)
 
 export const getFavorites = () => call('GET', '/api/favorites')
 export const playFavorite = (coord, id) => call('POST', path`/api/groups/${coord}/favorite`, { id })

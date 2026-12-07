@@ -21,6 +21,7 @@ from sonos_hub import gateway as gateway_module
 from sonos_hub import soco_events, soco_gateway, soco_library
 from sonos_hub.config import Settings
 from sonos_hub.gateway import (
+    CannotPair,
     NotSupported,
     PartlyRenamed,
     SonosGateway,
@@ -272,6 +273,10 @@ class FakeZone:
                 },
             ),
             SetZoneAttributes=self._set_zone_attributes,
+            # Stereo pairs: sent to the left speaker, as SoCo's create_stereo_pair and
+            # separate_stereo_pair send them.
+            AddBondedZones=partial(self._send, "AddBondedZones"),
+            RemoveBondedZones=partial(self._send, "RemoveBondedZones"),
             GetLEDState=partial(self._ask, "GetLEDState", ["CurrentLEDState"]),
             SetLEDState=partial(self._keep, "SetLEDState", {"DesiredLEDState": "CurrentLEDState"}),
             GetButtonLockState=partial(self._ask, "GetButtonLockState", ["CurrentButtonLockState"]),
@@ -495,13 +500,32 @@ def test_parse_zone_group_state():
             DEN,
             (
                 TopologyMember(DEN, "192.168.1.22", "Den", True),
-                TopologyMember(KITCHEN, "192.168.1.23", "Kitchen", True, (KITCHEN, KITCHEN_R)),
+                TopologyMember(
+                    KITCHEN, "192.168.1.23", "Kitchen", True, (KITCHEN, KITCHEN_R), True
+                ),
                 TopologyMember(KITCHEN_R, "192.168.1.25", "Kitchen", False),
             ),
         ),
         TopologyGroup(PATIO, (TopologyMember(PATIO, "192.168.1.24", "Patio", True),)),
         TopologyGroup(BRIDGE, (TopologyMember(BRIDGE, "192.168.1.26", "BRIDGE", False),)),
     ]
+
+
+@pytest.mark.parametrize(
+    ("channels", "stereo_pair"),
+    [
+        (f"{KITCHEN}:LF,LF;{KITCHEN_R}:RF,RF", True),  # a stereo pair
+        (f"{KITCHEN}:RF,RF;{KITCHEN_R}:LF,LF", True),  # one, the other way round
+        (f"{KITCHEN}:LF,LF;{KITCHEN_R}:RF,RF;{BRIDGE}:SW,SW", True),  # one with a Sub
+        (f"{KITCHEN}:LF,RF;{KITCHEN_R}:SW,SW", False),  # a speaker and its Sub
+        (f"{KITCHEN}:LF,LF", False),  # half a map
+    ],
+)
+def test_a_channel_map_with_a_left_and_a_right_speaker_is_a_stereo_pair(channels, stereo_pair):
+    xml = _zgs((KITCHEN, _member(KITCHEN, f' ChannelMapSet="{channels}"')))
+    (member,) = parse_zone_group_state(xml)[0].members
+    assert member.pair_uuids == tuple(c.split(":")[0] for c in channels.split(";"))
+    assert member.stereo_pair is stereo_pair
 
 
 def test_snapshot_reads_rooms_and_groups(network):
@@ -1431,6 +1455,164 @@ def test_play_modes_for_an_unplugged_coordinator_name_it(network):
     with pytest.raises(SpeakerUnreachable) as e:
         gateway.set_sleep_timer(PATIO, None)
     assert e.value.room_name == "Patio"
+
+
+def test_shuffle_or_repeat_on_a_stream_is_refused_without_asking_the_speaker(network):
+    # As the fake does: a stream has neither, whatever the speaker would answer.
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.media = {"uri": "x-rincon-mp3radio://example.com/stream", "channel": "Example FM"}
+    gateway.snapshot()
+    with pytest.raises(NotSupported):
+        gateway.set_play_mode(PATIO, True, "off")
+    gateway.set_crossfade(PATIO, True)  # a stream crossfades
+    assert [action for action, _ in patio.sent] == ["SetCrossfadeMode"]
+
+
+def test_shuffle_on_the_queue_is_sent(network):
+    gateway = _gateway(network)
+    network[IP[PATIO]].media = {"uri": f"x-rincon-queue:{PATIO}#0", "channel": "Example FM"}
+    gateway.snapshot()
+    gateway.set_play_mode(PATIO, True, "off")
+    assert network[IP[PATIO]].sent == [
+        ("SetPlayMode", [INSTANCE, ("NewPlayMode", "SHUFFLE_NOREPEAT")])
+    ]
+
+
+# -- stereo pairs --------------------------------------------------------------------------------
+
+# Every room on its own: Living Room and Den (two Play:3s), the Kitchen stereo pair (two Play:5s,
+# by their channel map), and Patio (a Connect:Amp).
+PAIRED = INVISIBLE + PAIR
+APART = _zgs(
+    (LIVING, _member(LIVING)),
+    (DEN, _member(DEN)),
+    (KITCHEN, _member(KITCHEN, PAIR) + _member(KITCHEN_R, PAIRED)),
+    (PATIO, _member(PATIO)),
+)
+BOND = ("AddBondedZones", [("ChannelMapSet", f"{LIVING}:LF,LF;{DEN}:RF,RF")])
+UNBOND = ("RemoveBondedZones", [("ChannelMapSet", ""), ("KeepGrouped", "0")])
+
+
+def _sent(network) -> dict[str, list]:
+    """What each speaker was sent, by uuid; only those sent something."""
+    return {uuid: network[ip].sent for uuid, ip in IP.items() if ip in network and network[ip].sent}
+
+
+def test_a_snapshot_shows_a_stereo_pair_by_its_channel_map(network):
+    state = _gateway(network, topology=APART).snapshot()
+    assert state.rooms[KITCHEN].stereo_pair is True
+    assert state.rooms[KITCHEN].member_uuids == (KITCHEN, KITCHEN_R)
+    assert not any(state.rooms[uuid].stereo_pair for uuid in (LIVING, DEN, PATIO))
+
+
+def test_create_stereo_pair_bonds_the_right_speaker_to_the_left_one(network):
+    gateway = _gateway(network, topology=APART)
+    gateway.create_stereo_pair(LIVING, DEN)
+    assert _sent(network) == {LIVING: [BOND]}  # as SoCo's create_stereo_pair sends it
+
+
+def test_either_room_can_be_the_left_speaker(network):
+    gateway = _gateway(network, topology=APART)
+    gateway.create_stereo_pair(DEN, LIVING)
+    channels = [("ChannelMapSet", f"{DEN}:LF,LF;{LIVING}:RF,RF")]
+    assert _sent(network) == {DEN: [("AddBondedZones", channels)]}
+
+
+def test_pairing_checks_the_house_as_it_is_now(network):
+    gateway = _gateway(network)
+    gateway.snapshot()  # Living Room and Den grouped, as the hub last saw them
+    for zone in network.values():
+        zone.topology = APART  # ungrouped since, in the Sonos app
+    gateway.create_stereo_pair(LIVING, DEN)
+    assert _sent(network) == {LIVING: [BOND]}
+
+
+@pytest.mark.parametrize(
+    ("topology", "offline", "left", "right", "reason"),
+    [
+        (
+            APART,
+            (),
+            LIVING,
+            PATIO,
+            (
+                "Living Room is a Sonos Play:3 and Patio a Sonos Connect:Amp: only speakers of the "
+                "same model pair"
+            ),
+        ),
+        (APART, {DEN}, LIVING, DEN, "Den is offline"),
+        (APART, (), KITCHEN, LIVING, "Kitchen already has more than one speaker"),
+        (TOPOLOGY, (), LIVING, DEN, "Living Room is grouped with other rooms: ungroup it first"),
+        (TOPOLOGY, (), PATIO, DEN, "Den is grouped with other rooms: ungroup it first"),
+    ],
+    ids=["models", "offline", "paired", "grouped", "grouped-right"],
+)
+def test_rooms_that_cannot_pair_are_refused_with_the_reason_and_nothing_is_sent(
+    network, topology, offline, left, right, reason
+):
+    gateway = _gateway(network, topology=topology, offline=offline)
+    with pytest.raises(CannotPair) as e:
+        gateway.create_stereo_pair(left, right)
+    assert e.value.reason == reason
+    assert isinstance(e.value, NotSupported)  # a 409
+    assert _sent(network) == {}
+
+
+def test_a_room_the_hub_knows_no_model_of_cannot_pair(network):
+    known = [(u, ip, name, "" if u == DEN else model) for u, ip, name, model in HOME]
+    gateway = _gateway(network, known=known, topology=APART)
+    with pytest.raises(CannotPair) as e:
+        gateway.create_stereo_pair(LIVING, DEN)
+    assert e.value.reason == "The hub doesn't know which model Den is"
+    assert _sent(network) == {}
+
+
+def test_pairing_a_room_with_itself_or_an_unknown_room_sends_nothing(network):
+    gateway = _gateway(network, topology=APART)
+    with pytest.raises(ValueError):
+        gateway.create_stereo_pair(LIVING, LIVING)
+    for left, right in [(LIVING, "RINCON_NOPE"), ("RINCON_NOPE", DEN), (LIVING, KITCHEN_R)]:
+        with pytest.raises(UnknownRoom):  # a stereo partner is no room of its own
+            gateway.create_stereo_pair(left, right)
+    assert _sent(network) == {}
+
+
+def test_a_pairing_the_speaker_refuses_is_not_supported(network):
+    gateway = _gateway(network, topology=APART)
+    network[IP[LIVING]].refuse["AddBondedZones"] = SoCoUPnPException("UPnP Error 800", "800", "")
+    with pytest.raises(NotSupported) as e:
+        gateway.create_stereo_pair(LIVING, DEN)
+    assert not isinstance(e.value, CannotPair)
+
+
+def test_separate_stereo_pair_unbonds_it_on_its_left_speaker(network):
+    gateway = _gateway(network, topology=APART)
+    gateway.separate_stereo_pair(KITCHEN)
+    assert _sent(network) == {KITCHEN: [UNBOND]}  # as SoCo's separate_stereo_pair sends it
+
+
+@pytest.mark.parametrize(
+    ("topology", "room", "name"),
+    [(APART, PATIO, "Patio"), (TOPOLOGY, KITCHEN, "Kitchen")],  # the latter folded by its name
+    ids=["one-speaker", "no-channel-map"],
+)
+def test_separating_a_room_that_is_no_stereo_pair_is_refused(network, topology, room, name):
+    gateway = _gateway(network, topology=topology)
+    with pytest.raises(CannotPair) as e:
+        gateway.separate_stereo_pair(room)
+    assert e.value.reason == f"{name} isn't a stereo pair"
+    assert _sent(network) == {}
+
+
+def test_separating_an_unknown_room_or_an_unplugged_pair(network):
+    gateway = _gateway(network, topology=APART)
+    with pytest.raises(UnknownRoom):
+        gateway.separate_stereo_pair(KITCHEN_R)
+    network[IP[KITCHEN]].online = False
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.separate_stereo_pair(KITCHEN)
+    assert e.value.room_name == "Kitchen"
 
 
 # -- room settings -----------------------------------------------------------------------------

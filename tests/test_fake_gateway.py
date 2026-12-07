@@ -6,6 +6,7 @@ from sonos_hub import gateway as gateway_module
 from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.fake_gateway import FakeGateway
 from sonos_hub.gateway import (
+    CannotPair,
     NotSupported,
     SonosGateway,
     SpeakerUnreachable,
@@ -687,3 +688,190 @@ def test_a_room_that_leaves_its_group_takes_none_of_its_play_modes():
     g.unjoin(kitchen)
     assert _modes(g, living)[:2] == (True, "all")
     assert _modes(g, kitchen)[:2] == (False, "off")
+
+
+def test_a_sleep_timer_that_runs_out_tells_the_listeners_as_a_speakers_event_would():
+    clock, wakes, changes = Clock(), [], []
+    g = FakeGateway(clock=clock, wake=lambda delay, call: wakes.append((delay, call)))
+    patio = _uuid(g, "Patio")
+    g.play(patio)
+    g.set_sleep_timer(patio, 1)
+    g.subscribe(lambda: changes.append(1))
+    ((delay, wake_up),) = wakes  # the fake wakes up when the timer is due
+    assert delay == 60
+    clock.now += 60
+    wake_up()
+    assert changes == [1]
+    assert _group(g, patio).transport == "PAUSED_PLAYBACK"
+
+
+def test_a_sleep_timer_cancelled_or_restarted_tells_nobody_when_its_old_end_comes():
+    clock, wakes, changes = Clock(), [], []
+    g = FakeGateway(clock=clock, wake=lambda delay, call: wakes.append((delay, call)))
+    patio, living = _uuid(g, "Patio"), _uuid(g, "Living Room")
+    g.set_sleep_timer(patio, 1)
+    g.set_sleep_timer(patio, None)
+    g.set_sleep_timer(living, 1)
+    clock.now += 30
+    g.set_sleep_timer(living, 1)  # 60 s from now
+    g.subscribe(lambda: changes.append(1))
+    clock.now += 30
+    for _, wake_up in wakes[:2]:
+        wake_up()
+    assert changes == []
+    assert _modes(g, living)[3] == 30
+
+
+def test_a_sleep_timer_seen_running_out_by_a_reading_tells_the_listeners():
+    clock = Clock()
+    g = FakeGateway(clock=clock, wake=lambda delay, call: None)
+    patio = _uuid(g, "Patio")
+    g.set_sleep_timer(patio, 1)
+    changes = []
+    g.subscribe(lambda: changes.append(1))
+    clock.now += 60
+    g.snapshot()
+    g.snapshot()
+    assert changes == [1]  # once: the second reading finds it gone
+
+
+# -- stereo pairs --------------------------------------------------------------------------------
+
+
+def _apart() -> FakeGateway:
+    """The fake home with every room on its own."""
+    g = FakeGateway()
+    for name in ("Den", "Kitchen"):
+        g.unjoin(_uuid(g, name))
+    g.calls.clear()
+    return g
+
+
+def test_two_rooms_paired_become_one_room_named_after_the_left_speaker():
+    g = _apart()
+    living, den = _uuid(g, "Living Room"), _uuid(g, "Den")
+    changes = []
+    g.subscribe(lambda: changes.append(1))
+    g.create_stereo_pair(living, den)
+    state = g.snapshot()
+    assert sorted(r.name for r in state.rooms.values()) == ["Kitchen", "Living Room", "Patio"]
+    pair = state.rooms[living]
+    assert (pair.name, pair.member_uuids, pair.stereo_pair) == ("Living Room", (living, den), True)
+    assert [grp.room_uuids for grp in state.groups if den in grp.room_uuids] == []
+    assert _groups(g)[living] == {living}
+    assert g.calls == [("create_stereo_pair", living, den)] and changes == [1]
+
+
+def test_the_left_speaker_names_the_pair_whichever_room_it_was_opened_from():
+    g = _apart()
+    living, den = _uuid(g, "Living Room"), _uuid(g, "Den")
+    g.create_stereo_pair(den, living)
+    rooms = g.snapshot().rooms
+    assert living not in rooms
+    assert (rooms[den].name, rooms[den].member_uuids) == ("Den", (den, living))
+
+
+def test_a_separated_pair_is_two_rooms_again_each_with_its_name_alone_in_its_group():
+    g = _apart()
+    living, den = _uuid(g, "Living Room"), _uuid(g, "Den")
+    g.set_volume(den, 35)
+    g.create_stereo_pair(living, den)
+    changes = []
+    g.subscribe(lambda: changes.append(1))
+    g.separate_stereo_pair(living)
+    rooms = g.snapshot().rooms
+    assert (rooms[living].name, rooms[living].member_uuids) == ("Living Room", (living,))
+    assert (rooms[den].name, rooms[den].member_uuids, rooms[den].volume) == ("Den", (den,), 35)
+    assert not rooms[living].stereo_pair and not rooms[den].stereo_pair
+    assert _groups(g)[living] == {living} and _groups(g)[den] == {den}
+    assert g.calls[-1] == ("separate_stereo_pair", living) and changes == [1]
+
+
+def test_a_paired_speaker_is_no_room_but_discover_still_finds_it():
+    g = _apart()
+    living, den = _uuid(g, "Living Room"), _uuid(g, "Den")
+    g.create_stereo_pair(living, den)
+    for call in (lambda: g.set_volume(den, 10), lambda: g.room_settings(den)):
+        with pytest.raises(UnknownRoom):
+            call()
+    assert {s.uuid for s in g.discover("192.168.1.0/24")} >= {living, den}
+
+
+def test_renaming_a_pair_renames_both_its_speakers():
+    g = _apart()
+    living, den = _uuid(g, "Living Room"), _uuid(g, "Den")
+    g.create_stereo_pair(living, den)
+    g.rename_room(living, "Library")
+    g.separate_stereo_pair(living)
+    rooms = g.snapshot().rooms
+    assert (rooms[living].name, rooms[den].name) == ("Library", "Library")
+
+
+@pytest.mark.parametrize(
+    ("setup", "left", "right", "reason"),
+    [
+        (
+            lambda g: None,
+            "Living Room",
+            "Kitchen",
+            "Living Room is a Play:3 and Kitchen a Play:5: only speakers of the same model pair",
+        ),
+        (lambda g: g.offline.add(_uuid(g, "Den")), "Living Room", "Den", "Den is offline"),
+        (
+            lambda g: g.join(_uuid(g, "Den"), _uuid(g, "Patio")),
+            "Living Room",
+            "Den",
+            "Den is grouped with other rooms: ungroup it first",
+        ),
+        (
+            lambda g: g.create_stereo_pair(_uuid(g, "Living Room"), _uuid(g, "Den")),
+            "Living Room",
+            "Kitchen",
+            "Living Room already has more than one speaker",
+        ),
+    ],
+    ids=["models", "offline", "grouped", "paired"],
+)
+def test_rooms_that_cannot_pair_are_refused_with_the_reason_and_nothing_changes(
+    setup, left, right, reason
+):
+    g = _apart()
+    setup(g)
+    before, calls = g.snapshot(), list(g.calls)
+    with pytest.raises(CannotPair) as e:
+        g.create_stereo_pair(_uuid(g, left), _uuid(g, right))
+    assert e.value.reason == reason
+    assert g.snapshot() == before and g.calls == calls
+
+
+def test_the_fake_homes_grouped_rooms_cannot_pair_until_ungrouped():
+    g = FakeGateway()
+    with pytest.raises(CannotPair) as e:
+        g.create_stereo_pair(_uuid(g, "Living Room"), _uuid(g, "Den"))
+    assert e.value.reason == "Living Room is grouped with other rooms: ungroup it first"
+
+
+def test_pairing_a_room_with_itself_or_an_unknown_room_changes_nothing():
+    g = _apart()
+    living = _uuid(g, "Living Room")
+    with pytest.raises(ValueError):
+        g.create_stereo_pair(living, living)
+    for left, right in [(living, "NOPE"), ("NOPE", living)]:
+        with pytest.raises(UnknownRoom):
+            g.create_stereo_pair(left, right)
+    assert g.calls == []
+
+
+def test_separating_a_room_that_is_no_pair_an_unknown_room_or_an_offline_pair():
+    g = _apart()
+    living, den, patio = _uuid(g, "Living Room"), _uuid(g, "Den"), _uuid(g, "Patio")
+    with pytest.raises(CannotPair) as e:
+        g.separate_stereo_pair(patio)
+    assert e.value.reason == "Patio isn't a stereo pair"
+    with pytest.raises(UnknownRoom):
+        g.separate_stereo_pair("NOPE")
+    g.create_stereo_pair(living, den)
+    g.offline.add(living)
+    with pytest.raises(SpeakerUnreachable):
+        g.separate_stereo_pair(living)
+    assert g.calls == [("create_stereo_pair", living, den)]

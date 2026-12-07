@@ -4,7 +4,7 @@ import re
 from collections.abc import Callable
 from typing import Any, Literal, Protocol, get_args, runtime_checkable
 
-from sonos_hub.model import Favorite, QueueItem, Repeat, RoomSettings, SystemState
+from sonos_hub.model import Favorite, QueueItem, Repeat, Room, RoomSettings, SystemState
 
 PlayMode = Literal["replace", "next", "end"]
 # What play_spotify adds: a track, album or playlist URI as Spotify's Web API gives it. Sonos's
@@ -74,6 +74,15 @@ class NotSupported(Exception):
     """The speaker answered but refused the action, e.g. next or previous on a radio stream."""
 
 
+class CannotPair(NotSupported):
+    """Two rooms that can't become a stereo pair, or a room that is no pair to separate: `reason`
+    says why, as a sentence for the user."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 def check_spotify(uris: list[str], mode: str) -> None:
     """ValueError for an unknown play mode; NotSupported unless `uris` lists one or more Spotify
     track, album or playlist URIs (spotify:<kind>:<id>). Web links, artists, podcasts and other
@@ -105,6 +114,45 @@ def check_sleep_timer(minutes: object) -> None:
     """ValueError unless `minutes` is None (no timer) or a whole number within SLEEP_MINUTES."""
     if minutes is not None:
         _check_number("minutes", minutes, *SLEEP_MINUTES)
+
+
+def check_pair(state: SystemState, left: str, right: str) -> None:
+    """Whether rooms `left` and `right` of `state` can become a stereo pair, as the Sonos app pairs
+    them: ValueError for one room twice; UnknownRoom for a uuid that is no room; CannotPair unless
+    each is one speaker, online and alone in its group, and both are of the same model."""
+    if left == right:
+        raise ValueError("a room can't pair with itself")
+    rooms = [_room(state, left), _room(state, right)]
+    for room in rooms:
+        if not room.online:
+            raise CannotPair(f"{room.name} is offline")
+        if len(room.member_uuids) > 1 or room.stereo_pair:
+            raise CannotPair(f"{room.name} already has more than one speaker")
+        if not any(g.room_uuids == (room.uuid,) for g in state.groups):
+            raise CannotPair(f"{room.name} is grouped with other rooms: ungroup it first")
+    for room in rooms:
+        if not room.model:
+            raise CannotPair(f"The hub doesn't know which model {room.name} is")
+    first, second = rooms
+    if first.model != second.model:
+        raise CannotPair(
+            f"{first.name} is a {first.model} and {second.name} a {second.model}: only speakers "
+            "of the same model pair"
+        )
+
+
+def check_separate(state: SystemState, uuid: str) -> None:
+    """UnknownRoom unless `uuid` is a room of `state`; CannotPair unless it is a stereo pair."""
+    room = _room(state, uuid)
+    if not room.stereo_pair:
+        raise CannotPair(f"{room.name} isn't a stereo pair")
+
+
+def _room(state: SystemState, uuid: str) -> Room:
+    room = state.rooms.get(uuid)
+    if room is None:
+        raise UnknownRoom(uuid)
+    return room
 
 
 def check_room_settings(changes: dict[str, Any]) -> None:
@@ -245,6 +293,17 @@ class SonosGateway(Protocol):
         speakers that took the name by then are given their old one back; if that fails too, the
         room's speakers are left with different names, and it is PartlyRenamed (a SpeakerError).
         """
+
+    def create_stereo_pair(self, left: str, right: str) -> None:
+        """Make rooms `left` and `right` one stereo pair on the speakers, as the Sonos app does:
+        `left` plays the left channel and `right` the right, and the pair is room `left`, under
+        its name; `right` is a room no more. Checked first, on the house as it is now, by
+        check_pair: its ValueError, UnknownRoom or CannotPair (a NotSupported, so a 409, with its
+        reason), with nothing sent. One the speaker then refuses is NotSupported."""
+
+    def separate_stereo_pair(self, uuid: str) -> None:
+        """Make stereo pair `uuid` two rooms again, each on its own and under the name its speaker
+        has. UnknownRoom or CannotPair (check_separate), with nothing sent."""
 
     def room_settings(self, uuid: str) -> RoomSettings:
         """The room's settings, read now from its own speaker (a stereo pair's visible one). Its

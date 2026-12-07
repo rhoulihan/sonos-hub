@@ -147,6 +147,8 @@ const routes = [
     { bass: 3, line_in: { autoplay_room_uuid: null } },
   ],
   ['party', [], 'POST', '/api/party'],
+  ['createPair', ['R1', 'R2'], 'POST', '/api/pairs', { left: 'R1', right: 'R2' }],
+  ['separatePair', ['R1'], 'DELETE', '/api/pairs/R1'],
   ['getFavorites', [], 'GET', '/api/favorites'],
   ['playFavorite', ['R1', 'FV:2/3'], 'POST', '/api/groups/R1/favorite', { id: 'FV:2/3' }],
   ['getStations', [], 'GET', '/api/stations'],

@@ -149,8 +149,8 @@
       <button class="length" type="button" onclick={() => sleep(minutes)}>{minutes} min</button>
     {/each}
     {#if left > 0}
-      <button class="length" type="button" aria-label="Cancel timer" onclick={() => sleep(null)}>
-        Cancel
+      <button class="length" type="button" aria-label="Turn off timer" onclick={() => sleep(null)}>
+        Turn off
       </button>
     {/if}
   </div>

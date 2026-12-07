@@ -16,8 +16,10 @@ from sonos_hub.gateway import (
     UnknownItem,
     UnknownRoom,
     check_crossfade,
+    check_pair,
     check_play_mode,
     check_room_settings,
+    check_separate,
     check_sleep_timer,
     check_spotify,
     offers_autoplay,
@@ -57,6 +59,13 @@ def _clamp(volume: int) -> int:
     return max(0, min(100, volume))
 
 
+def _wake_after(delay: float, call: Callable[[], None]) -> None:
+    """`call()` `delay` seconds from now, on a thread of its own that never holds the hub up."""
+    timer = threading.Timer(delay, call)
+    timer.daemon = True
+    timer.start()
+
+
 @dataclass
 class _Group:
     coordinator: str
@@ -87,10 +96,19 @@ class FakeGateway:
     have a line-in. Its autoplay is read and set only while the hub offers it, as the speakers'.
 
     Each group has its play modes, all off at first. A stream (radio) has no shuffle or repeat. A
-    sleep timer runs by `clock`; once it has run out, a snapshot shows the group paused.
+    sleep timer runs by `clock`; once it has run out, the group is paused and the listeners told,
+    as a speaker's event would: `wake(delay, call)` has `call()` made when it is due.
+
+    Two rooms paired become one, the left one: the right one's speaker is kept in `_partners`,
+    under the left one's uuid, until the pair is separated, and is no room meanwhile.
     """
 
-    def __init__(self, seed: str = "home", clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        seed: str = "home",
+        clock: Callable[[], float] = time.monotonic,
+        wake: Callable[[float, Callable[[], None]], None] = _wake_after,
+    ) -> None:
         if seed != "home":
             raise ValueError(f"unknown seed: {seed!r}")
         self.offline: set[str] = set()
@@ -109,35 +127,23 @@ class FakeGateway:
         }
         living, den, kitchen, patio = (row[0] for row in _HOME)
         self._groups = [_Group(living, [living, den, kitchen]), _Group(patio, [patio])]
+        self._partners: dict[str, Room] = {}  # a stereo pair's uuid -> its right speaker
         self._listeners: list[Callable[[], None]] = []
         self._lock = threading.RLock()
         self._clock = clock
+        self._wake = wake
 
     # -- reads -------------------------------------------------------------
 
     def snapshot(self, probe_down: bool = False) -> SystemState:
         """`offline` rooms are shown offline; there is no network to probe, so `probe_down` is
-        ignored."""
+        ignored. A sleep timer it finds run out is news to the listeners."""
         with self._lock:
-            now = self._run_sleep_timers()
-            rooms = {u: replace(r, online=u not in self.offline) for u, r in self._rooms.items()}
-            groups = tuple(
-                Group(
-                    coordinator_uuid=g.coordinator,
-                    room_uuids=tuple(g.members),
-                    transport=g.transport,
-                    track=g.track,
-                    group_volume=round(sum(rooms[m].volume for m in g.members) / len(g.members)),
-                    shuffle=g.shuffle,
-                    repeat=g.repeat,
-                    crossfade=g.crossfade,
-                    sleep_remaining_s=(
-                        None if g.sleep_ends is None else math.ceil(g.sleep_ends - now)
-                    ),
-                )
-                for g in self._groups
-            )
-            return SystemState(rooms=rooms, groups=groups)
+            ran_out = self._run_sleep_timers()
+            state = self._state()
+        if ran_out:
+            self._notify()
+        return state
 
     def favorites(self) -> list[Favorite]:
         return list(self._favorites)
@@ -158,11 +164,11 @@ class FakeGateway:
 
     def discover(self, subnet: str) -> list[SpeakerInfo]:
         """Discover for FAKE mode, without the network: every speaker that answers (not
-        `offline`), at its current IP. `subnet` is ignored."""
+        `offline`), at its current IP, a stereo pair's right one too. `subnet` is ignored."""
         with self._lock:
             return [
                 SpeakerInfo(r.uuid, r.ip, r.name, r.model)
-                for r in self._rooms.values()
+                for r in [*self._rooms.values(), *self._partners.values()]
                 if r.uuid not in self.offline
             ]
 
@@ -173,6 +179,9 @@ class FakeGateway:
             for uuid, ip in speakers:
                 if uuid in self._rooms:
                     self._rooms[uuid] = replace(self._rooms[uuid], ip=ip)
+                for pair, partner in self._partners.items():
+                    if partner.uuid == uuid:
+                        self._partners[pair] = replace(partner, ip=ip)
 
     def play(self, coord: str) -> None:
         with self._mutation("play", coord, rooms=(coord,)):
@@ -209,8 +218,11 @@ class FakeGateway:
             self._rooms[uuid] = replace(self._rooms[uuid], muted=muted)
 
     def rename_room(self, uuid: str, name: str) -> None:
+        """Both speakers of a stereo pair take the name, as the speakers' do."""
         with self._mutation("rename_room", uuid, name, rooms=(uuid,)):
             self._rooms[uuid] = replace(self._rooms[uuid], name=name)
+            if uuid in self._partners:
+                self._partners[uuid] = replace(self._partners[uuid], name=name)
 
     def update_room_settings(self, uuid: str, changes: dict[str, Any]) -> None:
         with self._mutation("update_room_settings", uuid, changes, rooms=(uuid,)):
@@ -238,6 +250,23 @@ class FakeGateway:
             if len(self._group_of(uuid).members) > 1:
                 self._detach(uuid)
                 self._groups.append(_Group(uuid, [uuid]))
+
+    def create_stereo_pair(self, left: str, right: str) -> None:
+        with self._mutation("create_stereo_pair", left, right):
+            check_pair(self._state(), left, right)
+            self._detach(right)  # alone in its group: the group goes, and its queue
+            self._partners[left] = self._rooms.pop(right)
+            self._rooms[left] = replace(
+                self._rooms[left], member_uuids=(left, right), stereo_pair=True
+            )
+
+    def separate_stereo_pair(self, uuid: str) -> None:
+        with self._mutation("separate_stereo_pair", uuid, rooms=(uuid,)):
+            check_separate(self._state(), uuid)
+            partner = self._partners.pop(uuid)
+            self._rooms[uuid] = replace(self._rooms[uuid], member_uuids=(uuid,), stereo_pair=False)
+            self._rooms[partner.uuid] = partner
+            self._groups.append(_Group(partner.uuid, [partner.uuid]))
 
     def party(self) -> None:
         with self._mutation("party"):
@@ -272,6 +301,8 @@ class FakeGateway:
             check_sleep_timer(minutes)
             group = self._group_of(self._leader(coord))
             group.sleep_ends = None if minutes is None else self._clock() + minutes * 60
+        if minutes is not None:
+            self._wake(minutes * 60, self._sleep_timer_due)
 
     def play_favorite(self, coord: str, favorite_id: str) -> None:
         with self._mutation("play_favorite", coord, favorite_id):
@@ -356,24 +387,62 @@ class FakeGateway:
 
     @contextmanager
     def _mutation(self, name: str, *args: object, rooms: tuple[str, ...] = ()) -> Iterator[None]:
-        """Validate rooms, apply the body under the lock, record the call, then notify."""
-        with self._lock:
-            self._run_sleep_timers()  # before the change: one that ran out did so first
-            self._check(*rooms)
-            yield
-            self.calls.append((name, *args))
+        """Validate rooms, apply the body under the lock, record the call, then notify. A sleep
+        timer that ran out before the change did so first, and is news even if the change fails."""
+        changed = False
+        try:
+            with self._lock:
+                changed = self._run_sleep_timers()
+                self._check(*rooms)
+                yield
+                self.calls.append((name, *args))
+                changed = True
+        finally:
+            if changed:
+                self._notify()
+
+    def _notify(self) -> None:
         for listener in list(self._listeners):
             listener()
 
-    def _run_sleep_timers(self) -> float:
-        """Pause each group whose sleep timer has run out, and end the timer; the time now."""
+    def _sleep_timer_due(self) -> None:
+        """A sleep timer is due to run out: pause its group, and tell the listeners, unless it was
+        changed or cancelled since."""
+        with self._lock:
+            ran_out = self._run_sleep_timers()
+        if ran_out:
+            self._notify()
+
+    def _run_sleep_timers(self) -> bool:
+        """Pause each group whose sleep timer has run out, and end the timer; whether any had."""
         now = self._clock()
+        ran_out = False
         for g in self._groups:
             if g.sleep_ends is not None and g.sleep_ends <= now:
-                g.sleep_ends = None
+                g.sleep_ends, ran_out = None, True
                 if g.transport == "PLAYING":
                     g.transport = "PAUSED_PLAYBACK"
-        return now
+        return ran_out
+
+    def _state(self) -> SystemState:
+        """The house as it is now; the lock held."""
+        now = self._clock()
+        rooms = {u: replace(r, online=u not in self.offline) for u, r in self._rooms.items()}
+        groups = tuple(
+            Group(
+                coordinator_uuid=g.coordinator,
+                room_uuids=tuple(g.members),
+                transport=g.transport,
+                track=g.track,
+                group_volume=round(sum(rooms[m].volume for m in g.members) / len(g.members)),
+                shuffle=g.shuffle,
+                repeat=g.repeat,
+                crossfade=g.crossfade,
+                sleep_remaining_s=None if g.sleep_ends is None else math.ceil(g.sleep_ends - now),
+            )
+            for g in self._groups
+        )
+        return SystemState(rooms=rooms, groups=groups)
 
     def _check(self, *uuids: str) -> None:
         for uuid in uuids:

@@ -174,19 +174,20 @@ test.describe('transport and volume', () => {
     expect((await hub.groupOf('Patio')).shuffle).toBe(false) // each group has its own
   })
 
-  test('a sleep timer shows its time left, and Cancel timer ends it', async ({ page, hub }) => {
+  test('a sleep timer shows its time left, and Turn off ends it', async ({ page, hub }) => {
     const patio = card(page, 'Patio')
     const lengths = patio.getByRole('group', { name: 'Sleep after' })
+    const left = async () => (await hub.groupOf('Patio')).sleep_remaining_s
     await button(patio, 'Sleep timer').click()
     await button(lengths, '30 min').click()
     await expect(lengths).toBeHidden()
     await expect(button(patio, 'Sleep timer, 30 min left')).toBeFocused()
-    expect((await hub.groupOf('Patio')).sleep_remaining_s).toBeGreaterThan(29 * 60)
+    await expect.poll(left).toBeGreaterThan(29 * 60)
 
     await button(patio, 'Sleep timer, 30 min left').click()
-    await button(lengths, 'Cancel timer').click()
+    await button(lengths, 'Turn off timer').click()
     await expect(button(patio, 'Sleep timer')).toBeVisible()
-    expect((await hub.groupOf('Patio')).sleep_remaining_s).toBeNull()
+    await expect.poll(left).toBeNull()
   })
 
   test('the group slider sets the group volume', async ({ page, hub }) => {
@@ -524,6 +525,44 @@ test.describe('settings', () => {
 
     await page.getByRole('navigation').getByRole('link', { name: 'Rooms' }).click()
     await expect(title(page, 'Garden')).toHaveText('Garden')
+  })
+
+  test('pair two rooms into one stereo pair, then separate them again', async ({ page, hub }) => {
+    const [living, den, kitchen] = await Promise.all(
+      ['Living Room', 'Den', 'Kitchen'].map((name) => hub.room(name)),
+    )
+    // Living Room and Den, the FAKE home's two Play:3s, each on its own.
+    await hub.request('POST', `/api/rooms/${den.uuid}/unjoin`)
+    await hub.request('POST', `/api/rooms/${kitchen.uuid}/unjoin`)
+    await settings(page).click()
+    const rooms = page.getByRole('list', { name: 'Rooms' })
+    await expect(button(rooms, 'Pair Kitchen')).toHaveCount(0) // the only Play:5
+    await button(rooms, 'Pair Living Room').click()
+    const panel = rooms.getByRole('group', { name: 'Pair Living Room' })
+    const partner = panel.getByRole('group', { name: 'Pair with' }).getByRole('radio')
+    await expect(partner).toHaveCount(1)
+    await expect(partner).toBeChecked()
+    await expect(partner).toBeFocused()
+    await expect(panel).toContainText('The pair will be called Living Room')
+
+    await button(panel, 'Pair').click()
+    const question = 'The two speakers will become one room, named after the left speaker'
+    await button(panel.getByRole('group', { name: question }), 'Pair').click()
+    await expect(page.getByText('Paired Living Room and Den')).toBeVisible() // the toast
+    await expect(button(rooms, 'Rename Den')).toHaveCount(0)
+    await expect(button(rooms, 'Rename Living Room')).toBeFocused()
+    await expect(rooms).toContainText('Play:3 · Stereo pair · Online')
+    await expect
+      .poll(async () => (await hub.room('Living Room')).member_uuids)
+      .toEqual([living.uuid, den.uuid])
+    expect(await hub.room('Den')).toBeUndefined()
+
+    await button(rooms, 'Separate Living Room').click()
+    await button(rooms, 'Separate').click()
+    await expect(page.getByText('Living Room is two rooms again')).toBeVisible()
+    await expect(button(rooms, 'Rename Den')).toBeVisible()
+    await expect.poll(async () => (await hub.room('Den'))?.member_uuids).toEqual([den.uuid])
+    expect((await hub.room('Living Room')).stereo_pair).toBe(false)
   })
 
   test("room settings reach the room's speaker; only a speaker with a line-in shows one", async ({

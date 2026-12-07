@@ -1,8 +1,11 @@
 <script>
   // Settings › Rooms: every room with its model and whether it is online; Rename, which renames
-  // the room on the speakers themselves, so the Sonos app shows the new name too; and Settings…,
-  // its sound and speaker settings in a sheet (RoomSettings). A room's buttons share one row
-  // (.actions), the place for more of them (pairing).
+  // the room on the speakers themselves, so the Sonos app shows the new name too; Settings…, its
+  // sound and speaker settings in a sheet (RoomSettings); and Pair… (Pairing), which makes it and
+  // another room of its model one stereo pair, or Separate, which makes a pair two rooms again,
+  // once confirmed. Pair… is there only for a room of one speaker that has another of its model:
+  // a home theatre (a room of several speakers, no stereo pair) has neither. A room's buttons
+  // share one row (.actions).
   //
   // The rooms come from the live state: a renamed room shows its new name when the hub's state
   // does. Asking before a name another room has is in the page (not window.confirm(), which TV
@@ -15,6 +18,8 @@
   import { roomsByName } from '../lib/groups.js'
   import { trackMounted } from '../lib/mounted.js'
   import { toast } from '../lib/toast.svelte.js'
+  import Confirm from './Confirm.svelte'
+  import Pairing from './Pairing.svelte'
   import RoomSettings from './RoomSettings.svelte'
 
   let { live } = $props()
@@ -39,6 +44,23 @@
   let sheet = $state() // the RoomSettings sheet
   let settingsButtons = $state({}) // uuid -> its Settings… button
   let opener = null // the uuid whose Settings… opened the sheet
+  let pairing = $state(null) // the uuid of the room whose Pair… is open
+  let pairButtons = $state({}) // uuid -> its Pair… button
+  let pairingPanel = $state()
+  let separating = $state(null) // the uuid of the pair being separated
+
+  /** A room of one speaker: it can be one half of a stereo pair. */
+  const single = (room) => room.member_uuids.length === 1 && !room.stereo_pair
+  /** Whether `room` can pair at all: it and another room of its model are one speaker each. */
+  const pairable = (room) =>
+    single(room) &&
+    !!room.model &&
+    rooms.some((other) => other.uuid !== room.uuid && other.model === room.model && single(other))
+  /** A room's model, whether it is a stereo pair, and whether it is online. */
+  const meta = (room) =>
+    [room.model, room.stereo_pair && 'Stereo pair', room.online ? 'Online' : 'Offline']
+      .filter(Boolean)
+      .join(' · ')
 
   // A new name can move the room's row, and a row that moves loses focus. Once the state has the
   // name, focus goes back to its Rename button, unless it has moved on to something else.
@@ -52,6 +74,7 @@
 
   async function open(room) {
     renamed = null
+    pairing = null
     editing = room.uuid
     draft = room.name
     problem = ''
@@ -146,6 +169,42 @@
 
   const focus = (node) => node.focus() // an attachment: it runs as the element is drawn
 
+  async function openPairing(room) {
+    editing = null
+    taken = null
+    pairing = room.uuid
+    await tick()
+    pairingPanel?.focus()
+  }
+
+  /** Close Pair… on room `uuid`: focus goes back to its Pair… button. */
+  async function closePairing(uuid) {
+    if (pairing === uuid) pairing = null
+    await tick()
+    if (mounted()) pairButtons[uuid]?.focus()
+  }
+
+  /** The pair is made: it is room `left`, whose Rename takes focus (Pair… is gone). */
+  async function paired(left) {
+    pairing = null
+    await tick()
+    if (mounted()) renameButtons[left]?.focus()
+  }
+
+  async function separate(room) {
+    separating = room.uuid
+    try {
+      await api.separatePair(room.uuid)
+      toast.show(`${room.name} is two rooms again`)
+    } catch (error) {
+      toast.report(error)
+    } finally {
+      separating = null
+    }
+    await tick()
+    if (mounted()) renameButtons[room.uuid]?.focus()
+  }
+
   function openSettings(room) {
     opener = room.uuid
     sheet.open(room)
@@ -220,14 +279,20 @@
               </div>
             {/if}
           </form>
+        {:else if pairing === room.uuid}
+          <Pairing
+            bind:this={pairingPanel}
+            {room}
+            {live}
+            onclose={() => closePairing(room.uuid)}
+            onpaired={paired}
+          />
         {:else}
           <span class="room-text">
             <span class="room-name">{room.name}</span>
-            <span class="meta">{room.model} · {room.online ? 'Online' : 'Offline'}</span>
+            <span class="meta">{meta(room)}</span>
             {#if !room.online}
-              <span class="reason" id="offline-{room.uuid}">
-                Rename it or change its settings once it is back online
-              </span>
+              <span class="reason" id="offline-{room.uuid}">Change it once it is back online</span>
             {/if}
           </span>
           <span class="actions">
@@ -253,6 +318,30 @@
             >
               Settings…
             </button>
+            {#if room.stereo_pair}
+              <span class="separate">
+                <Confirm
+                  label="Separate"
+                  name="Separate {room.name}"
+                  question="Separate {room.name} into two rooms?"
+                  action="Separate"
+                  disabled={!room.online || separating === room.uuid}
+                  onconfirm={() => separate(room)}
+                />
+              </span>
+            {:else if pairable(room)}
+              <button
+                class="secondary pair"
+                type="button"
+                aria-label="Pair {room.name}"
+                aria-describedby={room.online ? undefined : `offline-${room.uuid}`}
+                disabled={!room.online}
+                bind:this={pairButtons[room.uuid]}
+                onclick={() => openPairing(room)}
+              >
+                Pair…
+              </button>
+            {/if}
           </span>
         {/if}
       </li>
@@ -282,8 +371,9 @@
     border-bottom: 1px solid var(--border);
   }
 
+  /* Beside the buttons while it has 160 px; on a phone, the buttons go on a line of their own. */
   .room-text {
-    flex: 1 1 0;
+    flex: 1 1 160px;
     min-width: 0;
     margin-right: 8px;
   }
@@ -293,7 +383,6 @@
     font-weight: 600;
   }
 
-  /* It wraps, not cut short: beside a room's two buttons a phone has room for little. */
   .meta {
     display: block;
     color: var(--muted);
@@ -306,8 +395,21 @@
     font-size: 0.9rem;
   }
 
+  /* Its buttons wrap when the row is narrow; Separate's question takes what room there is. */
   .actions {
-    flex: none;
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    max-width: 100%;
+    margin-left: auto;
+  }
+
+  .separate {
+    display: flex;
+    flex: 0 1 auto;
+    max-width: 100%;
   }
 
   .primary,
@@ -340,6 +442,14 @@
   .secondary:disabled {
     opacity: 0.4;
     cursor: default;
+  }
+
+  /* So a room's three buttons fit one line on a 320 px phone. */
+  @media (max-width: 359px) {
+    .primary,
+    .secondary {
+      padding: 0 12px;
+    }
   }
 
   .rename {
@@ -381,7 +491,9 @@
   }
 
   .secondary.cancel,
-  .secondary.settings {
+  .secondary.settings,
+  .secondary.pair,
+  .separate {
     margin-left: 8px;
   }
 

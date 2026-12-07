@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
@@ -789,6 +790,31 @@ def test_regrouping_the_group_through_the_hub_stops_liked_songs_being_queued(
     assert fake_hub.post(f"/api/groups/{living}/spotify", json={"uri": "liked"}).status_code == 204
     _eventually(lambda: held.started == 1)
     assert held.while_held(lambda: regroup(fake_hub, ids)).status_code == 204
+    held.let_all()
+    _eventually(lambda: "stopped queuing liked tracks: newer request" in caplog.text)
+
+
+@pytest.mark.parametrize("change", ["pair", "separate"])
+def test_pairing_or_separating_the_groups_room_stops_liked_songs_being_queued(
+    fake_hub, ids, monkeypatch, caplog, change
+):
+    caplog.set_level(logging.INFO, logger="sonos_hub.api")
+    gateway = fake_hub.app.state.gateway
+    living, den = ids["Living Room"], ids["Den"]
+    gateway.unjoin(den)  # Living Room and Den, two Play:3s, each on its own
+    gateway.unjoin(ids["Kitchen"])
+    if change == "separate":
+        gateway.create_stereo_pair(living, den)
+    groups = 4 if change == "pair" else 3
+    _eventually(lambda: len(fake_hub.get("/api/state").json()["groups"]) == groups)
+    held = Held(gateway, monkeypatch)
+    assert fake_hub.post(f"/api/groups/{living}/spotify", json={"uri": "liked"}).status_code == 204
+    _eventually(lambda: held.started == 1)
+    if change == "pair":
+        request = partial(fake_hub.post, "/api/pairs", json={"left": den, "right": living})
+    else:
+        request = partial(fake_hub.delete, f"/api/pairs/{living}")
+    assert held.while_held(request).status_code == 204
     held.let_all()
     _eventually(lambda: "stopped queuing liked tracks: newer request" in caplog.text)
 
