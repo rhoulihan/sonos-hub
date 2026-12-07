@@ -72,6 +72,12 @@ function click(element) {
   flushSync()
 }
 
+/** The start of a tap (or a click, or a scroll) on `element`. */
+function pointerDown(element) {
+  element.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  flushSync()
+}
+
 function key(element, name) {
   element.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true }))
   flushSync()
@@ -385,7 +391,8 @@ describe('the ⋯ menu', () => {
     click(button(menu(panel('Liked'), 'Play Liked Songs'), 'Add to queue'))
     await settle()
     expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('LR', 'liked', 'end')
-    expect(toast()).toBe("Added to Living Room's queue")
+    // The hub answers at once and queues the songs after: they are on their way.
+    expect(toast()).toBe("Adding Liked Songs to Living Room's queue")
   })
 
   test('⋯ again, or Escape, closes it; focus back on ⋯', async () => {
@@ -408,14 +415,83 @@ describe('the ⋯ menu', () => {
     expect(api.playSpotify).not.toHaveBeenCalled()
   })
 
-  test("Escape on another tile's ⋯ leaves the open menu and focus alone", async () => {
+  test('Escape with focus elsewhere in the tile closes it too; focus on ⋯', async () => {
     render()
     await settle()
     click(more(panel('Recent'), 'Demo Album'))
-    more(panel('Recent'), 'Example Mix').focus()
-    key(more(panel('Recent'), 'Example Mix'), 'Escape')
+    tile(panel('Recent'), 'Demo Album').focus() // Shift+Tab from Play now
     expect(menu(panel('Recent'), 'Demo Album')).not.toBeNull()
-    expect(document.activeElement).toBe(more(panel('Recent'), 'Example Mix'))
+    key(document.activeElement, 'Escape')
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    expect(document.activeElement).toBe(more(panel('Recent'), 'Demo Album'))
+  })
+
+  test('focus moving on to another tile closes it; Escape there leaves focus put', async () => {
+    render()
+    await settle()
+    click(more(panel('Recent'), 'Demo Album'))
+    button(menu(panel('Recent'), 'Demo Album'), 'Add to queue').focus()
+    more(panel('Recent'), 'Demo Album').focus() // Tab: still in the tile
+    expect(menu(panel('Recent'), 'Demo Album')).not.toBeNull()
+    tile(panel('Recent'), 'Example Mix').focus() // Tab again: on to the next tile
+    flushSync()
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    key(document.activeElement, 'Escape')
+    expect(document.activeElement).toBe(tile(panel('Recent'), 'Example Mix'))
+  })
+
+  test('a tap outside the tile closes it, and leaves focus to the tap', async () => {
+    render()
+    await settle()
+    const dots = more(panel('Recent'), 'Demo Album')
+    click(dots)
+    pointerDown(menu(panel('Recent'), 'Demo Album')) // inside, between its buttons: stays open
+    document.activeElement.blur() // as such a tap leaves focus nowhere
+    flushSync()
+    expect(menu(panel('Recent'), 'Demo Album')).not.toBeNull()
+    pointerDown(document.body) // blank space, or the start of a scroll
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    expect(dots.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).not.toBe(dots)
+
+    click(dots)
+    pointerDown(tile(panel('Recent'), 'Example Mix'))
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    expect(api.playSpotify).not.toHaveBeenCalled() // a tap ends in a click; this one didn't
+  })
+
+  test('a tap on the ⋯ of another tile opens that menu instead', async () => {
+    render()
+    await settle()
+    click(more(panel('Recent'), 'Demo Album'))
+    pointerDown(more(panel('Recent'), 'Example Mix'))
+    click(more(panel('Recent'), 'Example Mix'))
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    expect(menu(panel('Recent'), 'Example Mix')).not.toBeNull()
+  })
+
+  test('another sub-tab closes it: it is closed on coming back', async () => {
+    render()
+    await settle()
+    click(more(panel('Recent'), 'Demo Album'))
+    await open('Playlists')
+    await open('Recent')
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    expect(more(panel('Recent'), 'Demo Album').getAttribute('aria-expanded')).toBe('false')
+  })
+
+  test('once closed, it listens for no more taps or keys', async () => {
+    render()
+    await settle()
+    const listening = vi.spyOn(document, 'addEventListener')
+    const done = vi.spyOn(document, 'removeEventListener')
+    click(more(panel('Recent'), 'Demo Album'))
+    pointerDown(document.body)
+    const added = listening.mock.calls.map(([type, fn]) => [type, fn])
+    const removed = done.mock.calls.map(([type, fn]) => [type, fn])
+    expect(added.length).toBeGreaterThan(0)
+    expect(removed).toEqual(expect.arrayContaining(added))
+    vi.restoreAllMocks()
   })
 
   test('one menu at a time', async () => {
@@ -605,6 +681,32 @@ describe('search', () => {
     await wait(300)
     await settle()
     expect(text(panel('Search'))).toContain('Nothing found for “zzz”.')
+  })
+
+  test('Searching… from the first keystroke, while it waits to ask', async () => {
+    render()
+    await open('Search')
+    type('de')
+    expect(text(panel('Search'))).toContain('Searching…')
+    await wait(300)
+    await settle()
+    expect(text(panel('Search'))).not.toContain('Searching…')
+    expect(text(panel('Search'))).toContain('Nothing found for “de”.')
+    type('d')
+    expect(text(panel('Search'))).not.toContain('Searching…')
+  })
+
+  test('an item a section repeats shows once', async () => {
+    api.searchSpotify.mockResolvedValue({ tracks: [SONG, SONG], albums: [ALBUM], playlists: [] })
+    render()
+    await open('Search')
+    type('demo')
+    await wait(300)
+    await settle()
+    expect(sections()).toEqual([
+      ['Songs', ['Demo Song 1']],
+      ['Albums', ['Demo Album']],
+    ])
   })
 
   test('Searching… while it asks; the older results stay until the new ones come', async () => {

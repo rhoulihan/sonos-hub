@@ -27,6 +27,12 @@ const QUEUE = [
   ['Nocturne Op. 9', 'Frédéric Chopin'],
 ].map(([title, artist], index) => ({ index, title, artist, art_url: null }))
 
+// The page's clock, fixed: with the FAKE hub's fixed Spotify sign-in, Settings reads the same
+// "reconnect by" day, never "Reconnect soon", on whatever day the shots are taken.
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-07T12:00:00'))
+})
+
 const card = (page, coordinator) =>
   page.getByRole('article', { name: new RegExp(`^${coordinator}( \\+|$)`) })
 

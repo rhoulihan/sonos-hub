@@ -6,7 +6,9 @@
   // playlist and album in it, which takes seconds), a page of 50 at a time with Load more.
   // A tap on a tile plays it in place of the queue, then goes back to Rooms. The tile's ⋯ button
   // opens Play now, Play next and Add to queue over the tile: a button, not a hover or a long
-  // press, so a phone and a TV remote reach it alike. Queueing stays here and says so.
+  // press, so a phone and a TV remote reach it alike. The menu closes on ⋯ again, Escape, a tap
+  // outside the tile, focus leaving the tile, or another sub-tab. Queueing stays here and says
+  // so.
   // A tile ignores taps while its request runs; while a play runs, every tile does (the first
   // tap wins, as on the other tabs), since the page is about to go.
   //
@@ -58,6 +60,7 @@
   let busy = $state({}) // URI -> true while a request to play or queue it runs
   let leaving = false // a play runs: the page goes once it is done
   let menu = $state(null) // `${where}:${uri}` of the tile whose ⋯ menu is open
+  const cells = {} // `${where}:${uri}` -> that tile's <li>
   const dots = {} // `${where}:${uri}` -> that tile's ⋯ button
 
   /** True when `error` says Spotify can't be used until Settings: the lists give way to that. */
@@ -71,7 +74,19 @@
 
   function open(id) {
     view = id
+    menu = null // its tile is hidden now
     if (id !== 'search' && !lists[id]) load(id)
+  }
+
+  /** `items` less any whose URI is in `seen` or came earlier (a repeat breaks a keyed each). */
+  function unseen(items, seen = new Set()) {
+    const out = []
+    for (const item of items) {
+      if (seen.has(item.uri)) continue
+      seen.add(item.uri)
+      out.push(item)
+    }
+    return out
   }
 
   onMount(() => open(view))
@@ -86,12 +101,7 @@
     try {
       const page = await api.getSpotifyList(id, list.next)
       // An item may come twice when the library changes between pages.
-      const shown = new Set(list.items.map((item) => item.uri))
-      for (const item of page.items) {
-        if (shown.has(item.uri)) continue
-        shown.add(item.uri)
-        list.items.push(item)
-      }
+      list.items.push(...unseen(page.items, new Set(list.items.map((item) => item.uri))))
       list.next = page.next_offset
       list.loaded = true
     } catch (error) {
@@ -117,8 +127,8 @@
     asked += 1 // whatever is on its way is for older words
     wanted = value.trim()
     searchFailed = ''
-    if (wanted.length < SEARCH_MIN) {
-      searching = false
+    searching = wanted.length >= SEARCH_MIN // from the first keystroke: it is on its way
+    if (!searching) {
       found = null
       return
     }
@@ -137,7 +147,9 @@
     searchFailed = ''
     try {
       const reply = await api.searchSpotify(q)
-      if (mine === asked) found = { q, ...reply }
+      if (mine !== asked) return
+      found = { q }
+      for (const { id } of SECTIONS) found[id] = unseen(reply[id] ?? [])
     } catch (error) {
       if (mine === asked && !signsOut(error)) searchFailed = errorText(error)
     } finally {
@@ -164,7 +176,9 @@
     const where = room // as it is now: the group may change before the reply
     try {
       await api.playSpotify(coord, item.uri, mode)
-      if (queueing) toast.show(`Added to ${where}'s queue`)
+      // Liked Songs is queued after the hub answers, a song at a time.
+      if (queueing && item.uri === 'liked') toast.show(`Adding Liked Songs to ${where}'s queue`)
+      else if (queueing) toast.show(`Added to ${where}'s queue`)
       else if (mounted()) location.hash = '#/' // not if the user went elsewhere meanwhile
     } catch (error) {
       toast.report(error)
@@ -192,8 +206,29 @@
     start(item, mode)
   }
 
-  function escape(event) {
-    if (event.key === 'Escape' && menu) close()
+  // While a menu is open: Escape closes it wherever focus is, and a tap (or the start of a
+  // scroll) outside its tile closes it, leaving focus to whatever was tapped.
+  $effect(() => {
+    if (!menu) return
+    const key = menu
+    const tap = (event) => {
+      if (!cells[key]?.contains(event.target)) menu = null
+    }
+    const escape = (event) => {
+      if (event.key === 'Escape') close()
+    }
+    document.addEventListener('pointerdown', tap, true)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', tap, true)
+      document.removeEventListener('keydown', escape)
+    }
+  })
+
+  /** Focus moving on from a tile (Tab past it) closes its menu; focus lost to nowhere doesn't. */
+  function blurred(key, event) {
+    const to = event.relatedTarget
+    if (menu === key && to && !event.currentTarget.contains(to)) menu = null
   }
 
   const focus = (node) => node.focus() // an attachment: as the menu is drawn
@@ -204,7 +239,7 @@
     {#each items as item, i (item.uri)}
       {@const key = `${where}:${item.uri}`}
       {@const menuId = `spotify-menu-${where}-${i}`}
-      <li class="cell">
+      <li class="cell" bind:this={cells[key]} onfocusout={(event) => blurred(key, event)}>
         <button
           class="tile"
           type="button"
@@ -226,7 +261,6 @@
                 type="button"
                 {@attach c === 0 && focus}
                 onclick={() => choose(item, choice.mode)}
-                onkeydown={escape}
               >
                 {choice.label}
               </button>
@@ -241,7 +275,6 @@
           aria-controls={menu === key ? menuId : undefined}
           bind:this={dots[key]}
           onclick={() => toggle(key, item)}
-          onkeydown={(event) => menu === key && escape(event)}
         >
           <span aria-hidden="true">{menu === key ? '✕' : '⋯'}</span>
         </button>

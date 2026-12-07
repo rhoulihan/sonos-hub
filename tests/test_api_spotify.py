@@ -950,7 +950,8 @@ def test_fake_hub_starts_signed_in_as_demo_user(fake_hub):
     status = fake_hub.get("/api/spotify/status").json()
     assert (status["configured"], status["connected"]) == (True, True)
     assert status["display_name"] == "Demo User"
-    assert status["expires_on"] > time.strftime("%Y-%m-%d")
+    # A fixed day, whatever today is: the README's screenshots don't change from run to run.
+    assert status["expires_on"] == "2027-06-01"
 
 
 def test_fake_hub_has_a_placeholder_library(fake_hub):
@@ -998,6 +999,7 @@ def test_fake_hub_can_sign_out_and_in_again(fake_hub):
     r = fake_hub.post("/api/spotify/complete", json={"pasted": url})
     assert (r.status_code, r.json()) == (200, {"display_name": "Demo User"})
     assert fake_hub.get("/api/spotify/recent").status_code == 200
+    assert fake_hub.get("/api/spotify/status").json()["expires_on"] == "2027-06-01"
 
 
 def test_fake_hub_plays_its_playlists_by_title(fake_hub, ids):

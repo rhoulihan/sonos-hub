@@ -2,11 +2,12 @@
 
 The hub starts signed in as "Demo User". Connect gives the address Spotify would send the
 browser back to, and any paste of 20 characters or more signs in again, so the Settings card,
-the picker and their end-to-end tests work offline. Every name here is a placeholder.
+the picker and their end-to-end tests work offline. Every name here is a placeholder, and the
+sign-in day is fixed, so the README's screenshots come out the same on any day.
 """
 
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any
 
 from sonos_hub.model import SpotifyItem
@@ -17,14 +18,11 @@ from sonos_hub.spotify_library import LIKED_SONGS, PAGE, SEARCH_LIMIT, Page
 DISPLAY_NAME = "Demo User"
 MIN_PASTE = 20  # characters a paste needs, as a bare code does for the real sign-in
 LIKED_COUNT = 75  # two pages: enough to try "Load more" and the Liked Songs queueing
+SIGNED_IN_ON = date(2026, 12, 1)  # every sign-in's day: "reconnect by June 1, 2027"
 _NOT_THE_ADDRESS = (
     "That isn't the address Spotify sent you to. The demo hub takes any paste of 20 characters"
     " or more."
 )
-
-
-def _today() -> date:
-    return datetime.now(UTC).date()
 
 
 def _uri(kind: str, slug: str, n: int) -> str:
@@ -61,7 +59,7 @@ _RECENT = [_PLAYLISTS[0], LIKED_SONGS, _ALBUMS[0], _PLAYLISTS[3], _LIKED[2], _LI
 class FakeSpotifyAuth:
     """The sign-in, as far as the API uses SpotifyAuth, in memory: signed in from the start."""
 
-    def __init__(self, today: Callable[[], date] = _today) -> None:
+    def __init__(self, today: Callable[[], date] = lambda: SIGNED_IN_ON) -> None:
         self._today = today
         self._since: date | None = today()  # the day of the sign-in; None when signed out
 

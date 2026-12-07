@@ -340,6 +340,34 @@ test.describe('spotify picker', () => {
     expect((await hub.groupOf('Patio')).transport).toBe('STOPPED') // queued, not played
   })
 
+  test('the ⋯ menu closes on a tap outside its tile, Escape, or leaving the tile', async ({
+    page,
+  }) => {
+    await spotify(page, 'Patio')
+    const recent = list(page, 'Recent')
+    const menu = recent.getByRole('group', { name: 'Demo Album' })
+    const more = button(recent, 'More options for Demo Album')
+    await more.click()
+    await expect(menu).toBeVisible()
+    await page.getByText('Plays on Patio').click() // blank space
+    await expect(menu).toHaveCount(0)
+
+    await more.click()
+    await page.keyboard.press('Shift+Tab') // to the tile under the menu
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await expect(more).toBeFocused()
+
+    await more.click()
+    for (let i = 0; i < 4; i += 1) await page.keyboard.press('Tab') // past ⋯, to the next tile
+    await expect(menu).toHaveCount(0)
+
+    await more.click()
+    await page.getByRole('tab', { name: 'Playlists' }).click()
+    await page.getByRole('tab', { name: 'Recent' }).click()
+    await expect(menu).toHaveCount(0)
+  })
+
   test('search finds by kind, and a result plays', async ({ page }) => {
     await spotify(page, 'Patio')
     await page.getByRole('tab', { name: 'Search' }).click()
