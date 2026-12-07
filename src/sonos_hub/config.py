@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     # comma-separated SONOS_HUB_ALLOWED_HOSTS.
     allowed_hosts: Annotated[tuple[str, ...], NoDecode] = ()
     log_level: str = "INFO"
+    # The Client ID of the owner's Spotify developer app (PKCE: no secret). Empty: Spotify is off.
+    spotify_client_id: str = ""
 
     @field_validator("log_level")
     @classmethod

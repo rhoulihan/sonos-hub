@@ -1,3 +1,4 @@
+import dataclasses
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -7,7 +8,7 @@ import pytest
 
 from sonos_hub.gateway import UnknownItem
 from sonos_hub.model import Station
-from sonos_hub.store import SCHEMA_VERSION, Store
+from sonos_hub.store import PENDING_TTL_S, SCHEMA_VERSION, SpotifyAuthRow, Store
 
 
 def test_upsert_same_uuid_new_ip_updates_not_duplicates(store):
@@ -125,7 +126,7 @@ def _user_version(path) -> int:
 def test_a_new_database_has_the_schema_version(tmp_path):
     path = tmp_path / "hub.db"
     Store(str(path)).close()
-    assert SCHEMA_VERSION == 1 and _user_version(path) == 1
+    assert SCHEMA_VERSION == 2 and _user_version(path) == 2
 
 
 def test_a_database_from_before_the_version_is_kept_and_marked(tmp_path):
@@ -139,13 +140,124 @@ def test_a_database_from_before_the_version_is_kept_and_marked(tmp_path):
     store = Store(str(path))
     assert [s.name for s in store.stations()] == ["Example FM"]
     store.close()
+    assert _user_version(path) == SCHEMA_VERSION
+
+
+def test_a_version_1_database_gains_the_spotify_tables_and_keeps_its_rows(tmp_path):
+    path = tmp_path / "hub.db"
+    with closing(sqlite3.connect(path)) as conn, conn:  # as the version-1 hub left it
+        conn.executescript(
+            "CREATE TABLE speakers (uuid TEXT PRIMARY KEY, ip TEXT, name TEXT, model TEXT,"
+            " last_seen TEXT);"
+            "CREATE TABLE stations (id INTEGER PRIMARY KEY, name TEXT NOT NULL,"
+            " url TEXT NOT NULL, logo_url TEXT);"
+            "INSERT INTO speakers VALUES ('RINCON_A', '192.168.1.21', 'Living Room', 'Play:3',"
+            " '2026-12-06T10:00:00+00:00');"
+            "INSERT INTO stations (name, url) VALUES ('Example FM', 'http://x/s');"
+            "PRAGMA user_version = 1;"
+        )
+    with closing(Store(str(path))) as store:
+        assert store.speaker_rows() == [("RINCON_A", "192.168.1.21", "Living Room", "Play:3")]
+        assert [s.name for s in store.stations()] == ["Example FM"]
+        assert store.spotify_auth() is None
+        store.add_pending("state-1", "verifier-1", now=1000.0)
+        assert store.take_pending("state-1", now=1000.0) == "verifier-1"
+    assert _user_version(path) == 2
+
+
+def test_a_migration_that_fails_is_undone_whole(tmp_path):
+    path = tmp_path / "hub.db"
+    with closing(sqlite3.connect(path)) as conn, conn:
+        # Version 2 creates spotify_auth, then fails on a spotify_pending that is already there.
+        conn.executescript("CREATE TABLE spotify_pending (x); PRAGMA user_version = 1;")
+    with pytest.raises(sqlite3.OperationalError, match="spotify_pending already exists"):
+        Store(str(path))
     assert _user_version(path) == 1
+    with closing(sqlite3.connect(path)) as conn:
+        tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master")}
+    assert "spotify_auth" not in tables
 
 
 def test_a_database_from_a_newer_hub_is_refused(tmp_path):
     path = tmp_path / "hub.db"
+    newer = SCHEMA_VERSION + 1
     with closing(sqlite3.connect(path)) as conn:
-        conn.execute("PRAGMA user_version = 2")
-    with pytest.raises(RuntimeError, match=r"schema version 2.*knows 1"):
+        conn.execute(f"PRAGMA user_version = {newer}")
+    with pytest.raises(RuntimeError, match=rf"schema version {newer}.*knows {SCHEMA_VERSION}"):
         Store(str(path))
-    assert _user_version(path) == 2  # left as it was
+    assert _user_version(path) == newer  # left as it was
+
+
+# -- Spotify sign-in -----------------------------------------------------------------------------
+
+
+def _auth(**changes) -> SpotifyAuthRow:
+    row = SpotifyAuthRow(
+        refresh_token="refresh-1",
+        access_token="access-1",
+        access_expires_at=4600.0,
+        authorised_at=1000.0,
+        display_name="Demo User",
+    )
+    return dataclasses.replace(row, **changes)
+
+
+def test_spotify_auth_is_none_until_saved(store):
+    assert store.spotify_auth() is None
+
+
+def test_spotify_auth_is_one_row_the_last_saved(store, settings):
+    store.save_spotify_auth(_auth())
+    store.save_spotify_auth(_auth(access_token="access-2", access_expires_at=8200.0))
+    assert store.spotify_auth() == _auth(access_token="access-2", access_expires_at=8200.0)
+    with closing(sqlite3.connect(settings.db_path)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM spotify_auth").fetchone()[0] == 1
+
+
+def test_spotify_auth_survives_reopen(tmp_path):
+    p = str(tmp_path / "h.db")
+    with closing(Store(p)) as s:
+        s.save_spotify_auth(_auth())
+    with closing(Store(p)) as s:
+        assert s.spotify_auth() == _auth()
+
+
+def test_clear_spotify_auth(store):
+    store.save_spotify_auth(_auth())
+    store.clear_spotify_auth()
+    assert store.spotify_auth() is None
+    store.clear_spotify_auth()  # clearing nothing is fine
+
+
+def test_spotify_auth_row_repr_hides_the_tokens():
+    text = repr(_auth())
+    assert "refresh-1" not in text and "access-1" not in text
+    assert "Demo User" in text
+
+
+def test_a_pending_sign_in_is_taken_once(store):
+    store.add_pending("state-1", "verifier-1", now=1000.0)
+    assert store.take_pending("state-1", now=1001.0) == "verifier-1"
+    assert store.take_pending("state-1", now=1002.0) is None
+
+
+def test_an_unknown_pending_state_is_none_and_leaves_the_others(store):
+    store.add_pending("state-1", "verifier-1", now=1000.0)
+    assert store.take_pending("state-2", now=1001.0) is None
+    assert store.take_pending("state-1", now=1002.0) == "verifier-1"
+
+
+def test_a_pending_sign_in_older_than_ten_minutes_is_ignored(store):
+    assert PENDING_TTL_S == 600
+    store.add_pending("fresh", "verifier-1", now=1000.0)
+    store.add_pending("stale", "verifier-2", now=1000.0)
+    assert store.take_pending("fresh", now=1000.0 + 600) == "verifier-1"
+    assert store.take_pending("stale", now=1000.0 + 601) is None
+
+
+def test_pending_states_are_the_live_ones_newest_first(store):
+    store.add_pending("old", "v0", now=1000.0)
+    store.add_pending("a", "v1", now=1500.0)
+    store.add_pending("b", "v2", now=1550.0)
+    assert store.pending_states(now=1500.0) == ["b", "a", "old"]
+    assert store.pending_states(now=1700.0) == ["b", "a"]  # "old" is 700 s old
