@@ -32,6 +32,9 @@
   let problem = $state('') // why the paste didn't sign in
   let starting = $state(false)
   let finishing = $state(false)
+  // Which sign-in the steps are for, bumped whenever they close or start again: a reply to an
+  // earlier one (dropped by Cancel or a newer Connect) leaves the steps alone.
+  let attempt = 0
   let connectButton = $state()
   let openLink = $state()
   let pasteBox = $state()
@@ -65,11 +68,13 @@
     }
   }
 
-  /** Close the steps; the paste is forgotten. */
+  /** Close the steps; the paste is forgotten, and any Finish still waiting is dropped. */
   function stop() {
+    attempt += 1
     consent = null
     pasted = ''
     problem = ''
+    finishing = false
   }
 
   function cancel() {
@@ -81,18 +86,26 @@
     event.preventDefault()
     if (finishing) return
     finishing = true
+    const mine = attempt
     try {
       const { display_name } = await api.spotifyComplete(pasted.trim())
+      // Said even for a dropped sign-in: the hub is signed in all the same.
       toast.show(`Connected as ${display_name}`)
-      stop()
+      const current = mine === attempt
+      if (current) stop()
       if (!mounted()) return
       await load()
-      if (mounted()) connectButton?.focus()
+      if (current && mounted()) connectButton?.focus()
     } catch (error) {
+      if (mine !== attempt) return // dropped: its problem is no longer the user's
+      if (!mounted()) {
+        toast.show(errorText(error)) // no field to show it on; never the paste
+        return
+      }
       problem = errorText(error) // the hub's reason for a refused paste
-      if (mounted()) pasteBox?.focus() // none if Cancel was chosen meanwhile
+      pasteBox?.focus()
     } finally {
-      finishing = false
+      if (mine === attempt) finishing = false
     }
   }
 

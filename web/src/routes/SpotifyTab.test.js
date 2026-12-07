@@ -1,0 +1,719 @@
+import { flushSync, mount, unmount } from 'svelte'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { deferred } from '../../test/home.js'
+import * as api from '../lib/api.js'
+import { ApiError } from '../lib/api.js'
+import { toast as appToast } from '../lib/toast.svelte.js'
+import SpotifyTab from './SpotifyTab.svelte'
+
+vi.mock('../lib/api.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getSpotifyList: vi.fn(),
+  searchSpotify: vi.fn(),
+  playSpotify: vi.fn(),
+}))
+
+/** A placeholder Spotify item, as the hub sends it. */
+const item = (kind, n, title, subtitle = 'Demo User', art_url = null) => ({
+  uri: `spotify:${kind}:example${String(n).padStart(15, '0')}`,
+  kind,
+  title,
+  subtitle,
+  art_url,
+})
+const MIX = item('playlist', 1, 'Example Mix', 'Demo User', 'http://example.com/mix.jpg')
+const MORNING = item('playlist', 2, 'Morning Demo')
+const ALBUM = item('album', 1, 'Demo Album', 'Demo Artist')
+const SONG = item('track', 1, 'Demo Song 1', 'Example Band')
+const LIKED = { uri: 'liked', kind: 'liked', title: 'Liked Songs', subtitle: null, art_url: null }
+const songs = (from, count) =>
+  Array.from({ length: count }, (_, i) => item('track', from + i, `Demo Song ${from + i}`))
+
+const page = (items, next_offset = null) => ({ items, next_offset })
+// The library each list serves, by offset.
+let library
+
+let target
+let component
+
+function render(props = {}) {
+  component = mount(SpotifyTab, { target, props: { coord: 'LR', room: 'Living Room', ...props } })
+  flushSync()
+}
+
+/** Let pending requests resolve and the tab redraw. */
+async function settle() {
+  for (let i = 0; i < 3; i += 1) {
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0)
+    else await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  flushSync()
+}
+
+const text = (node = target) => node.textContent.replace(/\s+/g, ' ')
+const views = () => [...target.querySelectorAll('[role=tab]')]
+const view = (name) => views().find((t) => t.textContent.trim() === name)
+const panel = (name) => target.querySelector(`[role=tabpanel][aria-labelledby="${view(name).id}"]`)
+const titles = (root) => [...root.querySelectorAll('.tile-title')].map((t) => t.textContent)
+const cell = (root, title) =>
+  [...root.querySelectorAll('li')].find(
+    (li) => li.querySelector('.tile-title')?.textContent === title,
+  )
+const tile = (root, title) => cell(root, title).querySelector('button')
+const more = (root, title) =>
+  cell(root, title).querySelector(`[aria-label="More options for ${title}"]`)
+const button = (root, label) =>
+  [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === label)
+const menu = (root, title) => cell(root, title).querySelector('[role=group]')
+const toast = () => appToast.text // App.svelte shows it
+
+function click(element) {
+  element.click()
+  flushSync()
+}
+
+function key(element, name) {
+  element.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true }))
+  flushSync()
+}
+
+async function open(name) {
+  click(view(name))
+  await settle()
+}
+
+/** Leave the page, as navigating away does. */
+function leave() {
+  unmount(component)
+  component = null
+}
+
+beforeEach(() => {
+  target = document.createElement('div')
+  document.body.append(target)
+  appToast.clear()
+  location.hash = '#/pick/LR'
+  library = {
+    recent: { 0: page([MIX, LIKED, ALBUM, SONG]) },
+    playlists: { 0: page([MIX, MORNING]) },
+    albums: { 0: page([ALBUM]) },
+    liked: { 0: page(songs(1, 3)) },
+  }
+  api.getSpotifyList.mockReset().mockImplementation(async (list, offset) => library[list][offset])
+  api.searchSpotify.mockReset().mockResolvedValue({ tracks: [], albums: [], playlists: [] })
+  api.playSpotify.mockReset().mockResolvedValue(null)
+})
+
+afterEach(() => {
+  if (component) unmount(component)
+  target.remove()
+  vi.useRealTimers()
+})
+
+describe('lists', () => {
+  test('Recent is open first and read at once; each other list is read once first opened', async () => {
+    render()
+    await settle()
+    expect(views().map((t) => t.textContent.trim())).toEqual([
+      'Recent',
+      'Playlists',
+      'Albums',
+      'Liked',
+      'Search',
+    ])
+    expect(view('Recent').getAttribute('aria-selected')).toBe('true')
+    expect(api.getSpotifyList).toHaveBeenCalledExactlyOnceWith('recent', 0)
+
+    await open('Playlists')
+    expect(view('Playlists').getAttribute('aria-selected')).toBe('true')
+    expect(view('Recent').getAttribute('aria-selected')).toBe('false')
+    expect(panel('Playlists').hidden).toBe(false)
+    expect(panel('Recent').hidden).toBe(true)
+    expect(api.getSpotifyList).toHaveBeenLastCalledWith('playlists', 0)
+    await open('Recent')
+    await open('Playlists')
+    expect(api.getSpotifyList).toHaveBeenCalledTimes(2) // kept, not read again
+    expect(titles(panel('Playlists'))).toEqual(['Example Mix', 'Morning Demo'])
+  })
+
+  test('Loading… until the list comes (a cold Recent takes seconds)', async () => {
+    const recent = deferred()
+    api.getSpotifyList.mockReturnValueOnce(recent.promise)
+    render()
+    await settle()
+    expect(text(panel('Recent'))).toContain('Loading…')
+    recent.resolve(page([MIX]))
+    await settle()
+    expect(text(panel('Recent'))).not.toContain('Loading…')
+    expect(titles(panel('Recent'))).toEqual(['Example Mix'])
+  })
+
+  test('a tile shows the art, or a placeholder, the title and the subtitle', async () => {
+    render()
+    await settle()
+    expect(tile(panel('Recent'), 'Example Mix').querySelector('img').getAttribute('src')).toBe(
+      'http://example.com/mix.jpg',
+    )
+    expect(tile(panel('Recent'), 'Demo Album').querySelector('img')).toBeNull()
+    expect(text(tile(panel('Recent'), 'Demo Album'))).toContain('Demo Artist')
+    expect(text(tile(panel('Recent'), 'Liked Songs')).trim()).toBe('Liked Songs')
+  })
+
+  test('Liked starts with a tile that plays Liked Songs', async () => {
+    render()
+    await open('Liked')
+    expect(titles(panel('Liked'))).toEqual([
+      'Play Liked Songs',
+      'Demo Song 1',
+      'Demo Song 2',
+      'Demo Song 3',
+    ])
+    click(tile(panel('Liked'), 'Play Liked Songs'))
+    await settle()
+    expect(api.playSpotify).toHaveBeenCalledWith('LR', 'liked', 'replace')
+  })
+
+  test('Load more adds the next page below; after the last page there is none', async () => {
+    library.liked = { 0: page(songs(1, 50), 50), 50: page(songs(51, 25)) }
+    render()
+    await open('Liked')
+    expect(titles(panel('Liked'))).toHaveLength(51)
+    click(button(panel('Liked'), 'Load more'))
+    await settle()
+    expect(api.getSpotifyList).toHaveBeenLastCalledWith('liked', 50)
+    expect(titles(panel('Liked'))).toHaveLength(76)
+    expect(titles(panel('Liked')).at(-1)).toBe('Demo Song 75')
+    expect(button(panel('Liked'), 'Load more')).toBeUndefined()
+  })
+
+  test('Load more tapped twice asks once', async () => {
+    const next = deferred()
+    library.playlists = { 0: page([MIX], 50), 50: next.promise }
+    render()
+    await open('Playlists')
+    click(button(panel('Playlists'), 'Load more'))
+    expect(button(panel('Playlists'), 'Load more').getAttribute('aria-busy')).toBe('true')
+    click(button(panel('Playlists'), 'Load more'))
+    next.resolve(page([MORNING]))
+    await settle()
+    expect(api.getSpotifyList.mock.calls.filter(([list]) => list === 'playlists')).toEqual([
+      ['playlists', 0],
+      ['playlists', 50],
+    ])
+    expect(titles(panel('Playlists'))).toEqual(['Example Mix', 'Morning Demo'])
+  })
+
+  test('an item a later page repeats (the library changed meanwhile) shows once', async () => {
+    library.playlists = { 0: page([MIX, MORNING], 50), 50: page([MORNING, ALBUM]) }
+    render()
+    await open('Playlists')
+    click(button(panel('Playlists'), 'Load more'))
+    await settle()
+    expect(titles(panel('Playlists'))).toEqual(['Example Mix', 'Morning Demo', 'Demo Album'])
+  })
+
+  test('a list that fails says why, and Try again reads it again', async () => {
+    api.getSpotifyList.mockRejectedValueOnce(new ApiError(503, 'spotify_busy'))
+    render()
+    await settle()
+    expect(text(panel('Recent'))).toContain(
+      "Spotify isn't answering just now: try again in a minute",
+    )
+    click(button(panel('Recent'), 'Try again'))
+    await settle()
+    expect(titles(panel('Recent'))).toContain('Example Mix')
+  })
+
+  test('a later page that fails: the items stay, and Try again asks for that page', async () => {
+    library.playlists = { 0: page([MIX], 50), 50: page([MORNING]) }
+    render()
+    await open('Playlists')
+    api.getSpotifyList.mockRejectedValueOnce(new ApiError(0, 'network'))
+    click(button(panel('Playlists'), 'Load more'))
+    await settle()
+    expect(titles(panel('Playlists'))).toEqual(['Example Mix'])
+    expect(text(panel('Playlists'))).toContain("Can't reach the hub")
+    expect(button(panel('Playlists'), 'Load more')).toBeUndefined()
+    click(button(panel('Playlists'), 'Try again'))
+    await settle()
+    expect(api.getSpotifyList).toHaveBeenLastCalledWith('playlists', 50)
+    expect(titles(panel('Playlists'))).toEqual(['Example Mix', 'Morning Demo'])
+  })
+
+  test.each([
+    ['Recent', 'recent', 'Nothing played on Spotify lately.'],
+    ['Playlists', 'playlists', 'No playlists in your Spotify library.'],
+    ['Albums', 'albums', 'No saved albums in your Spotify library.'],
+    ['Liked', 'liked', 'No liked songs yet.'],
+  ])('%s, empty: says so', async (name, list, empty) => {
+    library[list] = { 0: page([]) }
+    render()
+    await open(name)
+    expect(text(panel(name))).toContain(empty)
+    expect(titles(panel(name))).toEqual([])
+  })
+})
+
+describe('playing', () => {
+  test('a tap plays it on the group in place of the queue, then goes back to Rooms', async () => {
+    render({ coord: 'PAT', room: 'Patio' })
+    await open('Playlists')
+    click(tile(panel('Playlists'), 'Morning Demo'))
+    await settle()
+    expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('PAT', MORNING.uri, 'replace')
+    expect(location.hash).toBe('#/')
+  })
+
+  test("Recent's Liked Songs plays Liked Songs", async () => {
+    render()
+    await settle()
+    click(tile(panel('Recent'), 'Liked Songs'))
+    await settle()
+    expect(api.playSpotify).toHaveBeenCalledWith('LR', 'liked', 'replace')
+  })
+
+  test('a tile whose play runs is busy and ignores taps; so does every other tile', async () => {
+    const play = deferred()
+    api.playSpotify.mockReturnValue(play.promise)
+    render()
+    await settle()
+    click(tile(panel('Recent'), 'Example Mix'))
+    expect(tile(panel('Recent'), 'Example Mix').getAttribute('aria-busy')).toBe('true')
+    click(tile(panel('Recent'), 'Example Mix'))
+    click(tile(panel('Recent'), 'Demo Album'))
+    click(more(panel('Recent'), 'Demo Album'))
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    expect(api.playSpotify).toHaveBeenCalledOnce()
+    play.resolve(null)
+    await settle()
+    expect(location.hash).toBe('#/')
+  })
+
+  test('a play that fails: a toast says why, the picker stays, and the tile works again', async () => {
+    api.playSpotify.mockRejectedValueOnce(new ApiError(409, 'not_supported'))
+    render()
+    await settle()
+    click(tile(panel('Recent'), 'Example Mix'))
+    await settle()
+    expect(toast()).toBe("That isn't supported for this source")
+    expect(location.hash).toBe('#/pick/LR')
+    expect(tile(panel('Recent'), 'Example Mix').getAttribute('aria-busy')).toBe('false')
+    click(tile(panel('Recent'), 'Example Mix'))
+    await settle()
+    expect(api.playSpotify).toHaveBeenCalledTimes(2)
+    expect(location.hash).toBe('#/')
+  })
+
+  test('a play that ends after the page is gone does not navigate', async () => {
+    const play = deferred()
+    api.playSpotify.mockReturnValue(play.promise)
+    render()
+    await settle()
+    click(tile(panel('Recent'), 'Example Mix'))
+    leave()
+    location.hash = '#/settings'
+    play.resolve(null)
+    await settle()
+    expect(location.hash).toBe('#/settings')
+  })
+
+  test('a play that fails after the page is gone: still toasted', async () => {
+    const play = deferred()
+    api.playSpotify.mockReturnValue(play.promise)
+    render()
+    await settle()
+    click(tile(panel('Recent'), 'Example Mix'))
+    leave()
+    location.hash = '#/settings'
+    play.reject(new ApiError(503, 'unreachable', 'Living Room'))
+    await settle()
+    expect(toast()).toBe("Living Room isn't responding")
+    expect(location.hash).toBe('#/settings')
+  })
+})
+
+describe('the ⋯ menu', () => {
+  test('⋯ opens Play now, Play next and Add to queue in the tile; focus on the first', async () => {
+    render()
+    await settle()
+    const dots = more(panel('Recent'), 'Demo Album')
+    expect(dots.getAttribute('aria-expanded')).toBe('false')
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    click(dots)
+    expect(dots.getAttribute('aria-expanded')).toBe('true')
+    const choices = menu(panel('Recent'), 'Demo Album')
+    expect(choices.getAttribute('aria-label')).toBe('Demo Album')
+    expect(dots.getAttribute('aria-controls')).toBe(choices.id)
+    expect([...choices.querySelectorAll('button')].map((b) => b.textContent.trim())).toEqual([
+      'Play now',
+      'Play next',
+      'Add to queue',
+    ])
+    expect(document.activeElement).toBe(button(choices, 'Play now'))
+  })
+
+  test.each([
+    ['Play next', 'next'],
+    ['Add to queue', 'end'],
+  ])('%s queues it, says so and stays; focus back on ⋯', async (choice, mode) => {
+    render()
+    await settle()
+    click(more(panel('Recent'), 'Demo Album'))
+    click(button(menu(panel('Recent'), 'Demo Album'), choice))
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    expect(document.activeElement).toBe(more(panel('Recent'), 'Demo Album'))
+    await settle()
+    expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('LR', ALBUM.uri, mode)
+    expect(toast()).toBe("Added to Living Room's queue")
+    expect(location.hash).toBe('#/pick/LR')
+  })
+
+  test('Play now plays it, as a tap does', async () => {
+    render()
+    await settle()
+    click(more(panel('Recent'), 'Demo Album'))
+    click(button(menu(panel('Recent'), 'Demo Album'), 'Play now'))
+    await settle()
+    expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('LR', ALBUM.uri, 'replace')
+    expect(location.hash).toBe('#/')
+  })
+
+  test('Liked Songs can be queued too', async () => {
+    render()
+    await open('Liked')
+    click(more(panel('Liked'), 'Play Liked Songs'))
+    click(button(menu(panel('Liked'), 'Play Liked Songs'), 'Add to queue'))
+    await settle()
+    expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('LR', 'liked', 'end')
+    expect(toast()).toBe("Added to Living Room's queue")
+  })
+
+  test('⋯ again, or Escape, closes it; focus back on ⋯', async () => {
+    render()
+    await settle()
+    const dots = more(panel('Recent'), 'Demo Album')
+    click(dots)
+    click(dots)
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    expect(dots.getAttribute('aria-expanded')).toBe('false')
+
+    click(dots)
+    key(document.activeElement, 'Escape')
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    expect(document.activeElement).toBe(dots)
+
+    click(dots)
+    key(dots, 'Escape') // on ⋯ itself
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    expect(api.playSpotify).not.toHaveBeenCalled()
+  })
+
+  test("Escape on another tile's ⋯ leaves the open menu and focus alone", async () => {
+    render()
+    await settle()
+    click(more(panel('Recent'), 'Demo Album'))
+    more(panel('Recent'), 'Example Mix').focus()
+    key(more(panel('Recent'), 'Example Mix'), 'Escape')
+    expect(menu(panel('Recent'), 'Demo Album')).not.toBeNull()
+    expect(document.activeElement).toBe(more(panel('Recent'), 'Example Mix'))
+  })
+
+  test('one menu at a time', async () => {
+    render()
+    await settle()
+    click(more(panel('Recent'), 'Demo Album'))
+    click(more(panel('Recent'), 'Example Mix'))
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+    expect(menu(panel('Recent'), 'Example Mix')).not.toBeNull()
+  })
+
+  test('the same item in two lists has a menu of its own in each', async () => {
+    render()
+    await open('Playlists')
+    click(more(panel('Playlists'), 'Example Mix'))
+    expect(menu(panel('Playlists'), 'Example Mix')).not.toBeNull()
+    expect(menu(panel('Recent'), 'Example Mix')).toBeNull()
+  })
+
+  test('while a tile is being queued it ignores taps; another tile can be queued', async () => {
+    const first = deferred()
+    api.playSpotify.mockReturnValueOnce(first.promise)
+    render()
+    await settle()
+    click(more(panel('Recent'), 'Demo Album'))
+    click(button(menu(panel('Recent'), 'Demo Album'), 'Add to queue'))
+    expect(tile(panel('Recent'), 'Demo Album').getAttribute('aria-busy')).toBe('true')
+    click(tile(panel('Recent'), 'Demo Album'))
+    click(more(panel('Recent'), 'Demo Album'))
+    expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
+
+    click(more(panel('Recent'), 'Example Mix'))
+    click(button(menu(panel('Recent'), 'Example Mix'), 'Add to queue'))
+    expect(api.playSpotify.mock.calls).toEqual([
+      ['LR', ALBUM.uri, 'end'],
+      ['LR', MIX.uri, 'end'],
+    ])
+    first.resolve(null)
+    await settle()
+    expect(tile(panel('Recent'), 'Demo Album').getAttribute('aria-busy')).toBe('false')
+  })
+
+  test('a queueing that fails says why', async () => {
+    api.playSpotify.mockRejectedValueOnce(new ApiError(503, 'unreachable', 'Living Room'))
+    render()
+    await settle()
+    click(more(panel('Recent'), 'Demo Album'))
+    click(button(menu(panel('Recent'), 'Demo Album'), 'Play next'))
+    await settle()
+    expect(toast()).toBe("Living Room isn't responding")
+  })
+
+  test('a queueing that ends after the page is gone is still said, by the room it went to', async () => {
+    const add = deferred()
+    api.playSpotify.mockReturnValue(add.promise)
+    render({ coord: 'PAT', room: 'Patio' })
+    await settle()
+    click(more(panel('Recent'), 'Demo Album'))
+    click(button(menu(panel('Recent'), 'Demo Album'), 'Play next'))
+    leave()
+    add.resolve(null)
+    await settle()
+    expect(toast()).toBe("Added to Patio's queue")
+    expect(location.hash).toBe('#/pick/LR')
+  })
+})
+
+describe('signed out of Spotify', () => {
+  const settingsLink = () =>
+    [...target.querySelectorAll('a')].find((a) => a.getAttribute('href') === '#/settings')
+
+  test('not connected: a pointer to Settings in place of the lists, not an error', async () => {
+    api.getSpotifyList.mockRejectedValue(new ApiError(409, 'spotify_not_connected'))
+    render()
+    await settle()
+    expect(text()).toContain("Spotify isn't connected. Connect it in Settings")
+    expect(settingsLink()).toBeDefined()
+    expect(target.querySelector('[role=tablist]')).toBeNull()
+    expect(button(target, 'Try again')).toBeUndefined()
+    expect(toast()).toBe('')
+  })
+
+  test('not set up: says so, with a link to Settings', async () => {
+    api.getSpotifyList.mockRejectedValue(new ApiError(409, 'spotify_not_configured'))
+    render()
+    await settle()
+    expect(text()).toContain("Spotify isn't set up on the hub.")
+    expect(settingsLink()).toBeDefined()
+    expect(target.querySelector('[role=tablist]')).toBeNull()
+  })
+
+  test('a play refused for want of a sign-in: said, and the pointer replaces the lists', async () => {
+    api.playSpotify.mockRejectedValue(new ApiError(409, 'spotify_not_connected'))
+    render()
+    await settle()
+    click(tile(panel('Recent'), 'Liked Songs'))
+    await settle()
+    expect(toast()).toBe("Spotify isn't connected: connect it in Settings")
+    expect(settingsLink()).toBeDefined()
+    expect(target.querySelector('[role=tablist]')).toBeNull()
+    expect(location.hash).toBe('#/pick/LR')
+  })
+
+  test('a list refused by Spotify for another reason is an error, with Try again', async () => {
+    api.getSpotifyList.mockRejectedValueOnce(new ApiError(409, 'spotify_forbidden'))
+    render()
+    await settle()
+    expect(text(panel('Recent'))).toContain("Spotify refused the hub: check the app owner's")
+    expect(button(panel('Recent'), 'Try again')).toBeDefined()
+  })
+})
+
+describe('search', () => {
+  const box = () => panel('Search').querySelector('input')
+  const sections = () =>
+    [...panel('Search').querySelectorAll('h2')].map((h) => [
+      h.textContent.trim(),
+      titles(h.parentElement),
+    ])
+
+  /** Type `value` into the box, as each keystroke would leave it. */
+  function type(value) {
+    box().value = value
+    box().dispatchEvent(new Event('input', { bubbles: true }))
+    flushSync()
+  }
+
+  async function wait(ms) {
+    await vi.advanceTimersByTimeAsync(ms)
+    flushSync()
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+
+  test('a labelled search box, read only once Search is opened', async () => {
+    render()
+    await open('Search')
+    const label = target.querySelector(`label[for="${box().id}"]`)
+    expect(label.textContent.trim()).toBe('Search Spotify')
+    expect(box().getAttribute('maxlength')).toBe('100')
+    expect(api.searchSpotify).not.toHaveBeenCalled()
+  })
+
+  test('asks 300 ms after the last keystroke, once', async () => {
+    render()
+    await open('Search')
+    type('de')
+    await wait(200)
+    type('dem')
+    await wait(299)
+    expect(api.searchSpotify).not.toHaveBeenCalled()
+    await wait(1)
+    expect(api.searchSpotify).toHaveBeenCalledExactlyOnceWith('dem')
+  })
+
+  test('fewer than 2 characters, spaces aside: no search, and a hint', async () => {
+    render()
+    await open('Search')
+    type(' d ')
+    await wait(1000)
+    expect(api.searchSpotify).not.toHaveBeenCalled()
+    expect(text(panel('Search'))).toContain('Type at least 2 characters.')
+    type('  de  ')
+    await wait(300)
+    expect(api.searchSpotify).toHaveBeenCalledExactlyOnceWith('de')
+  })
+
+  test('results in sections: Songs, Albums, Playlists; an empty one is left out', async () => {
+    api.searchSpotify.mockResolvedValue({ tracks: [SONG], albums: [], playlists: [MIX, MORNING] })
+    render()
+    await open('Search')
+    type('demo')
+    await wait(300)
+    await settle()
+    expect(sections()).toEqual([
+      ['Songs', ['Demo Song 1']],
+      ['Playlists', ['Example Mix', 'Morning Demo']],
+    ])
+  })
+
+  test('nothing found: says so', async () => {
+    render()
+    await open('Search')
+    type('zzz')
+    await wait(300)
+    await settle()
+    expect(text(panel('Search'))).toContain('Nothing found for “zzz”.')
+  })
+
+  test('Searching… while it asks; the older results stay until the new ones come', async () => {
+    const second = deferred()
+    api.searchSpotify
+      .mockResolvedValueOnce({ tracks: [SONG], albums: [], playlists: [] })
+      .mockReturnValueOnce(second.promise)
+    render()
+    await open('Search')
+    type('demo')
+    await wait(300)
+    await settle()
+    type('demo s')
+    await wait(300)
+    expect(text(panel('Search'))).toContain('Searching…')
+    expect(sections()).toEqual([['Songs', ['Demo Song 1']]])
+    second.resolve({ tracks: [], albums: [ALBUM], playlists: [] })
+    await settle()
+    expect(text(panel('Search'))).not.toContain('Searching…')
+    expect(sections()).toEqual([['Albums', ['Demo Album']]])
+  })
+
+  test('a reply to an older search is ignored, whichever comes first', async () => {
+    const older = deferred()
+    const newer = deferred()
+    api.searchSpotify.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+    render()
+    await open('Search')
+    type('ex')
+    await wait(300)
+    type('exa')
+    await wait(300)
+    newer.resolve({ tracks: [], albums: [], playlists: [MIX] })
+    await settle()
+    older.resolve({ tracks: [SONG], albums: [], playlists: [] })
+    await settle()
+    expect(sections()).toEqual([['Playlists', ['Example Mix']]])
+
+    const late = deferred()
+    api.searchSpotify.mockReturnValueOnce(late.promise)
+    type('exam')
+    await wait(300)
+    type('e') // too short: whatever 'exam' finds is no longer wanted
+    late.resolve({ tracks: [SONG], albums: [], playlists: [] })
+    await settle()
+    expect(sections()).toEqual([])
+    expect(text(panel('Search'))).not.toContain('Searching…')
+  })
+
+  test('Enter searches at once', async () => {
+    render()
+    await open('Search')
+    type('demo')
+    box().form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await settle()
+    expect(api.searchSpotify).toHaveBeenCalledExactlyOnceWith('demo')
+    await wait(300)
+    expect(api.searchSpotify).toHaveBeenCalledOnce()
+  })
+
+  test('a search that fails says why; Try again searches again', async () => {
+    api.searchSpotify.mockRejectedValueOnce(new ApiError(503, 'spotify_busy'))
+    api.searchSpotify.mockResolvedValueOnce({ tracks: [], albums: [ALBUM], playlists: [] })
+    render()
+    await open('Search')
+    type('demo')
+    await wait(300)
+    await settle()
+    expect(text(panel('Search'))).toContain("Spotify isn't answering just now")
+    click(button(panel('Search'), 'Try again'))
+    await settle()
+    expect(api.searchSpotify).toHaveBeenLastCalledWith('demo')
+    expect(sections()).toEqual([['Albums', ['Demo Album']]])
+  })
+
+  test('a search refused for want of a sign-in: the pointer to Settings', async () => {
+    api.searchSpotify.mockRejectedValue(new ApiError(409, 'spotify_not_connected'))
+    render()
+    await open('Search')
+    type('demo')
+    await wait(300)
+    await settle()
+    expect(text()).toContain("Spotify isn't connected.")
+    expect(target.querySelector('[role=tablist]')).toBeNull()
+  })
+
+  test('a result plays like any tile, and has a ⋯ menu', async () => {
+    api.searchSpotify.mockResolvedValue({ tracks: [SONG], albums: [ALBUM], playlists: [] })
+    render()
+    await open('Search')
+    type('demo')
+    await wait(300)
+    await settle()
+    click(more(panel('Search'), 'Demo Song 1'))
+    click(button(menu(panel('Search'), 'Demo Song 1'), 'Play next'))
+    await settle()
+    expect(api.playSpotify).toHaveBeenLastCalledWith('LR', SONG.uri, 'next')
+    click(tile(panel('Search'), 'Demo Album'))
+    await settle()
+    expect(api.playSpotify).toHaveBeenLastCalledWith('LR', ALBUM.uri, 'replace')
+    expect(location.hash).toBe('#/')
+  })
+
+  test('a search still waiting when the page goes asks nothing', async () => {
+    render()
+    await open('Search')
+    type('demo')
+    leave()
+    await wait(1000)
+    expect(api.searchSpotify).not.toHaveBeenCalled()
+  })
+})

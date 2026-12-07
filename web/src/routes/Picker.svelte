@@ -1,6 +1,7 @@
 <script>
-  // What to play on the group `coord` leads: its Sonos Favorites, or the hub's radio stations.
-  // A tap plays the tile on the group and goes back to Rooms.
+  // What to play on the group `coord` leads: its Sonos Favorites, the hub's radio stations, or
+  // Spotify (SpotifyTab, read only once its tab is opened). A tap plays the tile on the group and
+  // goes back to Rooms.
   import { onMount } from 'svelte'
   import * as api from '../lib/api.js'
   import { errorText } from '../lib/format.js'
@@ -10,10 +11,11 @@
   import Art from './Art.svelte'
   import GroupGate from './GroupGate.svelte'
   import LoadError from './LoadError.svelte'
+  import SpotifyTab from './SpotifyTab.svelte'
 
   let { live, coord } = $props()
 
-  // Each tab's tiles are {id, title, art}.
+  // Each tab's tiles are {id, title, art}; Spotify's tab is a page of its own.
   const TABS = [
     {
       id: 'favorites',
@@ -31,12 +33,14 @@
         (await api.getStations()).map((s) => ({ id: s.id, title: s.name, art: s.logo_url })),
       play: (id) => api.playStation(coord, id),
     },
+    { id: 'spotify', label: 'Spotify' },
   ]
 
   let selected = $state('favorites')
   let tiles = $state({}) // tab id -> its tiles, once loaded
   let failed = $state({}) // tab id -> why it did not load
   let starting = $state(null) // `${tab}:${tile}` of the play under way
+  let spotifyOpened = $state(false) // kept once opened, so its lists stay read
   const mounted = trackMounted()
 
   async function load(tab) {
@@ -49,8 +53,13 @@
   }
 
   onMount(() => {
-    for (const tab of TABS) load(tab)
+    for (const tab of TABS) if (tab.load) load(tab)
   })
+
+  function select(tab) {
+    selected = tab.id
+    if (tab.id === 'spotify') spotifyOpened = true
+  }
 
   async function start(tab, tile) {
     if (starting) return // one at a time: the first tap wins
@@ -81,7 +90,7 @@
           id="tab-{tab.id}"
           aria-controls="panel-{tab.id}"
           aria-selected={selected === tab.id}
-          onclick={() => (selected = tab.id)}
+          onclick={() => select(tab)}
         >
           {tab.label}
         </button>
@@ -96,7 +105,10 @@
         aria-labelledby="tab-{tab.id}"
         hidden={selected !== tab.id}
       >
-        {#if failed[tab.id]}
+        {#if tab.id === 'spotify'}
+          <!-- The coordinator, first of the group's rooms, has the queue a choice is added to. -->
+          {#if spotifyOpened}<SpotifyTab {coord} room={card.rooms[0].name} />{/if}
+        {:else if failed[tab.id]}
           <LoadError text={failed[tab.id]} onretry={() => load(tab)} />
         {:else if !tiles[tab.id]}
           <p class="note">Loading…</p>
@@ -144,8 +156,8 @@
 
   .tabs {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    max-width: 360px;
+    grid-template-columns: 1fr 1fr 1fr;
+    max-width: 420px;
     margin-bottom: 16px;
     padding: 4px;
     border-radius: 12px;

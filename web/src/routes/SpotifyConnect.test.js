@@ -250,15 +250,129 @@ describe('connect', () => {
       .mockRejectedValueOnce(new ApiError(0, 'network'))
       .mockRejectedValueOnce(new TypeError('a bug'))
     await render()
+    const pages = [] // the card's markup after each try: no attribute or text may hold it
     for (let i = 0; i < 4; i += 1) {
       await pasteAndFinish(PASTED)
       toasts.push(toast())
       if (box()) toasts.push(problem().textContent)
+      pages.push(target.innerHTML)
     }
     expect(box()).toBeNull() // the fourth went through
     const said = [...toasts, ...show.mock.calls.flat(), ...logged.flatMap((s) => s.mock.calls)]
     expect(said.map(String).filter((s) => s.includes(SECRET))).toEqual([])
+    expect(pages.filter((html) => html.includes(SECRET))).toEqual([])
     expect(text()).not.toContain(SECRET)
+  })
+
+  test('a refused paste that ends after the page is gone is toasted, never the paste', async () => {
+    const show = vi.spyOn(appToast, 'show')
+    const completing = deferred()
+    api.spotifyComplete.mockReturnValue(completing.promise)
+    await render()
+    click(button('Reconnect'))
+    await settle()
+    type(box(), PASTED)
+    click(button('Finish connecting'))
+    leave()
+    completing.reject(new ApiError(422, 'spotify_login', null, null, STALE))
+    await settle()
+    expect(toast()).toBe(STALE)
+    expect(show.mock.calls.flat().filter((s) => String(s).includes(SECRET))).toEqual([])
+  })
+
+  test('a refusal for a sign-in that was dropped leaves the newer one alone', async () => {
+    const first = deferred()
+    api.spotifyComplete.mockReturnValueOnce(first.promise)
+    await render()
+    click(button('Reconnect'))
+    await settle()
+    type(box(), PASTED)
+    click(button('Finish connecting'))
+    click(button('Cancel'))
+    api.spotifyLogin.mockResolvedValue({ url: `${CONSENT}-two` })
+    click(button('Reconnect'))
+    await settle()
+    expect(document.activeElement).toBe(link())
+
+    first.reject(new ApiError(422, 'spotify_login', null, null, STALE))
+    await settle()
+    expect(box().getAttribute('aria-invalid')).toBe('false')
+    expect(text()).not.toContain(STALE)
+    expect(toast()).toBe('')
+    expect(document.activeElement).toBe(link()) // not taken by the box
+
+    // The newer sign-in isn't held up by the older one's request.
+    expect(button('Finish connecting').getAttribute('aria-disabled')).toBe('false')
+    await pasteAndFinish(PASTED)
+    expect(api.spotifyComplete).toHaveBeenCalledTimes(2)
+    expect(box()).toBeNull()
+  })
+
+  test('the newer sign-in can finish while a dropped one is still waiting', async () => {
+    const first = deferred()
+    api.spotifyComplete.mockReturnValueOnce(first.promise)
+    await render()
+    click(button('Reconnect'))
+    await settle()
+    type(box(), PASTED)
+    click(button('Finish connecting'))
+    click(button('Cancel'))
+    click(button('Reconnect'))
+    await settle()
+    expect(button('Finish connecting').getAttribute('aria-disabled')).toBe('false')
+    await pasteAndFinish(PASTED)
+    expect(api.spotifyComplete).toHaveBeenCalledTimes(2)
+    expect(box()).toBeNull()
+    first.reject(new ApiError(422, 'spotify_login', null, null, STALE))
+    await settle()
+    expect(text()).not.toContain(STALE)
+  })
+
+  test("a dropped sign-in's reply leaves the newer Finish busy", async () => {
+    const first = deferred()
+    const second = deferred()
+    api.spotifyComplete.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    await render()
+    click(button('Reconnect'))
+    await settle()
+    type(box(), PASTED)
+    click(button('Finish connecting'))
+    click(button('Cancel'))
+    click(button('Reconnect'))
+    await settle()
+    type(box(), PASTED)
+    click(button('Finish connecting'))
+    first.reject(new ApiError(0, 'network'))
+    await settle()
+    expect(button('Finish connecting').getAttribute('aria-disabled')).toBe('true')
+    click(button('Finish connecting'))
+    expect(api.spotifyComplete).toHaveBeenCalledTimes(2)
+    second.resolve({ display_name: 'Demo User' })
+    await settle()
+    expect(box()).toBeNull()
+  })
+
+  test('a sign-in that was dropped but went through: said, and the status re-read', async () => {
+    const first = deferred()
+    api.spotifyComplete.mockReturnValueOnce(first.promise)
+    api.getSpotifyStatus.mockResolvedValue(SIGNED_OUT)
+    await render()
+    click(button('Connect'))
+    await settle()
+    type(box(), PASTED)
+    click(button('Finish connecting'))
+    click(button('Cancel'))
+    click(button('Connect'))
+    await settle()
+    type(box(), 'half a paste')
+
+    api.getSpotifyStatus.mockResolvedValue(connected())
+    first.resolve({ display_name: 'Demo User' })
+    await settle()
+    expect(toast()).toBe('Connected as Demo User') // it's true: the hub is signed in
+    expect(text()).toContain('Connected as Demo User · reconnect by')
+    expect(box().value).toBe('half a paste') // the newer steps are the user's to close
+    expect(document.activeElement).toBe(link()) // not moved to Reconnect
   })
 
   test('Cancel closes the steps and empties the box; focus goes back to the button', async () => {
@@ -341,10 +455,10 @@ describe('connect', () => {
     click(button('Finish connecting'))
     leave()
     const focus = vi.spyOn(HTMLElement.prototype, 'focus')
-    completing.reject(new ApiError(422, 'spotify_login', null, null, STALE))
+    completing.reject(new ApiError(0, 'network'))
     await settle()
     expect(focus).not.toHaveBeenCalled()
-    expect(toast()).toBe('')
+    expect(toast()).toBe("Can't reach the hub") // no field to show it on
   })
 
   test('a Connect that ends after the page is gone focuses nothing', async () => {

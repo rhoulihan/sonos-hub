@@ -105,3 +105,14 @@ export const getSpotifyStatus = () => call('GET', '/api/spotify/status')
 export const spotifyLogin = () => call('POST', '/api/spotify/login')
 export const spotifyComplete = (pasted) => call('POST', '/api/spotify/complete', { pasted })
 export const spotifyLogout = () => call('POST', '/api/spotify/logout')
+
+// Spotify's library. A list ('recent', 'playlists', 'albums' or 'liked') resolves to a page,
+// {items, next_offset}: next_offset is where the next page starts, or null on the last (Recent
+// is one page). An item is {uri, kind, title, subtitle, art_url}. A search resolves to {tracks,
+// albums, playlists}, up to 10 items each. playSpotify plays a Spotify URI, or 'liked' (Liked
+// Songs), on a group: mode 'replace' (in place of the queue), 'next' or 'end' (queued).
+export const getSpotifyList = (list, offset = 0) =>
+  call('GET', path`/api/spotify/${list}` + (offset ? `?offset=${offset}` : ''))
+export const searchSpotify = (q) => call('GET', `/api/spotify/search?q=${encodeURIComponent(q)}`)
+export const playSpotify = (coord, uri, mode) =>
+  call('POST', path`/api/groups/${coord}/spotify`, { uri, mode })

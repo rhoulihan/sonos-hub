@@ -296,6 +296,84 @@ test.describe('music picker', () => {
   })
 })
 
+test.describe('spotify picker', () => {
+  // The FAKE hub is signed in to Spotify as "Demo User", with a placeholder library: playlists
+  // such as Example Mix, albums such as Demo Album, and 75 liked songs (two pages).
+  const spotify = async (page, coordinator) => {
+    await card(page, coordinator).getByRole('link', { name: 'Music' }).click()
+    await page.getByRole('tab', { name: 'Spotify' }).click()
+  }
+  const list = (page, name) => page.getByRole('tabpanel', { name, exact: true })
+  // A tile's name is its title then its subtitle; its ⋯ button's starts "More options for".
+  const tile = (scope, title) => scope.getByRole('button', { name: new RegExp(`^${title}\\b`) })
+
+  test('a playlist plays on the group, then back to Rooms', async ({ page, hub }) => {
+    await spotify(page, 'Living Room')
+    await expect(list(page, 'Recent')).toContainText('Example Mix') // the first list shown
+    await page.getByRole('tab', { name: 'Playlists' }).click()
+    await tile(list(page, 'Playlists'), 'Morning Demo').click()
+
+    await expect(page).toHaveURL(/#\/$/)
+    await expect(card(page, 'Living Room')).toContainText('Morning Demo')
+    expect((await hub.groupOf('Den')).transport).toBe('PLAYING')
+    expect((await hub.groupOf('Patio')).transport).toBe('STOPPED')
+  })
+
+  test('Play next queues an album after the song playing, says so, and stays', async ({
+    page,
+    hub,
+  }) => {
+    const patio = await hub.room('Patio')
+    await spotify(page, 'Patio')
+    await page.getByRole('tab', { name: 'Albums' }).click()
+    const albums = list(page, 'Albums')
+    const more = button(albums, 'More options for Demo Album')
+    await more.click()
+    await button(albums.getByRole('group', { name: 'Demo Album' }), 'Play next').click()
+
+    await expect(page.getByRole('status')).toHaveText("Added to Patio's queue")
+    await expect(page).toHaveURL(/#\/pick\//)
+    await expect(more).toBeFocused()
+    await expect(albums.getByRole('group')).toHaveCount(0)
+    const queue = await hub.request('GET', `/api/groups/${patio.uuid}/queue`)
+    expect(queue.map((item) => item.title)).toEqual(['Demo Album'])
+    expect((await hub.groupOf('Patio')).transport).toBe('STOPPED') // queued, not played
+  })
+
+  test('search finds by kind, and a result plays', async ({ page }) => {
+    await spotify(page, 'Patio')
+    await page.getByRole('tab', { name: 'Search' }).click()
+    const search = list(page, 'Search')
+    await search.getByLabel('Search Spotify').fill('sessions')
+    await expect(search.getByRole('heading')).toHaveText(['Albums'])
+    await tile(search, 'Placeholder Sessions').click()
+    await expect(page).toHaveURL(/#\/$/)
+    await expect(card(page, 'Patio')).toContainText('Placeholder Sessions')
+  })
+
+  test('Liked: Play Liked Songs first, and Load more shows the rest', async ({ page }) => {
+    await spotify(page, 'Patio')
+    await page.getByRole('tab', { name: 'Liked' }).click()
+    const liked = list(page, 'Liked').getByRole('listitem')
+    await expect(liked).toHaveCount(1 + 50)
+    await expect(liked.first()).toContainText('Play Liked Songs')
+    await button(list(page, 'Liked'), 'Load more').click()
+    await expect(liked).toHaveCount(1 + 75)
+    await expect(liked.last()).toContainText('Demo Song 75')
+    await expect(button(list(page, 'Liked'), 'Load more')).toHaveCount(0)
+  })
+
+  test('signed out of Spotify: a pointer to Settings, not an error', async ({ page, hub }) => {
+    await hub.request('POST', '/api/spotify/logout')
+    await spotify(page, 'Living Room')
+    const music = page.getByRole('tabpanel', { name: 'Spotify' })
+    await expect(music).toContainText("Spotify isn't connected.")
+    await expect(music.getByRole('tab')).toHaveCount(0)
+    await music.getByRole('link', { name: 'Connect it in Settings' }).click()
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused()
+  })
+})
+
 test.describe('queue', () => {
   // The FAKE hub's queues start empty and the public API cannot fill one, so the first GET of
   // Patio's queue is answered here; everything after it goes to the hub.

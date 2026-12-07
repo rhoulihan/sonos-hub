@@ -89,6 +89,17 @@ test.describe('phone', () => {
     await shoot(page, 'picker.png')
   })
 
+  test('spotify picker', async ({ page, hub }) => {
+    await liven(hub)
+    await rooms(page)
+    await card(page, 'Living Room').getByRole('link', { name: 'Music' }).click()
+    await page.getByRole('tab', { name: 'Spotify' }).click()
+    // The FAKE hub's placeholder library: no art, so each tile shows its glyph.
+    const recent = page.getByRole('tabpanel', { name: 'Recent' })
+    await expect(recent.getByRole('listitem')).toHaveCount(6)
+    await shoot(page, 'spotify-picker.png')
+  })
+
   test('queue', async ({ page, hub }) => {
     const { 'Living Room': living } = await liven(hub)
     let served = false

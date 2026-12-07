@@ -162,6 +162,17 @@ const routes = [
     { pasted: 'http://127.0.0.1:8888/callback?code=c&state=s' },
   ],
   ['spotifyLogout', [], 'POST', '/api/spotify/logout'],
+  ['getSpotifyList', ['recent'], 'GET', '/api/spotify/recent'],
+  ['getSpotifyList', ['playlists', 0], 'GET', '/api/spotify/playlists'],
+  ['getSpotifyList', ['liked', 50], 'GET', '/api/spotify/liked?offset=50'],
+  ['searchSpotify', ['jazz & blues'], 'GET', '/api/spotify/search?q=jazz%20%26%20blues'],
+  [
+    'playSpotify',
+    ['R1', 'spotify:playlist:example', 'next'],
+    'POST',
+    '/api/groups/R1/spotify',
+    { uri: 'spotify:playlist:example', mode: 'next' },
+  ],
 ]
 
 describe('route helpers', () => {
