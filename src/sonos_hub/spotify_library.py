@@ -5,9 +5,12 @@ albums and liked songs, a search of at most 10 of each kind, and a playlist's or
 art. Never a playlist's tracks: Development Mode refuses them for playlists the owner doesn't own,
 and the speakers don't need them, as they expand a playlist or album from its URI.
 
-Every call refreshes a refused (401) access token once, and waits out one rate limit (429) of up
-to 5 s. A token refused again raises SpotifyNotConnected; a longer or second rate limit, a failure
-(5xx), an unexpected reply or no connection raises SpotifyBusy.
+Every call refreshes a refused (401) access token once, and waits out one rate limit (429) whose
+Retry-After is 5 s or less. A token refused again raises SpotifyNotConnected. A second rate
+limit, one longer than 5 s or without a Retry-After (not waited: asking again sooner than told
+would only be refused again), a failure (5xx) or no connection raises SpotifyBusy. A 403 (the app
+owner's Premium lapsed, the account not on the app's user list, a Development Mode limit) raises
+SpotifyForbidden, and any other unexpected reply SpotifyError.
 """
 
 import logging
@@ -20,7 +23,12 @@ import httpx
 
 from sonos_hub.model import SpotifyItem, SpotifyKind
 from sonos_hub.spotify_auth import SpotifyAuth
-from sonos_hub.spotify_errors import SpotifyBusy, SpotifyNotConnected
+from sonos_hub.spotify_errors import (
+    SpotifyBusy,
+    SpotifyError,
+    SpotifyForbidden,
+    SpotifyNotConnected,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -201,7 +209,8 @@ class SpotifyLibrary:
 
 
 def _retry_after(reply: httpx.Response) -> float | None:
-    """The seconds a 429 says to wait, if it says and they are 5 or fewer."""
+    """The seconds a 429 says to wait, if it says and they are 5 or fewer; None means don't
+    wait (a longer wait would hold the user up, and asking sooner would be refused again)."""
     try:
         wait = float(reply.headers["Retry-After"])
     except (KeyError, ValueError):
@@ -210,17 +219,22 @@ def _retry_after(reply: httpx.Response) -> float | None:
 
 
 def _body(reply: httpx.Response, path: str) -> dict[str, Any]:
-    """A 200 reply's JSON object; SpotifyBusy for any other reply."""
+    """A 200 reply's JSON object. SpotifyForbidden for a 403, SpotifyError for anything else.
+
+    (_call has already raised for a 401, 429 or 5xx.)
+    """
     if reply.status_code != 200:
         _LOG.warning("Spotify answered %d for %s", reply.status_code, path)
-        raise SpotifyBusy(f"Spotify answered {reply.status_code}")
+        if reply.status_code == 403:
+            raise SpotifyForbidden
+        raise SpotifyError(f"Spotify answered {reply.status_code}")
     try:
         body = reply.json()
     except ValueError:
         body = None
     if not isinstance(body, dict):
         _LOG.warning("Spotify's reply for %s couldn't be read", path)
-        raise SpotifyBusy("Spotify's reply couldn't be read")
+        raise SpotifyError("Spotify's reply couldn't be read")
     return body
 
 

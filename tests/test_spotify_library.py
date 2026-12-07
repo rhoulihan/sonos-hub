@@ -10,7 +10,14 @@ import pytest
 
 from sonos_hub.model import SpotifyItem
 from sonos_hub.spotify_auth import TOKEN_URL, SpotifyAuth
-from sonos_hub.spotify_errors import SpotifyBusy, SpotifyNotConnected
+from sonos_hub.spotify_errors import (
+    SpotifyBusy,
+    SpotifyError,
+    SpotifyForbidden,
+    SpotifyLoginError,
+    SpotifyNotConfigured,
+    SpotifyNotConnected,
+)
 from sonos_hub.spotify_library import API_URL, SpotifyLibrary
 from sonos_hub.store import SpotifyAuthRow
 
@@ -572,18 +579,57 @@ def test_spotify_unreachable_is_busy(library, api):
 
 
 @pytest.mark.parametrize(
+    "call",
+    [
+        lambda library: library.recent(),
+        lambda library: library.playlists(),
+        lambda library: library.albums(),
+        lambda library: library.liked(),
+        lambda library: library.liked_uris(),
+        lambda library: library.search("example"),
+    ],
+    ids=["recent", "playlists", "albums", "liked", "liked_uris", "search"],
+)
+def test_spotify_refusing_the_hub_is_forbidden(library, api, call):
+    # The app owner's Premium has lapsed, the account isn't on the app's user list, or
+    # Development Mode doesn't allow the call: connecting again won't help.
+    api.ahead = [_status(403, "Check settings on developer.spotify.com/dashboard")]
+    with pytest.raises(SpotifyForbidden):
+        call(library)
+    assert len(api.requests) == 1
+
+
+@pytest.mark.parametrize(
     "reply",
     [
+        _status(400, "Bad request"),
+        _status(404, "Resource not found"),
         httpx.Response(200, text="<html>Example error page</html>"),
         httpx.Response(200, json=["not", "an", "object"]),
-        httpx.Response(400, json={"error": {"status": 400, "message": "Bad request"}}),
     ],
-    ids=["not-json", "not-an-object", "unexpected-status"],
+    ids=["400", "404", "not-json", "not-an-object"],
 )
-def test_an_unexpected_reply_is_busy(library, api, reply):
+def test_an_unexpected_reply_is_a_spotify_error_not_busy(library, api, reply):
     api.ahead = [reply]
-    with pytest.raises(SpotifyBusy):
+    with pytest.raises(SpotifyError) as exc:
         library.playlists()
+    assert type(exc.value) is SpotifyError  # not SpotifyBusy: trying later won't help
+    assert len(api.requests) == 1
+
+
+def test_an_unexpected_reply_to_a_context_lookup_is_a_spotify_error(library, api):
+    api.answers["/albums/examplealbum0000000001"] = _status(400, "Invalid base62 id")
+    with pytest.raises(SpotifyError) as exc:
+        library.recent()
+    assert type(exc.value) is SpotifyError
+
+
+@pytest.mark.parametrize(
+    "error",
+    [SpotifyNotConfigured, SpotifyNotConnected, SpotifyLoginError, SpotifyBusy, SpotifyForbidden],
+)
+def test_every_spotify_error_is_a_spotify_error(error):
+    assert issubclass(error, SpotifyError)
 
 
 # -- secrets -------------------------------------------------------------------------------------
@@ -609,6 +655,10 @@ def test_no_access_token_is_ever_logged_or_in_an_error(library, api, caplog):
     failing(library.albums)
     api.ahead = [unreachable]
     failing(library.liked)
+    api.ahead = [_status(403)]
+    failing(library.liked)
+    api.ahead = [_status(400)]
+    failing(library.liked)
     api.accepting = False
     failing(lambda: library.search("example"))
 
@@ -620,3 +670,9 @@ def test_no_access_token_is_ever_logged_or_in_an_error(library, api, caplog):
             for told in (error, error.__cause__):
                 assert secret not in str(told) and secret not in repr(told)
     assert any(error.__cause__ is not None for error in errors)
+    assert {type(error) for error in errors} == {
+        SpotifyBusy,
+        SpotifyForbidden,
+        SpotifyError,
+        SpotifyNotConnected,
+    }
