@@ -16,6 +16,7 @@ from soco.groups import ZoneGroup
 
 from sonos_hub import soco_library
 from sonos_hub.gateway import NotSupported, SpeakerUnreachable, UnknownRoom
+from sonos_hub.log_limit import LimitedWarnings
 from sonos_hub.model import Favorite, Group, QueueItem, Room, SystemState, Track, Transport
 from sonos_hub.soco_events import EventSubscriptions
 
@@ -27,6 +28,8 @@ REQUEST_TIMEOUT = 3  # seconds per speaker request, so an unplugged speaker fail
 DOWN_S = 30
 # requests' RequestException (timeouts, refused connections, HTTP errors) is an OSError.
 _SPEAKER_ERRORS = (OSError, SoCoException)
+# A speaker that did not answer: only these make a snapshot leave it alone for a while.
+_NETWORK_ERRORS = (OSError,)
 # A speaker that answers but refuses the action: a UPnP fault, or HTTP 405.
 _REFUSALS = (SoCoUPnPException, NotSupportedException)
 # The arguments SoCo's play(), pause(), next() and previous() send.
@@ -198,6 +201,7 @@ class SocoGateway:
         self._generation = 0  # counts load()s, so a snapshot begun before one is not kept
         self._latest: SystemState | None = None
         self._down = _DownSpeakers(clock)
+        self._warnings = LimitedWarnings(_LOG, clock)
         self._events = EventSubscriptions(event_port)
 
     def load(self, speakers: list[tuple[str, str]]) -> None:
@@ -211,7 +215,8 @@ class SocoGateway:
         with self._lock:
             ips = list(self._loaded.values())
             generation = self._generation
-        speakers, groups = _Reading(self._known_speakers(), self._down).read(ips)
+        reading = _Reading(self._known_speakers(), self._down, self._warnings)
+        speakers, groups = reading.read(ips)
         state = build_state(speakers, groups)
         with self._lock:
             current = generation == self._generation  # else a load() came in while this one read
@@ -407,14 +412,22 @@ class _DownSpeakers:
 class _Reading:
     """The network reads behind one snapshot.
 
-    A speaker that is down is not asked; one that fails becomes down, for the rest of this
-    reading and the next DOWN_S seconds. So an unreachable speaker costs one REQUEST_TIMEOUT per
-    DOWN_S, not one per snapshot.
+    A speaker that is down is not asked; one that does not answer becomes down, for the rest of
+    this reading and the next DOWN_S seconds. So an unreachable speaker costs one REQUEST_TIMEOUT
+    per DOWN_S, not one per snapshot. A speaker whose reply can't be read answered all the same:
+    its room stays online, with what could not be read left unknown.
     """
 
-    def __init__(self, known_rows: list[tuple[str, str, str, str]], down: _DownSpeakers) -> None:
+    def __init__(
+        self,
+        known_rows: list[tuple[str, str, str, str]],
+        down: _DownSpeakers,
+        warnings: LimitedWarnings,
+    ) -> None:
         self._known = {uuid: (ip, name, model) for uuid, ip, name, model in known_rows}
+        self._names = {ip: name for ip, name, _ in self._known.values()}
         self._down = down
+        self._warnings = warnings
 
     def read(self, loaded_ips: list[str]) -> tuple[list[RawSpeaker], list[RawGroup]]:
         topology = self._topology(loaded_ips)
@@ -430,14 +443,15 @@ class _Reading:
     def _topology(self, ips: list[str]) -> list[TopologyGroup]:
         """The zone groups, from the first loaded speaker that answers; [] if none does."""
         for ip in ips:
-            groups = self._attempt(ip, _read_topology)
+            groups = self._attempt(self._names.get(ip, ip), ip, _read_topology)
             if groups is not None:
                 return groups
         return []
 
     def _group(self, group: TopologyGroup) -> RawGroup:
-        ip = next((m.ip for m in group.members if m.uuid == group.coordinator_uuid), None)
-        reading = self._attempt(ip, _read_group, group.coordinator_uuid)
+        leader = next((m for m in group.members if m.uuid == group.coordinator_uuid), None)
+        name, ip = (leader.name, leader.ip) if leader else (group.coordinator_uuid, None)
+        reading = self._attempt(name, ip, _read_group, group.coordinator_uuid)
         transport, track_info, media_info, volume = reading or _idle()
         member_uuids = [m.uuid for m in group.members]
         return RawGroup(
@@ -448,7 +462,7 @@ class _Reading:
         cached_model = self._known.get(m.uuid, ("", "", ""))[2]
         if not m.is_visible:  # only folded into its partner's room, so never read
             return RawSpeaker(m.uuid, m.ip, m.name, cached_model, 0, False, False, True)
-        reading = self._attempt(m.ip, _read_speaker)
+        reading = self._attempt(m.name, m.ip, _read_speaker, unreadable=(0, False, cached_model))
         if reading is None:
             return _offline(m.uuid, m.ip, m.name, cached_model, is_visible=True)
         volume, muted, model = reading
@@ -481,16 +495,31 @@ class _Reading:
             groups.append(RawGroup(uuids[0], uuids, *_idle()))
         return speakers, groups
 
-    def _attempt[T](self, ip: str | None, read: Callable[..., T], *args: object) -> T | None:
-        """`read(SoCo(ip), *args)`, or None if the IP is empty or its speaker is down."""
+    def _attempt[T](
+        self,
+        room: str,
+        ip: str | None,
+        read: Callable[..., T],
+        *args: object,
+        unreadable: T | None = None,
+    ) -> T | None:
+        """`read(SoCo(ip), *args)`; None if the IP is empty, or its speaker is down or does not
+        answer. A reply that can't be read gives `unreadable`, and a (rate-limited) warning."""
         if not ip or self._down.is_down(ip):
             return None
         try:
             result = read(SoCo(ip), *args)
-        except _SPEAKER_ERRORS as e:
+        except _NETWORK_ERRORS as e:
             _LOG.info("speaker at %s did not answer: %s", ip, e)
             self._down.failed(ip)
             return None
+        # Broad: SoCo parses as it reads, and its parsers raise ParseError, KeyError, ValueError
+        # or SoCoException. One such reply must not stop the reading of the whole house.
+        except Exception as e:  # noqa: BLE001
+            self._warnings.warning(
+                room, "unreadable", "%s sent a reply the hub couldn't read: %r", room, e, error=e
+            )
+            result = unreadable
         self._down.answered(ip)
         return result
 
@@ -521,7 +550,7 @@ def _read_topology(zone: SoCo) -> list[TopologyGroup]:
     response = zone.zoneGroupTopology.GetZoneGroupState([])
     try:
         return parse_zone_group_state(response["ZoneGroupState"])
-    except (ET.ParseError, KeyError) as e:  # a malformed reply counts as no answer
+    except (ET.ParseError, KeyError) as e:  # a malformed reply: the next speaker is asked
         raise SoCoException(f"malformed zone group state: {e!r}") from e
 
 

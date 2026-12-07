@@ -2,6 +2,7 @@
 
 import sqlite3
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 
 import pytest
@@ -102,6 +103,21 @@ def test_failed_refresh_does_not_mask_the_503(client, ids, fake, monkeypatch, ca
     r = client.post(f"/api/groups/{ids['Patio']}/play")
     assert (r.status_code, r.json()) == (503, {"error": "unreachable", "room": "Patio"})
     assert "snapshot failed" in caplog.text
+
+
+def test_a_refresh_that_fails_after_a_command_does_not_fail_the_command(
+    client, ids, fake, monkeypatch, caplog
+):
+    """The command reached the speaker: its 204 stands even if the state can't be read."""
+
+    def unreadable():
+        raise ET.ParseError("not well-formed (invalid token): line 1, column 0")
+
+    monkeypatch.setattr(fake, "snapshot", unreadable)
+    r = client.post(f"/api/rooms/{ids['Patio']}/volume", json={"volume": 30})
+    assert (r.status_code, r.content) == (204, b"")
+    assert fake.calls == [("set_volume", ids["Patio"], 30)]
+    assert "not well-formed" in caplog.text
 
 
 # -- lifespan ----------------------------------------------------------------------------------

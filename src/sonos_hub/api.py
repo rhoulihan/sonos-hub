@@ -140,6 +140,13 @@ def create_app(
     def hub() -> StateHub:
         return app.state.hub
 
+    async def refresh(after: str) -> None:
+        """Refresh the state; a failure is only logged, since what the caller did stands."""
+        try:
+            await hub().refresh()
+        except Exception:  # noqa: BLE001
+            _LOG.exception("state refresh after %s failed", after)
+
     async def call[T](action: Callable[..., T], *args: object) -> T:
         """Run a gateway call in the threadpool; its 503 comes with the room shown offline.
 
@@ -150,16 +157,16 @@ def create_app(
             return await run_in_threadpool(action, *args)
         except SpeakerUnreachable:
             # The gateway now holds the speaker down, so this reading skips it and is quick.
-            try:
-                await hub().refresh()
-            except Exception:  # noqa: BLE001 -- the 503 matters more than a fresh state
-                _LOG.exception("state refresh after an unreachable room failed")
+            await refresh("an unreachable room")
             raise
 
     async def command(action: Callable[..., None], *args: object) -> None:
-        """Run a gateway command, then refresh, so the state is current even if no event comes."""
+        """Run a gateway command, then refresh, so the state is current even if no event comes.
+
+        The command has reached the speaker by then: a refresh that fails does not undo its 204.
+        """
         await call(action, *args)
-        await hub().refresh()
+        await refresh("a command")
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

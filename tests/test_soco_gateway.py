@@ -3,6 +3,7 @@ the down-speaker back-off and event subscriptions."""
 
 import asyncio
 import time
+import xml.etree.ElementTree as ET
 from functools import partial
 from types import SimpleNamespace
 
@@ -103,8 +104,9 @@ class FakeZone:
     """Stands in for soco.SoCo at one IP: the reads and commands SocoGateway makes, each recorded.
 
     While `online` is False every call raises ConnectTimeout, as SoCo does for an unplugged speaker.
-    A command named in `refuse` raises that exception instead, as a speaker's UPnP fault does;
-    `refuse["subscribe"]` fails every event subscription.
+    A call named in `refuse` (a command, or a read such as "GetPositionInfo") raises that exception
+    instead, as a speaker's UPnP fault or a reply SoCo can't parse does; `refuse["subscribe"]`
+    fails every event subscription.
     """
 
     def __init__(
@@ -145,6 +147,8 @@ class FakeZone:
         self.calls.append(action)
         if not self.online:
             raise ConnectTimeout(f"{action}: timed out")
+        if action in self.refuse:
+            raise self.refuse[action]
         return result
 
     def _subscribe(
@@ -159,8 +163,6 @@ class FakeZone:
 
     def _send(self, action: str, args: object):
         self._call(action, None)
-        if action in self.refuse:
-            raise self.refuse[action]
         self.sent.append((action, args))
         return True
 
@@ -364,13 +366,79 @@ def test_stereo_half_missing_from_topology_folds_into_its_room(network):
         _zgs((LIVING, f'<ZoneGroupMember UUID="{LIVING}" ZoneName="Living Room"/>')),  # no Location
     ],
 )
-def test_malformed_topology_counts_as_no_answer(network, bad_topology):
+def test_malformed_topology_is_read_from_the_next_speaker(network, bad_topology):
     gateway = _gateway(network)
     network[IP[LIVING]].topology = bad_topology
     state = gateway.snapshot()
-    assert network[IP[LIVING]].calls == ["GetZoneGroupState"]
-    assert not state.rooms[LIVING].online and state.rooms[DEN].online
+    assert network[IP[DEN]].calls[0] == "GetZoneGroupState"
+    assert state.rooms[LIVING].online and state.rooms[DEN].online  # it answered: not offline
     assert len(state.groups) == 2
+
+
+# -- replies the hub can't read ----------------------------------------------------------------
+# SoCo parses each reply as it reads it: a malformed one raises ParseError, KeyError, ValueError
+# or SoCoException. The speaker answered, so its room is not offline.
+
+UNREADABLE = [
+    ET.ParseError("not well-formed (invalid token): line 1, column 9"),
+    KeyError("CurrentVolume"),
+    ValueError("invalid literal for int() with base 10: ''"),
+    SoCoException("unparseable reply"),
+]
+
+
+@pytest.mark.parametrize("error", UNREADABLE, ids=lambda e: type(e).__name__)
+def test_unreadable_playback_leaves_the_room_online_and_its_group_idle(network, error):
+    gateway = _gateway(network)
+    network[IP[LIVING]].transport = "PLAYING"
+    network[IP[LIVING]].refuse["GetPositionInfo"] = error  # SoCo's get_current_track_info
+    state = gateway.snapshot()
+    assert state.rooms[LIVING].online and state.rooms[LIVING].volume == 20
+    assert state.groups[0] == Group(LIVING, (LIVING, DEN, KITCHEN), "STOPPED", Track(), 0)
+    assert state.groups[1].coordinator_uuid == PATIO  # the rest of the house is read as usual
+
+
+@pytest.mark.parametrize("error", UNREADABLE, ids=lambda e: type(e).__name__)
+def test_unreadable_volume_leaves_the_room_online(network, error):
+    gateway = _gateway(network)
+    network[IP[DEN]].refuse["GetVolume"] = error
+    state = gateway.snapshot()
+    assert state.rooms[DEN] == Room(
+        DEN, "Den", "Sonos Play:3", "192.168.1.22", 0, False, True, (DEN,)
+    )
+
+
+def test_a_speaker_with_an_unreadable_reply_is_not_left_alone(network):
+    clock = Clock()
+    gateway = _gateway(network, clock=clock)
+    living = network[IP[LIVING]]
+    living.refuse["GetPositionInfo"] = ET.ParseError("no element found")
+    gateway.snapshot()
+    living.calls.clear()
+    del living.refuse["GetPositionInfo"]
+    living.transport = "PLAYING"
+    state = gateway.snapshot()  # at once: no back-off
+    assert "GetPositionInfo" in living.calls
+    assert state.groups[0].transport == "PLAYING"
+
+
+def test_an_unreadable_reply_is_logged_once_with_its_traceback_then_rarely(network, caplog):
+    clock = Clock()
+    gateway = _gateway(network, clock=clock)
+    network[IP[LIVING]].refuse["GetPositionInfo"] = ET.ParseError("no element found")
+    gateway.snapshot()
+    [first] = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert "Living Room" in first.getMessage() and first.exc_info is not None
+    caplog.clear()
+    for _ in range(3):
+        gateway.snapshot()
+    clock.now += 599
+    gateway.snapshot()
+    assert _warnings(caplog) == []
+    clock.now += 1
+    gateway.snapshot()
+    [again] = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert "Living Room" in again.getMessage() and again.exc_info is None
 
 
 def test_member_without_an_address_is_offline_and_never_contacted(network):
