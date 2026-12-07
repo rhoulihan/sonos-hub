@@ -1,40 +1,180 @@
 # Sonos Hub
 
-A self-hosted control hub for Sonos S1 speakers: a FastAPI + SoCo backend (`src/sonos_hub`) and a
-Svelte web remote (`web/`), run as one Docker container on a machine on the home LAN.
+**A fast, self-hosted web remote for Sonos S1 systems.** One small Docker container on your home
+network replaces the day-to-day use of the Sonos S1 app: every phone, PC and TV browser gets a live
+view of every room, with play/pause, volume, grouping, Favorites, radio and the queue. No cloud, no
+accounts, no API keys.
 
-Settings are environment variables (prefix `SONOS_HUB_`), read from `.env`; see `.env.example`.
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+![Sonos S1](https://img.shields.io/badge/Sonos-S1-black)
+![Status: Plan 1 of 5](https://img.shields.io/badge/status-plan%201%20of%205-orange)
 
-## Run with Docker
+<p align="center">
+  <img src="docs/images/rooms-phone.png" alt="The Rooms screen on a phone: two group cards with now-playing, transport buttons and volume sliders" width="320">
+</p>
+
+---
+
+## Contents
+
+- [Why](#why)
+- [What it does](#what-it-does)
+- [Screenshots](#screenshots)
+- [How it works](#how-it-works)
+- [Quick start (Docker)](#quick-start-docker)
+- [Settings](#settings)
+- [A friendly address](#a-friendly-address)
+- [Deploy to a hub machine](#deploy-to-a-hub-machine)
+- [Security model](#security-model)
+- [Develop and test](#develop-and-test)
+- [Project layout](#project-layout)
+- [Limitations](#limitations)
+- [Credits and license](#credits-and-license)
+
+## Why
+
+The Sonos S1 app is slow to open, slow to reflect changes, and awkward for everyday tasks like
+"put the kitchen with the living room and turn it down". But every S1 speaker still runs a complete
+local control API on port 1400 — the same UPnP/SOAP interface the app uses — and pushes change
+events to anyone who subscribes.
+
+S1 is also a stable target: older players such as the Play:5 (gen 1) and Connect:Amp can never move to
+S2, and S1 and S2 can't share a system, so an S1 household stays S1. Sonos Hub builds on that local
+API with the excellent [SoCo](https://github.com/SoCo/SoCo) library and puts a quick, phone-friendly
+web app in front of it.
+
+## What it does
+
+**Today (Plan 1):**
+
+- **Live rooms and groups.** Every open screen updates within about half a second of any change — made
+  in this app, in the Sonos app, or on the speaker itself.
+- **Control.** Play/pause, previous/next, group volume, per-room volume and mute. Buttons answer the
+  moment you tap, and the hub re-reads the speakers right after every command.
+- **Grouping.** A per-group sheet with a checkbox for every room, plus **All rooms** in one tap.
+- **Music.** Your Sonos Favorites, your own list of internet radio stations (http or https), and the
+  queue — play from any track, reorder, remove, clear.
+- **Discover on demand.** Finds speakers by multicast, falls back to scanning your subnet, and
+  remembers them by their Sonos ID, so a speaker that changes IP address is still the same room.
+  Stereo pairs show as one room.
+- **Stays up.** Survives reboots of the hub machine and of speakers, unplugged speakers, flaky
+  Wi-Fi and phones that go to sleep. See [Finding speakers and staying up](#finding-speakers-and-staying-up).
+- **Safe on a shared network.** No accounts by design, but other web pages can't drive your speakers.
+  See [Security model](#security-model).
+
+**Roadmap:**
+
+| Plan | Adds |
+|---|---|
+| 2 | Schedules (e.g. a room on at 10:00 and off at sunset, quiet hours at night) and resuming what was playing after a restart |
+| 3 | Your Spotify library — playlists, Liked Songs, saved albums, recently played and search — playing directly on the speakers |
+| 4 | **PC channels:** stream any app's audio from a Windows PC to any room, several channels per PC |
+| 5 | A big-screen dashboard for a smart-TV browser |
+
+## Screenshots
+
+All screenshots come from the built-in demo mode (`SONOS_HUB_FAKE=true`), which simulates a
+four-room home, so you can try the app without any speakers.
+
+| Rooms | Grouping | Music | Queue |
+|---|---|---|---|
+| <img src="docs/images/rooms-phone.png" alt="Rooms" width="200"> | <img src="docs/images/group-sheet.png" alt="Group sheet" width="200"> | <img src="docs/images/picker.png" alt="Music picker" width="200"> | <img src="docs/images/queue.png" alt="Queue" width="200"> |
+
+| Settings and Discover | On a wider screen |
+|---|---|
+| <img src="docs/images/settings-discover.png" alt="Settings with Discover results" width="200"> | <img src="docs/images/rooms-desktop.png" alt="Rooms in two columns on a desktop browser" width="560"> |
+
+## How it works
+
+![Architecture: browsers talk to the hub's guarded REST API and WebSocket; the StateHub keeps one live model of the house through the SonosGateway; speakers answer SOAP on port 1400 and push UPnP events to port 1401](docs/images/architecture.svg)
+
+The hub is one Python process:
+
+- **SonosGateway** is the only code that talks to speakers. The real one wraps SoCo; a fake one
+  simulates a home for the demo mode and the test suites. Everything above it — the API, the live
+  state, the web app — is the same in both.
+- **StateHub** keeps a single model of the house: rooms, groups, what's playing, volumes. It rebuilds
+  it when a speaker sends an event, after every command, and every 60 seconds as a safety net. Bursts
+  of events collapse into one reading, and only real changes are sent out.
+- **The API** takes commands over REST and pushes the whole house to every browser over one
+  WebSocket. Browsers never ask speakers anything; they just render what the hub sends.
+- **SQLite** remembers speakers (by Sonos ID) and your radio stations.
+
+### A tap, end to end
+
+![Sequence of a tap: the button changes at once, the command goes to the speaker over SOAP, the speaker's UPnP event triggers a refresh, and the new state reaches every open screen](docs/images/tap-sequence.svg)
+
+After every command the hub reads the speakers again and pushes what they actually report, so no
+screen waits for an event. Speaker events carry everything else — a change made in the Sonos app or
+on a speaker's own buttons reaches every open screen in about 0.4 s on a typical home network.
+
+### Finding speakers and staying up
+
+![Discovery: multicast first, then a scan of port 1400 across the subnet, saved by Sonos ID. Recovery: cached speakers at start-up, a 30-second back-off for unreachable speakers, self-healing event subscriptions and browser reconnects](docs/images/discovery-and-recovery.svg)
+
+- **Discover** runs only when you press it. Known speakers are cached, so a restart doesn't scan.
+- **An unplugged speaker** shows as offline after one request that gets no answer within 3 seconds.
+  After that, ordinary refreshes skip it so it never slows down the rest of the house; the
+  once-a-minute check asks it again (no more than every 30 seconds) and brings it back when it
+  answers. A command sent straight to it is always tried.
+- **Event subscriptions heal themselves.** If a speaker reboots or a renewal fails, the hub
+  subscribes again on its next pass.
+- **Browsers reconnect.** The hub pings a screen whenever it has had nothing to send for 20 seconds;
+  a screen that hears nothing for 45 seconds, or wakes from sleep, reconnects — after 1, 2, 5 and
+  then every 10 seconds — and receives the whole house again.
+
+## Quick start (Docker)
+
+You need a machine that's always on (a mini PC, NAS or Raspberry Pi-class box) with Docker, on the
+**same network as the speakers**. The container uses host networking because speakers send their
+events straight to the hub.
 
 ```sh
+git clone https://github.com/rhoulihan/sonos-hub.git && cd sonos-hub
 cp .env.example .env          # set SONOS_HUB_SUBNET to your LAN, e.g. 192.168.1.0/24
 mkdir -p data                 # the SQLite cache; the container runs as uid 1000
 docker compose up -d --build
 docker compose ps             # STATUS shows (healthy) once /api/health answers
 ```
 
-The container runs as uid 1000, so `data/` must be writable by uid 1000. If your user has
-another uid (`id -u`), or Docker created `data/` as root, the hub can't open its database
-(`docker compose logs` says so): run `sudo chown 1000:1000 data`, then
-`docker compose restart`.
+Open `http://192.168.1.10:8080` (your hub machine's address), go to **Settings › Discover speakers**,
+and you're done.
 
-Open `http://192.168.1.10:8080` (the hub machine's address), then Settings › Discover speakers.
-The hub answers only to IP addresses, `localhost` and the host names listed in
-`SONOS_HUB_ALLOWED_HOSTS` (e.g. `hub.local`, to open `http://hub.local:8080`), and refuses
-commands sent by other web sites' pages.
-The container uses the host network: port `8080` (HTTP, `SONOS_HUB_PORT`) and `1401` (UPnP
-events from the speakers, `SONOS_HUB_EVENT_PORT`) must be free on the host.
+Ports `8080` (the web app, `SONOS_HUB_PORT`) and `1401` (speaker events, `SONOS_HUB_EVENT_PORT`) must
+be free on the host.
 
-### A friendly address (optional)
+The container runs as uid 1000, so `data/` must be writable by uid 1000. If your user has another uid
+(`id -u`), or Docker created `data/` as root, the hub can't open its database (`docker compose logs`
+says so): run `sudo chown 1000:1000 data`, then `docker compose restart`.
 
-To open the hub as `http://sonos` from phones and the TV:
+**Just want to look?** Run it in demo mode with no speakers at all:
+`SONOS_HUB_FAKE=true` in `.env`.
 
-1. On your router, give the hub machine a fixed DHCP address with a host name (most ASUS
-   routers: LAN › DHCP Server › Manually Assigned IP — MAC, `192.168.1.10`, host name `sonos`).
-   The router's DNS then answers `sonos` → `192.168.1.10`.
-2. DNS can't carry a port, so serve on port 80. The container runs as a normal user, so let
-   unprivileged processes bind it on the hub machine, then set the port and name:
+## Settings
+
+All settings are environment variables, read from `.env` (see `.env.example`). All are optional.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `SONOS_HUB_SUBNET` | `192.168.1.0/24` | Network scanned when multicast discovery finds nothing. IPv4, `/22` or smaller. |
+| `SONOS_HUB_PORT` | `8080` | Port for the web app and API. |
+| `SONOS_HUB_EVENT_PORT` | `1401` | Port speakers send their change events to. |
+| `SONOS_HUB_ALLOWED_HOSTS` | *(none)* | Host names the hub answers to besides IP addresses and `localhost`, comma-separated, e.g. `sonos`. |
+| `SONOS_HUB_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
+| `SONOS_HUB_FAKE` | `false` | Demo mode: a simulated four-room home, no network access. |
+| `SONOS_HUB_DB_PATH` | `/data/hub.db` | SQLite file. Only change it when running outside Docker. |
+| `SONOS_HUB_STATIC_DIR` | `web/dist` | Built web app. Only change it when running outside Docker. |
+
+## A friendly address
+
+To open the hub as `http://sonos` from phones and the TV instead of an IP address and port:
+
+1. **Give it a name on your router.** Give the hub machine a fixed DHCP address with a host name (on
+   most ASUS routers: LAN › DHCP Server › Manually Assigned IP — MAC, `192.168.1.10`, host name
+   `sonos`). The router's DNS then answers `sonos` → `192.168.1.10`.
+2. **Serve on port 80**, since DNS can't carry a port. The container runs as a normal user, so let
+   unprivileged processes bind port 80 on the hub machine, then set the port and the name:
 
    ```sh
    echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/60-sonos-hub-port80.conf
@@ -43,10 +183,20 @@ To open the hub as `http://sonos` from phones and the TV:
    docker compose up -d
    ```
 
-## Deploy to the hub machine
+3. **Type it with the scheme:** `http://sonos`. Many browsers, especially on TVs, treat a bare word
+   as a search.
 
-`HUB_SSH` is the hub machine's SSH alias or `user@host`. Its `~/sonos-hub/.env` is written once,
-on that machine; the deploy never copies your local `.env` or `data/`.
+> **Windows can't find `sonos`?** Windows won't send a one-word name to DNS unless the network gives it
+> a domain suffix. Either set a local domain on your router (for example `home.arpa`, the name reserved
+> for home networks) and reconnect, or add `192.168.1.10 sonos` to
+> `C:\Windows\System32\drivers\etc\hosts` from an administrator prompt. If you use the domain, add the
+> full name too: `SONOS_HUB_ALLOWED_HOSTS=sonos,sonos.home.arpa`.
+
+## Deploy to a hub machine
+
+To develop on one machine and run on another: `HUB_SSH` is the hub machine's SSH alias or
+`user@host`. Its `~/sonos-hub/.env` is written once, on that machine; the deploy never copies your
+local `.env` or `data/`.
 
 ```sh
 ssh $HUB_SSH 'mkdir -p ~/sonos-hub/data && echo SONOS_HUB_SUBNET=192.168.1.0/24 > ~/sonos-hub/.env'   # first time only
@@ -59,28 +209,96 @@ ssh $HUB_SSH 'cd ~/sonos-hub && docker compose up -d --build'
 ssh $HUB_SSH 'docker compose -f ~/sonos-hub/compose.yml ps'
 ```
 
-Logs: `docker compose logs -f` (Docker keeps 3 × 10 MB); set `SONOS_HUB_LOG_LEVEL=DEBUG` for more.
-`restart: unless-stopped` brings the hub back after a reboot (Docker must be enabled:
-`systemctl is-enabled docker`). Known speakers come from the SQLite cache at start; Discover is
-only needed when speakers are added or move.
+- **Logs:** `docker compose logs -f` (Docker keeps 3 × 10 MB). Set `SONOS_HUB_LOG_LEVEL=DEBUG` for
+  more.
+- **Reboots:** `restart: unless-stopped` brings the hub back after a reboot, as long as Docker is
+  enabled (`systemctl is-enabled docker`).
+- **Discover again** only when speakers are added or move; known speakers come from the cache at
+  start-up.
 
-## Develop
+## Security model
+
+Sonos Hub is meant for a **trusted home network**: there are no accounts, and anyone who can reach it
+on your LAN can control your speakers — just like the Sonos app.
+
+What it does guard against is *other web pages*. Any site you visit could try to send requests to a
+device on your LAN, or use DNS rebinding to pose as it. So the hub:
+
+- **answers only to IP addresses, `localhost` and the names in `SONOS_HUB_ALLOWED_HOSTS`.** A request
+  addressed to any other name is refused with `400 bad_host`.
+- **refuses changes from other origins.** A command, or a WebSocket connection, whose `Origin` doesn't
+  match the hub's own address is refused with `403 forbidden_origin`.
+
+**Never port-forward the hub to the internet.**
+
+## Develop and test
 
 ```sh
 uv sync                                                        # Python 3.12 + dev tools
 mkdir -p data                                                  # the SQLite cache
-SONOS_HUB_FAKE=true SONOS_HUB_DB_PATH=data/hub.db uv run sonos-hub   # placeholder home, no speakers
-(cd web && npm ci && npm run dev)                              # SPA on Vite, proxied to :8080
+SONOS_HUB_FAKE=true SONOS_HUB_DB_PATH=data/hub.db uv run sonos-hub   # demo home, no speakers
+(cd web && npm ci && npm run dev)                              # web app on Vite, proxied to :8080
 ```
 
 Drop `SONOS_HUB_FAKE` to drive real speakers.
-
-## Test
 
 ```sh
 uv run pytest                          # unit + API tests (no network)
 uv run pytest -m live                  # real speakers, silent; reads SONOS_HUB_* from .env
 uv run ruff check . && uv run ruff format --check .
 (cd web && npm test)                   # vitest
-(cd web && npx playwright install chromium && npm run e2e)   # Playwright against FAKE hubs
+(cd web && npx playwright install chromium && npm run e2e)   # Playwright against demo-mode hubs
 ```
+
+**Test suites:**
+
+| Suite | Covers |
+|---|---|
+| `uv run pytest` | The backend, against a simulated home and SoCo stand-ins; nothing touches the network. |
+| `uv run pytest -m live` | Your real speakers, read-only or writing back the value already there, so nothing plays. Skips unless `SONOS_HUB_SUBNET` and `SONOS_HUB_LIVE_ROOMS` are set in `.env`. |
+| `npm test` (vitest) | Components and state logic in the web app. |
+| `npm run e2e` (Playwright) | The real built app against a real demo-mode hub per test. |
+
+**Old browsers.** The web app is built with `@vitejs/plugin-legacy` for older TV browsers (about
+Chrome 69). The legacy build can't fix modern CSS, so component styles use single-class selectors —
+a test fails the build otherwise — and avoid newer CSS like flexbox `gap`.
+
+## Project layout
+
+```
+src/sonos_hub/
+  api.py            REST routes, /ws WebSocket, error mapping, SPA serving
+  guard.py          Host allowlist + Origin check
+  state_hub.py      the live model: coalesced refresh, reconcile, push to screens
+  gateway.py        the SonosGateway contract and its errors
+  soco_gateway.py   the real gateway (SoCo): snapshot, commands, offline back-off
+  soco_events.py    UPnP event subscriptions that heal themselves
+  soco_library.py   Favorites, radio and queue on top of SoCo
+  fake_gateway.py   the simulated home for demo mode and tests
+  discovery.py      multicast + subnet-scan discovery
+  store.py          SQLite: known speakers and radio stations
+web/src/
+  routes/           Rooms, Picker, Queue, Settings and their parts
+  lib/              API client, live WebSocket store, toast, formatting
+web/e2e/            Playwright tests (each test starts its own demo-mode hub)
+tests/              pytest suites; tests/live/ for real speakers
+docs/               design spec, plans, and the images in this README
+```
+
+## Limitations
+
+- **S1 only.** The S2 app and firmware use a different, cloud-tied control path. Tested with Play:3,
+  Play:5 (gen 1) and Connect:Amp on the final S1 software.
+- **No sign-in.** Anyone on your network can use it (see [Security model](#security-model)).
+- **Plays only what Sonos can play.** Favorites, radio streams and the queue today; your Spotify
+  library arrives with Plan 3.
+- **Hand-checked, not automated:** the automated tests never make a sound, so playing Favorites, http
+  and https radio, and queue edits on real speakers are checked by hand.
+
+## Credits and license
+
+Built on [SoCo](https://github.com/SoCo/SoCo), [FastAPI](https://fastapi.tiangolo.com/),
+[Svelte](https://svelte.dev/) and [Vite](https://vite.dev/). Not affiliated with or endorsed by Sonos,
+Inc.; "Sonos" is a trademark of Sonos, Inc.
+
+[MIT](LICENSE)
