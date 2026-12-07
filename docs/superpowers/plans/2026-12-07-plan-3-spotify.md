@@ -66,10 +66,12 @@ web/src/
 
 ### Task 1: Spike — does ShareLink work on these S1 speakers? (controller + owner; no product code)
 
-- [ ] Owner: create a Spotify developer app (Premium account), add redirect URI `http://127.0.0.1:8888/callback`, enable Web API, copy the **Client ID** into the hub machine's `~/sonos-hub/.env` as `SONOS_HUB_SPOTIFY_CLIENT_ID=` and the local `.env`.
-- [ ] Silent check (owner approves first): list the S1 system's subscribed music services and confirm Spotify is linked; pick a **stopped** group; note its queue length; `ShareLinkPlugin(zone).add_share_link_to_queue("spotify:playlist:<a public Spotify editorial playlist id>")`; read the queue back (expect N new items with Spotify metadata); remove exactly those items; confirm the queue is back to its original contents. Repeat with an album and a track URI.
-- [ ] Owner (audible, optional): play the spiked playlist from the S1 app queue for a few seconds.
-- [ ] **Gate:** if ShareLink fails on S1 → stop; fall back per spec (Spotify via Sonos Favorites only) and re-plan. Record the result in this plan.
+- [x] Owner: create a Spotify developer app (Premium account), add redirect URI `http://127.0.0.1:8888/callback`, enable Web API, copy the **Client ID** into the hub machine's `~/sonos-hub/.env` as `SONOS_HUB_SPOTIFY_CLIENT_ID=` and the local `.env`.
+- [x] Silent check (owner approves first): list the S1 system's subscribed music services and confirm Spotify is linked; pick a **stopped** group; note its queue length; `ShareLinkPlugin(zone).add_share_link_to_queue("spotify:playlist:<a public Spotify editorial playlist id>")`; read the queue back (expect N new items with Spotify metadata); remove exactly those items; confirm the queue is back to its original contents. Repeat with an album and a track URI.
+- [ ] Owner (audible, optional — skipped): play the spiked playlist from the S1 app queue for a few seconds.
+- [x] **Gate:** if ShareLink fails on S1 → stop; fall back per spec (Spotify via Sonos Favorites only) and re-plan. Record the result in this plan.
+
+**Result (2026-12-07): GO.** Developer app created (Development mode, redirect `http://127.0.0.1:8888/callback`, Web API); Client ID in both `.env` files. On a stopped S1 group, `add_share_link_to_queue` appended a public playlist (50 tracks), an album (14) and a track (1); queue items came back as `x-sonos-spotify:spotify%3atrack%3a…?sid=…` with real titles resolved by the speaker (so the S1 Spotify account link works); `add_share_link_to_queue` returns the 1-based position of the first added item. Removing everything past the original length restored the queue exactly. Notes for Task 4: SoCo 0.32 has no `MusicService.get_subscribed_services_names`; `http://<ip>:1400/status/accounts` is empty on this firmware — don't rely on either.
 
 ### Task 2: Settings, schema v2, Spotify auth (PKCE)
 
