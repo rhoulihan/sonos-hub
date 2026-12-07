@@ -632,41 +632,60 @@ describe('DISP and taps on the screen', () => {
 })
 
 describe('TAP', () => {
-  test('four taps 500 ms apart send 120 bpm and the position of the last', async () => {
-    render({ state: playingHome(), shown: 'LR' })
+  const SENT = 1_800_000_000 // the hub's clock when it sent the state (epoch s)
+
+  test("four taps 500 ms apart send 120 bpm and when the last fell, by the hub's clock", () => {
+    render({ state: playingHome(), shown: 'LR', sentAt: SENT })
     for (let i = 0; i < 4; i++) {
       if (i) vi.advanceTimersByTime(500)
       keyNamed('Tap').click()
     }
-    // The state came at T0 with the group at 10 s, playing; the last tap was 1.5 s later.
+    // The state came at T0, sent at hub time SENT; the last tap was 1.5 s later.
     expect(api.tapBeat).toHaveBeenCalledOnce()
-    expect(api.tapBeat).toHaveBeenCalledWith('LR', 120, 11.5)
+    expect(api.tapBeat).toHaveBeenCalledWith('LR', 120, SENT + 1.5)
     flushSync()
     expect(display.value).toMatchObject({ label: 'TAP TEMPO', text: '120' })
   })
 
-  test("the beat position counts the age of the hub's reading (sentAt)", () => {
-    // position_s 10 read at hub time 1000, sent at 1002: 12 s at receipt, 13.5 s 1.5 s later.
-    render({ state: playingHome(), shown: 'LR', sentAt: 1002 })
+  test("from a hub that didn't say its clock, the group's reading time stands in", () => {
+    // position_at 1000: the reading's time, taken as when the state came.
+    render({ state: playingHome(), shown: 'LR' })
     for (let i = 0; i < 4; i++) {
       if (i) vi.advanceTimersByTime(500)
       keyNamed('Tap').click()
     }
-    expect(api.tapBeat).toHaveBeenCalledWith('LR', 120, 13.5)
+    expect(api.tapBeat).toHaveBeenCalledWith('LR', 120, 1001.5)
   })
 
   test("a tap's time is its event's, not when its handler ran", () => {
-    render({ state: playingHome(), shown: 'LR' })
+    render({ state: playingHome(), shown: 'LR', sentAt: SENT })
     const tap = keyNamed('Tap')
     const now = Date.now()
     for (let i = 0; i < 4; i++) {
       const event = new MouseEvent('click', { bubbles: true })
-      // 500 ms apart by the events, though no time passes for the handler.
+      // 500 ms apart by the events, though no time passes for the handler; the last one now.
       const at = now - 1500 + 500 * i
       Object.defineProperty(event, 'timeStamp', { value: at - performance.timeOrigin })
       tap.dispatchEvent(event)
     }
-    expect(api.tapBeat).toHaveBeenCalledWith('LR', 120, 10)
+    expect(api.tapBeat).toHaveBeenCalledWith('LR', 120, SENT)
+  })
+
+  test('a group with no position still gets the tempo; with no hub time, nothing goes', () => {
+    const unread = { position_s: null, position_at: null }
+    render({ state: playingHome(unread), shown: 'LR', sentAt: SENT })
+    for (let i = 0; i < 4; i++) {
+      if (i) vi.advanceTimersByTime(500)
+      keyNamed('Tap').click()
+    }
+    expect(api.tapBeat).toHaveBeenCalledWith('LR', 120, SENT + 1.5)
+    vi.mocked(api.tapBeat).mockClear()
+    live.set(playingHome(unread)) // and no sentAt
+    flushSync()
+    vi.advanceTimersByTime(500)
+    keyNamed('Tap').click()
+    expect(display.value).toMatchObject({ label: 'TAP TEMPO', text: '120' })
+    expect(api.tapBeat).not.toHaveBeenCalled()
   })
 
   test('three taps send nothing', () => {

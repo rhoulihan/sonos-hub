@@ -27,7 +27,7 @@
   import { tapBeat } from '../lib/api.js'
   import { display, layer as layerOf } from '../lib/display.svelte.js'
   import { createArtCache, loadArt } from '../lib/dots/art.js'
-  import { tapTempo, tapTimeMs, trackPosition } from '../lib/dots/beat.js'
+  import { hubTime, tapTempo, tapTimeMs, trackPosition } from '../lib/dots/beat.js'
   import { clear, createBuffer } from '../lib/dots/buffer.js'
   import {
     clockFrame,
@@ -369,6 +369,11 @@
   let tapsFor = null
   const TAP_WINDOW_MS = 6000
 
+  /**
+   * TAP: four taps or more in time are a tempo, sent to the hub with when the last one fell by
+   * the hub's clock (hubTime); the hub locks every screen's beat to it, and decides whether the
+   * tempo is the song's (TempoService.tap). Fewer are counted on the display.
+   */
   function tap(event) {
     const coord = shown
     const now = tapTimeMs(event?.timeStamp, globalThis.performance?.timeOrigin, Date.now())
@@ -384,9 +389,9 @@
     const bpm = Math.round(found.bpm * 10) / 10
     const text = String(Math.round(bpm))
     display.showValue({ label: 'TAP TEMPO', value: bpm, min: 40, max: 250, text })
-    const beatAt = trackPosition(group, live.sentAt, live.receivedAtMs, found.lastTapMs)
-    if (beatAt == null) return // no position to lock the beat to
-    tapBeat(coord, bpm, Math.round(beatAt * 1000) / 1000).catch(toast.report)
+    const beat = hubTime(live.sentAt, group?.position_at, live.receivedAtMs, found.lastTapMs)
+    if (beat == null) return // no time of the hub's to tell it by
+    tapBeat(coord, bpm, Math.round(beat * 1000) / 1000).catch(toast.report)
   }
 
   // ---- The form ----------------------------------------------------------------------------

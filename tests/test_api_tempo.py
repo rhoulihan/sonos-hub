@@ -47,56 +47,96 @@ def _until(condition: Callable[[], bool], timeout: float = 3) -> None:
 
 # -- a tapped beat -------------------------------------------------------------------------------
 
+DAY = 86_400
+_LEFT_OUT = object()
+
+
+def _beat(bpm: float = 120, **change: object) -> dict[str, object]:
+    """A beat body: `bpm`, and a beat just now by the hub's clock; `change` overrides either, or
+    leaves it out (_LEFT_OUT)."""
+    body = {"bpm": bpm, "beat_epoch": time.time()} | change
+    return {k: v for k, v in body.items() if v is not _LEFT_OUT}
+
+
+def _locked_to(group: dict[str, Any], beat_epoch: float) -> bool:
+    """Whether the group's beat, as a screen works it out from the reading, falls on
+    `beat_epoch` by the hub's clock, to the millisecond."""
+    period = 60 / group["bpm"]
+    lock = group["beat_phase_s"] - group["position_s"] + group["position_at"]
+    off = (lock - beat_epoch) % period
+    return min(off, period - off) < 0.001
+
 
 def test_a_tapped_beat_is_204_and_the_group_then_follows_it(client, ids):
     patio = ids["Patio"]
     _play_station(client, patio)
     assert _tempo(client, patio) == (None, None, None)
-    r = client.post(f"/api/groups/{patio}/beat", json={"bpm": 120, "beat_at_s": 1.5})
-    assert r.status_code == 204
-    assert _tempo(client, patio) == (120.0, 1.5, "tap")  # refreshed before the 204
+    body = _beat(120)
+    assert client.post(f"/api/groups/{patio}/beat", json=body).status_code == 204
+    group = _group(client, patio)  # refreshed before the 204
+    assert (group["bpm"], group["tempo_source"]) == (120.0, "tap")
+    assert _locked_to(group, body["beat_epoch"])
     assert _tempo(client, ids["Living Room"]) == (None, None, None)
 
 
 def test_a_beat_tapped_on_a_member_room_is_its_groups(client, ids):
     living = ids["Living Room"]
     _play_station(client, living)
-    r = client.post(f"/api/groups/{ids['Den']}/beat", json={"bpm": 96.5, "beat_at_s": 0})
-    assert r.status_code == 204
-    assert _tempo(client, living) == (96.5, 0.0, "tap")
+    body = _beat(96.5)
+    assert client.post(f"/api/groups/{ids['Den']}/beat", json=body).status_code == 204
+    group = _group(client, living)
+    assert (group["bpm"], group["tempo_source"]) == (96.5, "tap")
+    assert _locked_to(group, body["beat_epoch"])
 
 
 def test_a_beat_for_a_group_whose_track_has_no_uri_is_409(client, ids):
-    r = client.post(f"/api/groups/{ids['Patio']}/beat", json={"bpm": 120, "beat_at_s": 1.5})
+    r = client.post(f"/api/groups/{ids['Patio']}/beat", json=_beat())
     assert (r.status_code, r.json()) == (409, {"error": "no_track"})
 
 
 def test_a_beat_for_an_unknown_room_is_404(client):
-    r = client.post("/api/groups/RINCON_NOPE/beat", json={"bpm": 120, "beat_at_s": 1.5})
+    r = client.post("/api/groups/RINCON_NOPE/beat", json=_beat())
     assert (r.status_code, r.json()) == (404, {"error": "unknown_room"})
 
 
 @pytest.mark.parametrize(
-    "body",
+    "change",
     [
-        {"bpm": 39, "beat_at_s": 1.5},
-        {"bpm": 251, "beat_at_s": 1.5},
-        {"bpm": 39.99, "beat_at_s": 1.5},
-        {"bpm": 120, "beat_at_s": -0.5},
-        {"bpm": "120", "beat_at_s": 1.5},
-        {"bpm": True, "beat_at_s": 1.5},
-        {"bpm": 120},
-        {"beat_at_s": 1.5},
-        {"bpm": 120, "beat_at_s": None},
+        {"bpm": 39},
+        {"bpm": 251},
+        {"bpm": 39.99},
+        {"bpm": "120"},
+        {"bpm": True},
+        {"bpm": _LEFT_OUT},
+        {"beat_epoch": _LEFT_OUT},
+        {"beat_epoch": None},
+        {"beat_epoch": "1800000000"},
+        {"beat_epoch": True},
+        {"beat_epoch": 0},
     ],
 )
-def test_a_beat_out_of_range_or_malformed_is_422(client, ids, body):
+def test_a_beat_out_of_range_or_malformed_is_422(client, ids, change):
     _play_station(client, ids["Patio"])
+    body = _beat(**change)
     assert client.post(f"/api/groups/{ids['Patio']}/beat", json=body).status_code == 422
 
 
+@pytest.mark.parametrize("off", [-DAY - 60, DAY + 60])
+def test_a_beat_more_than_a_day_from_now_is_422(client, ids, off):
+    _play_station(client, ids["Patio"])
+    body = _beat(beat_epoch=time.time() + off)
+    assert client.post(f"/api/groups/{ids['Patio']}/beat", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("off", [-60, 60])
+def test_a_beat_by_a_clock_a_little_off_is_taken(client, ids, off):
+    _play_station(client, ids["Patio"])
+    body = _beat(beat_epoch=time.time() + off)
+    assert client.post(f"/api/groups/{ids['Patio']}/beat", json=body).status_code == 204
+
+
 @pytest.mark.parametrize(
-    "raw", [b'{"bpm": 120, "beat_at_s": Infinity}', b'{"bpm": NaN, "beat_at_s": 1}']
+    "raw", [b'{"bpm": 120, "beat_epoch": Infinity}', b'{"bpm": NaN, "beat_epoch": 1800000000}']
 )
 def test_a_beat_that_is_no_finite_number_is_422(client, ids, raw):
     # A tap's phase goes out in every state message: JSON has no Infinity or NaN.
@@ -112,7 +152,7 @@ def test_a_beat_that_is_no_finite_number_is_422(client, ids, raw):
 @pytest.mark.parametrize("bpm", [40, 250])
 def test_a_beat_at_either_end_of_the_range_is_taken(client, ids, bpm):
     _play_station(client, ids["Patio"])
-    r = client.post(f"/api/groups/{ids['Patio']}/beat", json={"bpm": bpm, "beat_at_s": 0})
+    r = client.post(f"/api/groups/{ids['Patio']}/beat", json=_beat(bpm))
     assert r.status_code == 204
 
 
@@ -123,17 +163,32 @@ def test_tempo_lookup_is_on_by_default(client):
     assert client.get("/api/settings").json() == {"tempo_lookup": True}
 
 
-def test_patch_turns_tempo_lookup_off_and_on_and_the_state_follows(client, ids, store):
+def test_patch_turns_tempo_lookup_off_and_on_and_the_state_follows(
+    settings, fake, store, ids, read_once
+):
+    lookup = Mock(return_value=132.0)
+    patio = ids["Patio"]
+    with TestClient(create_app(fake, store, settings, tempo_lookup=lookup)) as c:
+        _play_song(read_once(c), fake, patio)
+        _until(lambda: _tempo(c, patio) == (132.0, None, "deezer"))
+        assert c.patch("/api/settings", json={"tempo_lookup": False}).status_code == 204
+        assert c.get("/api/settings").json() == {"tempo_lookup": False}
+        assert store.setting(TEMPO_LOOKUP) == "false"
+        assert _tempo(c, patio) == (None, None, None)  # refreshed before the 204
+        assert c.patch("/api/settings", json={"tempo_lookup": True}).status_code == 204
+        assert c.get("/api/settings").json() == {"tempo_lookup": True}
+        assert _tempo(c, patio) == (132.0, None, "deezer")
+
+
+def test_a_beat_tapped_with_tempo_lookup_off_is_taken_and_shown(client, ids):
     patio = ids["Patio"]
     _play_station(client, patio)
-    client.post(f"/api/groups/{patio}/beat", json={"bpm": 120, "beat_at_s": 1.5})
-    assert client.patch("/api/settings", json={"tempo_lookup": False}).status_code == 204
-    assert client.get("/api/settings").json() == {"tempo_lookup": False}
-    assert store.setting(TEMPO_LOOKUP) == "false"
-    assert _tempo(client, patio) == (None, None, None)  # refreshed before the 204
-    assert client.patch("/api/settings", json={"tempo_lookup": True}).status_code == 204
-    assert client.get("/api/settings").json() == {"tempo_lookup": True}
-    assert _tempo(client, patio) == (120.0, 1.5, "tap")
+    client.patch("/api/settings", json={"tempo_lookup": False})
+    body = _beat(120)
+    assert client.post(f"/api/groups/{patio}/beat", json=body).status_code == 204
+    group = _group(client, patio)
+    assert (group["bpm"], group["tempo_source"]) == (120.0, "tap")
+    assert _locked_to(group, body["beat_epoch"])
 
 
 def test_an_empty_patch_changes_nothing(client, store):

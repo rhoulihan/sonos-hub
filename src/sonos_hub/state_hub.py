@@ -16,6 +16,9 @@ QUEUE_SIZE = 8  # messages a slow subscriber may lag behind; each one is a full 
 # reading they were last sent, before they are sent the new one.
 DRIFT_S = 2
 _POSITION = ("position_s", "position_at")
+# A tapped beat's phase is in its reading's position (TempoService): it moves with it.
+_MOVING = (*_POSITION, "beat_phase_s")
+BEAT_S = 0.001  # two phases that put the beat this near each other by the hub's clock are one
 
 type Message = dict[str, Any]
 # Fills in what the gateway doesn't read (the TempoService's tempos): (the reading, the reading
@@ -192,7 +195,8 @@ class StateHub:
 def moved_as_expected(old: dict[str, Any], new: dict[str, Any]) -> bool:
     """Whether state `new` is `old` (both SystemState.to_dict()) but for its groups' positions,
     each where `old` has it run to: a playing group's within DRIFT_S of its old position plus the
-    time between the readings, any other's the same."""
+    time between the readings, any other's the same; and their beat phases with them (_same_beat).
+    """
     old_groups, new_groups = old["groups"], new["groups"]
     if len(old_groups) != len(new_groups):
         return False
@@ -202,12 +206,24 @@ def moved_as_expected(old: dict[str, Any], new: dict[str, Any]) -> bool:
 
 
 def _group_moved(old: dict[str, Any], new: dict[str, Any]) -> bool:
-    if _without(old, _POSITION) != _without(new, _POSITION):
+    if _without(old, _MOVING) != _without(new, _MOVING) or not _same_beat(old, new):
         return False
     (was, was_at), (now, now_at) = ([g[k] for k in _POSITION] for g in (old, new))
     if new["transport"] != "PLAYING" or None in (was, was_at, now, now_at):
         return was == now
     return abs(now - (was + (now_at - was_at))) <= DRIFT_S
+
+
+def _same_beat(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """Whether two readings of a group (the same bpm) put its beat at the same time by the hub's
+    clock: phase - position_s + position_at, within BEAT_S, a whole number of beats apart."""
+    if new["bpm"] is None or any(g[k] is None for g in (old, new) for k in _MOVING):
+        return old["beat_phase_s"] == new["beat_phase_s"]
+    was = old["beat_phase_s"] - old["position_s"] + old["position_at"]
+    now = new["beat_phase_s"] - new["position_s"] + new["position_at"]
+    period = 60 / new["bpm"]
+    off = (now - was) % period
+    return min(off, period - off) <= BEAT_S
 
 
 def _without(d: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:

@@ -250,11 +250,22 @@ class QueueMoveBody(_Body):
     new_index: QueueIndex  # where the entry ends up, as in a Python list
 
 
+BEAT_WITHIN_S = 86_400  # a tapped beat further than this from the hub's clock is no tap's
+
+
 class BeatBody(_Body):
-    """A tempo tapped on the TAP key, and where a beat fell in the track, in its seconds."""
+    """A tempo tapped on the TAP key, and when a beat fell, by the hub's clock (Unix seconds: the
+    client counts from the hub's time on the state message it has)."""
 
     bpm: float = Field(ge=40, le=250, allow_inf_nan=False)
-    beat_at_s: float = Field(ge=0, allow_inf_nan=False)
+    beat_epoch: float = Field(allow_inf_nan=False)
+
+    @field_validator("beat_epoch")
+    @classmethod
+    def _about_now(cls, value: float) -> float:
+        if abs(value - time.time()) > BEAT_WITHIN_S:
+            raise PydanticCustomError("beat_epoch", "must be within a day of now")
+        return value
 
 
 class HubSettingsPatch(_Patch):
@@ -744,10 +755,11 @@ def create_app(
 
     @app.post("/api/groups/{coord}/beat", status_code=204)
     async def tap_beat(coord: str, body: BeatBody) -> None:
-        """The TAP key's tempo and beat for the group of room `coord`: every screen follows it
-        until the track changes or is sought. 409 no_track if the group's track has no URI."""
+        """The TAP key's tempo and beat for the group of room `coord`: every screen follows the
+        beat until the track changes, pauses or is sought (TempoService.tap). 409 no_track if the
+        group's track has no URI."""
         key = await group_key(coord)
-        await run_in_threadpool(tempos.tap, key, body.bpm, body.beat_at_s)
+        await run_in_threadpool(tempos.tap, key, body.bpm, body.beat_epoch)
         await refresh("a tapped beat")
 
     @app.get("/api/settings")

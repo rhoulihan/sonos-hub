@@ -291,11 +291,11 @@ describe('route helpers', () => {
     })
   })
 
-  test('tapBeat sends the tempo and the position a beat fell at', async () => {
-    await api.tapBeat('RINCON_A1400', 120, 42.5)
+  test("tapBeat sends the tempo and when a beat fell, by the hub's clock", async () => {
+    await api.tapBeat('RINCON_A1400', 120, 1800000042.5)
     const [path, init] = fetch.mock.calls[0]
     expect([path, init.method]).toEqual(['/api/groups/RINCON_A1400/beat', 'POST'])
-    expect(JSON.parse(init.body)).toEqual({ bpm: 120, beat_at_s: 42.5 })
+    expect(JSON.parse(init.body)).toEqual({ bpm: 120, beat_epoch: 1800000042.5 })
   })
 
   test('a GET helper resolves to the reply', async () => {

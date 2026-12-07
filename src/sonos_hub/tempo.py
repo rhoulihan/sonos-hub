@@ -2,8 +2,9 @@
 tapped by the owner (the TAP key), and filled into each group of the state.
 
 Deezer is asked only while the hub setting TEMPO_LOOKUP is on (the default), and only for a
-song with both an artist and a title. Nothing here logs a title or an artist, or a cache key
-(which is made of them), or an error that might hold them.
+song with both an artist and a title; with it off, no tempo of Deezer's is shown, but taps are
+taken and shown all the same. Nothing here logs a title or an artist, or a cache key (which is
+made of them), or an error that might hold them.
 """
 
 import logging
@@ -30,6 +31,7 @@ MISS_TTL_S = 30 * 86_400  # a song nobody had a tempo for is asked about again a
 BACKOFF_S = 60  # nothing is asked for this long after Deezer was unavailable
 SPACING_S = 0.2  # at least this long between one lookup's end and the next one's start
 SEEK_S = 3  # a position this far from where it should be is a seek: a tap's phase is lost
+AGREES = 0.08  # a tapped tempo this near Deezer's (or its half or double) is taken to be it
 QUEUE_MAX = 16  # songs waiting to be asked about: a new one drops the oldest beyond this
 CLOSE_WAIT_S = 2  # how long close() waits for a lookup in flight
 
@@ -182,18 +184,36 @@ class FakeTempo:
 
 @dataclass(frozen=True)
 class _Tap:
-    """A tapped beat: the track it was tapped on (uri, title, artist), and the tempo and a beat's
-    position in the track's seconds."""
+    """A tap on TAP: the track it was tapped on (uri, title, artist), the tempo it set (the tapped
+    one, or Deezer's that it agreed with) and that tempo's source, and when a beat fell by the
+    hub's clock (Unix seconds); None once that beat is lost (a pause or a seek)."""
 
     track: tuple[str | None, str | None, str | None]
     bpm: float
-    phase_s: float
+    source: Any  # "tap" or "deezer"
+    beat_epoch: float | None
 
 
 def _identity(track: Track) -> tuple[str | None, str | None, str | None]:
     """What a tap holds for: one track. A stream keeps its URI from song to song, so its title
     and artist count too."""
     return track.uri, track.title, track.artist
+
+
+def _agrees(tapped: float, deezer: float) -> bool:
+    """Whether a tapped tempo is within AGREES of Deezer's, of its half or of its double: taps
+    count a song's beats at whichever of those the hand finds."""
+    return any(abs(tapped - bpm) <= AGREES * bpm for bpm in (deezer, deezer / 2, deezer * 2))
+
+
+def _beat_phase(tap: _Tap, group: Group) -> float | None:
+    """Where the tap's beat falls in the group's track by this reading, folded by the tap's beat
+    (60 / bpm): the track's position at the beat's time, as the reading runs it on from
+    position_s at position_at. A screen runs its position on from the same reading, so whatever
+    the reading's rounding, the beat lands where it was tapped. None with no beat or position."""
+    if tap.beat_epoch is None or group.position_s is None or group.position_at is None:
+        return None
+    return (group.position_s + (tap.beat_epoch - group.position_at)) % (60 / tap.bpm)
 
 
 def _seeked(before: Group | None, after: Group) -> bool:
@@ -259,21 +279,27 @@ class TempoService:
         """`state` with each group's tempo filled in; `prev` is the reading before it, `now` the
         time (by the clock).
 
-        With the setting off, every group has none, and nothing is asked. Otherwise a tap for
-        the group's coordinator wins while its track plays on with no seek (one is dropped for
-        good otherwise); then the cached tempo of the song, with no phase; then none, and the
-        song is queued to be asked about (unless it is a miss checked in the last MISS_TTL_S).
+        A tap for the group's coordinator wins while its track plays on: its tempo, and its beat
+        as a phase in this reading's position (_beat_phase). A pause or a seek loses the beat for
+        good, the tempo holding for the track; another track drops the tap. Then the cached tempo
+        of the song, with no phase; then none, and the song is queued to be asked about (unless
+        it is a miss checked in the last MISS_TTL_S). With the setting off, only tapped tempos
+        show (a tap's that kept Deezer's doesn't), and nothing is asked.
         """
         before = {g.coordinator_uuid: g for g in prev.groups}
         with self._lock:
             self._tracks = {g.coordinator_uuid: g.track for g in state.groups}
             for group in state.groups:
-                tap = self._taps.get(group.coordinator_uuid)
-                if tap is not None and (
-                    _identity(group.track) != tap.track
-                    or _seeked(before.get(group.coordinator_uuid), group)
+                coord = group.coordinator_uuid
+                tap = self._taps.get(coord)
+                if tap is None:
+                    continue
+                if _identity(group.track) != tap.track:
+                    del self._taps[coord]
+                elif group.transport in ("PAUSED_PLAYBACK", "STOPPED") or _seeked(
+                    before.get(coord), group
                 ):
-                    del self._taps[group.coordinator_uuid]
+                    self._taps[coord] = replace(tap, beat_epoch=None)
             for coord in self._taps.keys() - self._tracks.keys():  # no group of its own now
                 del self._taps[coord]
             taps = dict(self._taps)
@@ -283,35 +309,42 @@ class TempoService:
 
     def _tempo(self, group: Group, tap: _Tap | None, on: bool, now: float) -> Group:
         none = replace(group, bpm=None, beat_phase_s=None, tempo_source=None)
-        if not on:
-            return none
-        if tap is not None:
-            return replace(group, bpm=tap.bpm, beat_phase_s=tap.phase_s, tempo_source="tap")
+        if tap is not None and (on or tap.source == "tap"):
+            phase = _beat_phase(tap, group)
+            return replace(group, bpm=tap.bpm, beat_phase_s=phase, tempo_source=tap.source)
         track = group.track
         key = tempo_key(track.artist, track.title)
         if key is None or track.artist is None or track.title is None:  # (both, when a key)
             return none
         row = self._store.tempo(key)
-        if row is not None and row.bpm is not None:
+        if row is not None and row.bpm is not None and (on or row.source == "tap"):
             source: Any = row.source  # "deezer" or "tap": all the cache is given
             return replace(group, bpm=row.bpm, beat_phase_s=None, tempo_source=source)
-        if row is None or now - row.checked_at >= MISS_TTL_S:
+        if on and (row is None or now - row.checked_at >= MISS_TTL_S):
             self._ask(key, track.artist, track.title, now)
         return none
 
     # -- taps --------------------------------------------------------------
 
-    def tap(self, coord: str, bpm: float, beat_at_s: float) -> None:
-        """The TAP key's tempo for the group `coord` leads, with a beat at `beat_at_s` in its
-        track: it holds while that track plays on with no seek, and the song keeps the tempo in
-        the cache (with no phase). NoTrack if the group's track has no URI, or the hub hasn't
-        read the group."""
+    def tap(self, coord: str, bpm: float, beat_epoch: float) -> None:
+        """The TAP key's tempo for the group `coord` leads, with a beat at `beat_epoch` by the
+        hub's clock (Unix seconds). The beat holds while the group's track plays on (annotate).
+
+        A tempo of Deezer's cached for the song (with the setting on) that the tapped one agrees
+        with (_agrees) stays the song's: the tap only locks the beat. Otherwise the tapped tempo
+        is the song's, and the cache keeps it (source "tap"). NoTrack if the group's track has no
+        URI, or the hub hasn't read the group."""
         with self._lock:
             track = self._tracks.get(coord)
             if track is None or not track.uri:
                 raise NoTrack(coord)
-            self._taps[coord] = _Tap(_identity(track), bpm, beat_at_s)
             key = tempo_key(track.artist, track.title)
+            row = self._store.tempo(key) if key is not None and self._enabled() else None
+            deezer = row.bpm if row is not None and row.source == "deezer" else None
+            if deezer is not None and _agrees(bpm, deezer):
+                self._taps[coord] = _Tap(_identity(track), deezer, "deezer", beat_epoch)
+                return
+            self._taps[coord] = _Tap(_identity(track), bpm, "tap", beat_epoch)
             if key is not None:
                 self._store.remember_tempo(key, bpm, "tap", self._clock())
 

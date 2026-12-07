@@ -286,6 +286,32 @@ async def test_any_other_change_is_pushed_with_the_position():
         assert await _pushes(g, hub, louder, playing) == [louder.to_dict(), playing.to_dict()]
 
 
+# A tapped beat's phase is in its reading's own position (TempoService), so a reading that rounds
+# the position another way has another phase for the same beat. LOCKED's beat, by the hub's clock:
+# phase - position + position_at = 0.2 - 60 + 1000 = 940.2, a beat each 0.5 s.
+LOCKED = replace(SONG, bpm=120.0, beat_phase_s=0.2, tempo_source="tap")
+
+
+async def test_a_beat_phase_moving_with_its_position_is_not_pushed():
+    g = Scripted(LOCKED)
+    async with running(g, debounce_s=60) as hub:
+        later = replace(LOCKED, position_s=90, position_at=1030.9, beat_phase_s=0.3)  # 941.2
+        assert await _pushes(g, hub, later) == [None]
+
+
+async def test_a_beat_tapped_anew_is_pushed_and_so_is_one_lost():
+    g = Scripted(LOCKED)
+    async with running(g, debounce_s=60) as hub:
+        retapped = replace(LOCKED, position_s=90, position_at=1030.0, beat_phase_s=0.4)  # 940.4
+        lost = replace(retapped, beat_phase_s=None)
+        found = replace(lost, beat_phase_s=0.1)
+        assert await _pushes(g, hub, retapped, lost, found) == [
+            retapped.to_dict(),
+            lost.to_dict(),
+            found.to_dict(),
+        ]
+
+
 # -- notify, reconcile and the hub's lifetime ----------------------------------------------------
 
 

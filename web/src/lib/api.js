@@ -106,11 +106,11 @@ export const setPlayMode = (coord, shuffle, repeat) =>
 export const setCrossfade = (coord, on) => call('POST', path`/api/groups/${coord}/crossfade`, { on })
 export const setSleepTimer = (coord, minutes) =>
   call('POST', path`/api/groups/${coord}/sleep`, { minutes })
-// A beat tapped on the display's TAP key: the tempo (40 to 250 bpm) and the track position (s) a
-// beat fell at. It holds for the track until it changes or is sought; 409 no_track when the group
-// plays nothing with a URI.
-export const tapBeat = (coord, bpm, beatAtS) =>
-  call('POST', path`/api/groups/${coord}/beat`, { bpm, beat_at_s: beatAtS })
+// A beat tapped on the display's TAP key: the tempo (40 to 250 bpm) and when a beat fell, by the
+// hub's clock (epoch s, within a day of it). The beat holds for the track until it changes,
+// pauses or is sought; 409 no_track when the group plays nothing with a URI.
+export const tapBeat = (coord, bpm, beatEpoch) =>
+  call('POST', path`/api/groups/${coord}/beat`, { bpm, beat_epoch: beatEpoch })
 
 export const setRoomVolume = (uuid, volume) =>
   call('POST', path`/api/rooms/${uuid}/volume`, { volume })

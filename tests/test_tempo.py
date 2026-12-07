@@ -589,38 +589,106 @@ def test_close_stops_the_worker_and_nothing_is_asked_after(service, lookups, clo
 
 # -- taps ----------------------------------------------------------------------------------------
 
+# A beat tapped on TAP, by the hub's clock: 1.7 s after the first reading of _group(), so 31.7 s
+# into its track (a beat at 0.2 s past each half second, at 120 bpm).
+BEAT = T0 + 1.7
 
-def test_a_tap_wins_and_is_cached_as_the_songs_tempo(service, store, lookups, clock):
-    store.remember_tempo(KEY, 172.3, "deezer", T0)
+
+def _locked_to(state: SystemState, beat_epoch: float, coord: str = LIVING) -> bool:
+    """Whether the group's beat, as a screen works it out from the reading (its phase, less its
+    position, at the time of the reading), falls on `beat_epoch` by the hub's clock, to the
+    millisecond."""
+    group = next(g for g in state.groups if g.coordinator_uuid == coord)
+    assert None not in (group.bpm, group.beat_phase_s, group.position_s, group.position_at)
+    period = 60 / group.bpm
+    off = (group.beat_phase_s - group.position_s + group.position_at - beat_epoch) % period
+    return min(off, period - off) < 0.001
+
+
+def test_a_tap_on_a_song_deezer_has_no_tempo_for_sets_it(service, store, lookups, clock):
+    lookups.answer = lambda artist, title: None
     first = _read(service, clock, _group())
+    assert service.wait_idle() and store.tempo(KEY) == TempoRow(None, "deezer", T0)
     clock.now = T0 + 5
-    service.tap(LIVING, 120.0, 31.5)
-    assert store.tempo(KEY) == TempoRow(120.0, "tap", T0 + 5)
+    service.tap(LIVING, 96.0, BEAT)
+    assert store.tempo(KEY) == TempoRow(96.0, "tap", T0 + 5)
     clock.now = T0 + 10
     second = _read(service, clock, _group(position_s=40, position_at=T0 + 10), prev=first)
-    assert _tempo(second) == (120.0, 31.5, "tap")
-    assert service.wait_idle() and lookups.calls == []
+    assert _tempo(second)[::2] == (96.0, "tap")
+    assert _locked_to(second, BEAT)
+    assert service.wait_idle() and len(lookups.calls) == 1  # not asked again
 
 
-def test_a_tap_holds_while_the_position_runs_on_as_expected(service, clock):
+@pytest.mark.parametrize("tapped", [120.0, 129.0, 111.0, 62.0, 58.0, 236.0])
+def test_a_tap_near_deezers_tempo_its_half_or_double_keeps_deezers(service, store, clock, tapped):
+    store.remember_tempo(KEY, 120.0, "deezer", T0)
+    first = _read(service, clock, _group())
+    clock.now = T0 + 5
+    service.tap(LIVING, tapped, BEAT)
+    assert store.tempo(KEY) == TempoRow(120.0, "deezer", T0)  # the song's tempo as it was
+    second = _read(service, clock, _group(position_s=35, position_at=T0 + 5), prev=first)
+    assert _tempo(second)[::2] == (120.0, "deezer")
+    assert _locked_to(second, BEAT)  # the beat is the tap's all the same
+    paused = _group(position_s=36, position_at=T0 + 6, transport="PAUSED_PLAYBACK")
+    paused = _read(service, clock, paused, prev=second)
+    assert _tempo(paused) == (120.0, None, "deezer")
+
+
+@pytest.mark.parametrize("tapped", [130.0, 144.0, 96.0, 75.0, 180.0])
+def test_a_tap_clearly_off_deezers_tempo_sets_the_songs(service, store, clock, tapped):
+    store.remember_tempo(KEY, 120.0, "deezer", T0)
+    first = _read(service, clock, _group())
+    clock.now = T0 + 5
+    service.tap(LIVING, tapped, BEAT)
+    assert store.tempo(KEY) == TempoRow(tapped, "tap", T0 + 5)
+    second = _read(service, clock, _group(position_s=35, position_at=T0 + 5), prev=first)
+    assert _tempo(second)[::2] == (tapped, "tap")
+    assert _locked_to(second, BEAT)
+
+
+def test_a_tapped_beat_stays_put_across_readings_whatever_their_rounding(service, clock):
     reading = _read(service, clock, _group())
-    service.tap(LIVING, 120.0, 31.5)
-    for at, position, transport in [
-        (10, 42, "PLAYING"),  # 2 s off: the speakers count whole seconds
-        (20, 52, "PAUSED_PLAYBACK"),  # paused at some point in those 10 s
-        (60, 52, "PAUSED_PLAYBACK"),
-        (70, 55, "PLAYING"),  # resumed in the last 10 s
-        (80, 64, "PLAYING"),
-    ]:
-        group = _group(position_s=position, position_at=T0 + at, transport=transport)
-        reading = service.annotate(_state(group), reading, T0 + at)
-        assert _tempo(reading) == (120.0, 31.5, "tap"), at
+    service.tap(LIVING, 120.0, BEAT)
+    phases = set()
+    # The speakers count whole seconds: 40.9 s reads 40, 50.2 s reads 50, 60.99 s reads 60.
+    for at, position in [(0, 30), (10.9, 40), (20.2, 50), (30.99, 60)]:
+        clock.now = T0 + at
+        group = _group(position_s=position, position_at=T0 + at)
+        reading = service.annotate(_state(group), reading, clock.now)
+        assert _tempo(reading)[::2] == (120.0, "tap"), at
+        assert _locked_to(reading, BEAT), at
+        phases.add(round(_tempo(reading)[1], 6))
+    assert len(phases) > 1  # each reading's phase is its own
+
+
+def test_a_tap_holds_while_the_track_plays_on(service, clock):
+    reading = _read(service, clock, _group())
+    service.tap(LIVING, 120.0, BEAT)
+    for at, position in [(10, 42), (20, 50), (80, 109)]:  # 2 s and 1 s off: no seek
+        clock.now = T0 + at
+        group = _group(position_s=position, position_at=T0 + at)
+        reading = service.annotate(_state(group), reading, clock.now)
+        assert _tempo(reading)[::2] == (120.0, "tap"), at
+        assert _locked_to(reading, BEAT), at
+
+
+@pytest.mark.parametrize("transport", ["PAUSED_PLAYBACK", "STOPPED"])
+def test_a_pause_drops_the_tapped_beat_and_keeps_its_tempo(service, clock, transport):
+    first = _read(service, clock, _group())
+    service.tap(LIVING, 120.0, BEAT)
+    clock.now = T0 + 10
+    group = _group(position_s=40, position_at=T0 + 10, transport=transport)
+    paused = _read(service, clock, group, prev=first)
+    assert _tempo(paused) == (120.0, None, "tap")
+    clock.now = T0 + 20
+    again = _read(service, clock, _group(position_s=41, position_at=T0 + 20), prev=paused)
+    assert _tempo(again) == (120.0, None, "tap")  # gone for good: the beat is tapped again
 
 
 @pytest.mark.parametrize(("at", "position"), [(10, 44), (10, 36), (10, 0), (10, 150)])
-def test_a_seek_drops_the_tap_and_the_song_keeps_the_tapped_bpm(service, clock, at, position):
+def test_a_seek_drops_the_tapped_beat_and_the_song_keeps_its_tempo(service, clock, at, position):
     first = _read(service, clock, _group())
-    service.tap(LIVING, 120.0, 31.5)
+    service.tap(LIVING, 120.0, BEAT)
     clock.now = T0 + at
     group = _group(position_s=position, position_at=T0 + at)
     second = _read(service, clock, group, prev=first)
@@ -631,13 +699,13 @@ def test_a_seek_drops_the_tap_and_the_song_keeps_the_tapped_bpm(service, clock, 
         replace(group, position_s=position + 5, position_at=T0 + at + 5),
         prev=second,
     )
-    assert _tempo(third) == (120.0, None, "tap")  # the tap is gone for good
+    assert _tempo(third) == (120.0, None, "tap")  # the beat is gone for good
 
 
 def test_a_track_change_drops_the_tap(service, store, lookups, clock):
     lookups.answer = lambda artist, title: None
     first = _read(service, clock, _group())
-    service.tap(LIVING, 120.0, 31.5)
+    service.tap(LIVING, 120.0, BEAT)
     second = _read(service, clock, _group(track=OTHER_SONG), prev=first)  # no seek
     assert _tempo(second) == (None, None, None)
     third = _read(service, clock, _group(), prev=second)  # the first song again
@@ -647,30 +715,26 @@ def test_a_track_change_drops_the_tap(service, store, lookups, clock):
 def test_a_new_song_on_the_same_stream_drops_the_tap(service, clock):
     stream = "x-rincon-mp3radio://radio.example.com/live"
     song = Track(title="Demo Song 1", artist="Demo Artist", uri=stream, station="Example Radio")
-    first = _read(service, clock, _group(track=song, position_s=None, position_at=None))
-    service.tap(LIVING, 120.0, 12.0)
-    second = _read(
-        service, clock, _group(track=song, position_s=None, position_at=None), prev=first
-    )
-    assert _tempo(second) == (120.0, 12.0, "tap")
+    first = _read(service, clock, _group(track=song))
+    service.tap(LIVING, 120.0, BEAT)
+    second = _read(service, clock, _group(track=song), prev=first)
+    assert _tempo(second)[::2] == (120.0, "tap") and _locked_to(second, BEAT)
     next_song = replace(song, title="Demo Song 2", artist="Example Band")
-    third = _read(
-        service, clock, _group(track=next_song, position_s=None, position_at=None), prev=second
-    )
+    third = _read(service, clock, _group(track=next_song), prev=second)
     assert _tempo(third) == (None, None, None)
 
 
 def test_a_tap_holds_for_its_own_group_only(service, store, clock):
     first = _read(service, clock, _group(), _group(PATIO, SONG))
-    service.tap(LIVING, 120.0, 31.5)
+    service.tap(LIVING, 120.0, BEAT)
     second = _read(service, clock, _group(), _group(PATIO, SONG), prev=first)
-    assert _tempo(second) == (120.0, 31.5, "tap")
+    assert _tempo(second)[::2] == (120.0, "tap") and _locked_to(second, BEAT)
     assert _tempo(second, PATIO) == (120.0, None, "tap")  # the same song, from the cache
 
 
 def test_a_tap_goes_with_its_group(service, clock):
     first = _read(service, clock, _group())
-    service.tap(LIVING, 120.0, 31.5)
+    service.tap(LIVING, 120.0, BEAT)
     _read(service, clock, _group(PATIO, OTHER_SONG), prev=first)  # Living Room's group is gone
     again = _read(service, clock, _group())
     assert _tempo(again) == (120.0, None, "tap")
@@ -679,45 +743,73 @@ def test_a_tap_goes_with_its_group(service, clock):
 def test_a_tap_on_a_song_with_no_artist_holds_but_is_not_cached(service, store, clock):
     stream = Track(title="Example Radio", uri="x-rincon-mp3radio://radio.example.com/live")
     first = _read(service, clock, _group(track=stream))
-    service.tap(LIVING, 100.0, 3.0)
-    assert _tempo(_read(service, clock, _group(track=stream), prev=first)) == (100.0, 3.0, "tap")
+    service.tap(LIVING, 100.0, BEAT)
+    second = _read(service, clock, _group(track=stream), prev=first)
+    assert _tempo(second)[::2] == (100.0, "tap") and _locked_to(second, BEAT)
     assert store.tempo(KEY) is None
+    paused = _read(service, clock, _group(track=stream, transport="PAUSED_PLAYBACK"), prev=second)
+    assert _tempo(paused) == (100.0, None, "tap")  # the tempo holds for the track still
+
+
+def test_a_tap_with_no_position_sets_the_tempo_without_a_beat(service, clock):
+    stream = Track(title="Example Radio", uri="x-rincon-mp3radio://radio.example.com/live")
+    unknown = _group(track=stream, position_s=None, position_at=None)
+    first = _read(service, clock, unknown)
+    service.tap(LIVING, 100.0, BEAT)
+    assert _tempo(_read(service, clock, unknown, prev=first)) == (100.0, None, "tap")
 
 
 @pytest.mark.parametrize("track", [Track(), Track(title="Demo Song 1", artist="Demo Artist")])
 def test_a_tap_on_a_group_with_no_track_uri_is_refused(service, clock, track):
     _read(service, clock, _group(track=track))
     with pytest.raises(NoTrack):
-        service.tap(LIVING, 120.0, 1.0)
+        service.tap(LIVING, 120.0, BEAT)
 
 
 def test_a_tap_on_a_group_not_read_is_refused(service, clock):
     with pytest.raises(NoTrack):
-        service.tap(LIVING, 120.0, 1.0)
+        service.tap(LIVING, 120.0, BEAT)
     _read(service, clock, _group())
     with pytest.raises(NoTrack):
-        service.tap(PATIO, 120.0, 1.0)
+        service.tap(PATIO, 120.0, BEAT)
 
 
-def test_a_tap_shows_only_while_the_setting_is_on(service, store, clock):
+def test_with_tempo_lookup_off_a_tap_is_taken_and_shown(service, store, lookups, clock):
+    store.set_setting(TEMPO_LOOKUP, "false")
+    store.remember_tempo(KEY, 120.0, "deezer", T0)  # Deezer's, from before it was turned off
     first = _read(service, clock, _group())
-    service.tap(LIVING, 120.0, 31.5)
+    assert _tempo(first) == (None, None, None)  # no tempo of Deezer's shows
+    service.tap(LIVING, 121.0, BEAT)  # near Deezer's, but Deezer is off: the tap is the tempo
+    assert store.tempo(KEY) == TempoRow(121.0, "tap", T0)
+    second = _read(service, clock, _group(), prev=first)
+    assert _tempo(second)[::2] == (121.0, "tap") and _locked_to(second, BEAT)
+    paused = _read(service, clock, _group(transport="PAUSED_PLAYBACK"), prev=second)
+    assert _tempo(paused) == (121.0, None, "tap")  # the song's tapped tempo, from the cache
+    assert service.wait_idle() and lookups.calls == []
+
+
+def test_with_tempo_lookup_off_a_tap_that_kept_deezers_tempo_is_hidden(service, store, clock):
+    store.remember_tempo(KEY, 120.0, "deezer", T0)
+    first = _read(service, clock, _group())
+    service.tap(LIVING, 121.0, BEAT)  # Deezer's tempo kept, the beat locked
     store.set_setting(TEMPO_LOOKUP, "false")
     second = _read(service, clock, _group(), prev=first)
     assert _tempo(second) == (None, None, None)
     store.set_setting(TEMPO_LOOKUP, "true")
-    assert _tempo(_read(service, clock, _group(), prev=second)) == (120.0, 31.5, "tap")
+    third = _read(service, clock, _group(), prev=second)
+    assert _tempo(third)[::2] == (120.0, "deezer") and _locked_to(third, BEAT)
 
 
 def test_a_lookup_never_replaces_a_tapped_tempo(service, store, lookups, clock):
     lookups.hold = True
     first = _read(service, clock, _group())
     assert lookups.started.wait(5)
-    service.tap(LIVING, 120.0, 31.5)  # while Deezer is being asked
+    service.tap(LIVING, 120.0, BEAT)  # while Deezer is being asked
     lookups.release.set()
     assert service.wait_idle()
     assert store.tempo(KEY) == TempoRow(120.0, "tap", T0)
-    assert _tempo(_read(service, clock, _group(), prev=first)) == (120.0, 31.5, "tap")
+    second = _read(service, clock, _group(), prev=first)
+    assert _tempo(second)[::2] == (120.0, "tap") and _locked_to(second, BEAT)
 
 
 # -- logging -------------------------------------------------------------------------------------
@@ -749,7 +841,7 @@ def test_no_title_or_artist_is_ever_logged(store, notified, clock, caplog):
         deezer.replies["/search"] = _connection_refused
         reading = service.annotate(_state(_group(track=songs[3])), reading, clock.now)
         assert service.wait_idle()
-        service.tap(LIVING, 120.0, 1.0)
+        service.tap(LIVING, 120.0, clock.now)
         service.annotate(_state(_group(track=songs[3])), reading, clock.now)
     finally:
         service.close()

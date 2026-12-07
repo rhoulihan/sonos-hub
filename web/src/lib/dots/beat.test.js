@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { beatPulse, tapTempo, tapTimeMs, trackPosition } from './beat.js'
+import { beatPulse, hubTime, tapTempo, tapTimeMs, trackPosition } from './beat.js'
 
 describe('trackPosition', () => {
   const playing = { transport: 'PLAYING', position_s: 10, position_at: 1000, duration_s: 300 }
@@ -93,7 +93,7 @@ describe('tapTempo', () => {
 
   test('an interval more than 20 % off the median spoils the run', () => {
     expect(tapTempo([0, 500, 1000, 1900])).toBeNull()
-    expect(tapTempo([0, 500, 1000, 1590])).toEqual({ bpm: 120, lastTapMs: 1590 })
+    expect(tapTempo([0, 500, 1000, 1590])).toEqual({ bpm: 60000 / 530, lastTapMs: 1590 })
   })
 
   test('taps 2000 ms apart (30 bpm) are too slow', () => {
@@ -111,12 +111,33 @@ describe('tapTempo', () => {
     expect(tapTempo([0, 100, 200, 7000, 7500, 8000])).toBeNull()
   })
 
-  test('the median interval, so one slightly long tap does not skew it', () => {
-    expect(tapTempo([0, 500, 1000, 1500, 2050])).toEqual({ bpm: 120, lastTapMs: 2050 })
+  test('the span sets the tempo, (last − first) / (taps − 1); the median only finds outliers', () => {
+    // Intervals 500, 500, 500, 600: the median is 500 (120 bpm), the span 2100 / 4 = 525.
+    expect(tapTempo([0, 500, 1000, 1500, 2100])).toEqual({ bpm: 60000 / 525, lastTapMs: 2100 })
+    // Each tap a little off the beat: the span averages them out.
+    expect(tapTempo([0, 520, 980, 1510, 1990, 2500])).toEqual({ bpm: 120, lastTapMs: 2500 })
   })
 
   test('taps in any order', () => {
     expect(tapTempo([1500, 0, 1000, 500])).toEqual({ bpm: 120, lastTapMs: 1500 })
+  })
+})
+
+describe("hubTime: a moment on this screen's clock, on the hub's", () => {
+  test("the hub's clock when it sent the state, plus the time since it came", () => {
+    // Sent at hub time 1002 (s), received at 5000 ms here: 8000 ms here is 1005 there.
+    expect(hubTime(1002, 1000, 5000, 8000)).toBe(1005)
+  })
+
+  test("without the send time, the group's reading time stands in (age 0, as trackPosition)", () => {
+    expect(hubTime(null, 1000, 5000, 8000)).toBe(1003)
+    expect(hubTime(undefined, 1000, 5000, 8000)).toBe(1003)
+  })
+
+  test('null with no hub time, or no receipt or moment', () => {
+    expect(hubTime(null, null, 5000, 8000)).toBeNull()
+    expect(hubTime(1002, 1000, null, 8000)).toBeNull()
+    expect(hubTime(1002, 1000, 5000, undefined)).toBeNull()
   })
 })
 

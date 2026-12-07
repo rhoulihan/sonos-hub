@@ -43,8 +43,10 @@ const MIN_TAPS = 4
 /**
  * The tempo of a run of taps (ms timestamps), or null:
  * - only the taps within 6 s of the newest count, and it takes at least 4;
- * - the median interval sets the tempo, and any interval more than 20 % off it spoils the run;
- * - bpm = 60000 / median, valid from 40 to 250.
+ * - any interval more than 20 % off the median interval spoils the run;
+ * - the span sets the tempo, the time from the first tap to the last over the intervals between
+ *   them, so each tap's error counts once however many there are: bpm = 60000 / span, valid
+ *   from 40 to 250.
  * lastTapMs is the newest tap, the moment a beat fell.
  */
 export function tapTempo(tapsMs) {
@@ -56,7 +58,8 @@ export function tapTempo(tapsMs) {
   const intervals = recent.slice(1).map((t, i) => t - recent[i])
   const median = middle(intervals)
   if (!(median > 0) || intervals.some((d) => Math.abs(d - median) > 0.2 * median)) return null
-  const bpm = 60000 / median
+  const span = (lastTapMs - recent[0]) / intervals.length
+  const bpm = 60000 / span
   return bpm >= 40 && bpm <= 250 ? { bpm, lastTapMs } : null
 }
 
@@ -65,6 +68,18 @@ function middle(values) {
   const s = [...values].sort((a, b) => a - b)
   const m = Math.floor(s.length / 2)
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
+}
+
+/**
+ * The moment atMs (this screen's Date.now() clock) by the hub's clock, in epoch seconds: the
+ * hub's time when it sent the state (sentAt) plus the time since this screen received it. Without
+ * sentAt the group's reading time (positionAt) stands in, as trackPosition counts a missing
+ * sentAt as age 0. null without either, or without the receipt time or the moment.
+ */
+export function hubTime(sentAt, positionAt, receivedAtMs, atMs) {
+  const sent = Number.isFinite(sentAt) ? sentAt : positionAt
+  if (![sent, receivedAtMs, atMs].every(Number.isFinite)) return null
+  return sent + (atMs - receivedAtMs) / 1000
 }
 
 /** How near now an event's time must be to be believed. */
