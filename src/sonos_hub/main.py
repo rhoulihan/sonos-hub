@@ -35,6 +35,9 @@ def main() -> None:
     logging.basicConfig(
         format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=settings.log_level
     )
+    # httpx logs every request's URL at INFO, and a Spotify search's URL holds what was typed.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
     uvicorn.run(
         build_app(settings),
         host="0.0.0.0",

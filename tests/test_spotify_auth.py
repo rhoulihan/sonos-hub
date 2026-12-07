@@ -28,7 +28,7 @@ from sonos_hub.spotify_errors import (
 from sonos_hub.store import SpotifyAuthRow
 
 CLIENT_ID = "example-client-id"
-CODE = "AQ-code-secret-1"  # the code Spotify's consent page hands back, in the callback address
+CODE = "AQ-code-secret-1-placeholder"  # the code Spotify's consent page hands back, in the callback address
 START = datetime(2026, 12, 7, 12, tzinfo=UTC).timestamp()
 
 
@@ -258,11 +258,12 @@ def _refused(auth: SpotifyAuth, paste: str) -> str:
         lambda state: "",
         lambda state: "   ",
         lambda state: "not the address",
+        lambda state: "AQ-code-is-19-chars",  # too short for a code: a typo, or the wrong text
         lambda state: "http://127.0.0.1:8888/callback",
         lambda state: f"http://127.0.0.1:8888/callback?state={state}",
         lambda state: f"http://127.0.0.1:8888/callback?code=&state={state}",
     ],
-    ids=["empty", "blank", "words", "no-query", "no-code", "empty-code"],
+    ids=["empty", "blank", "words", "short", "no-query", "no-code", "empty-code"],
 )
 def test_a_malformed_paste_is_refused_and_the_sign_in_kept(auth, spotify, store, clock, paste):
     state = _begin(auth, spotify)
@@ -279,6 +280,16 @@ def test_an_address_from_another_sign_in_is_refused(auth, spotify, store, clock)
     assert spotify.requests == []
     assert store.spotify_auth() is None
     assert store.pending_states(now=clock.now) == [state]
+
+
+def test_only_the_newest_ten_sign_ins_can_be_completed(auth, spotify, store, clock):
+    states = []
+    for _ in range(12):
+        states.append(_begin(auth, spotify))
+        clock.now += 1
+    assert store.pending_states(now=clock.now) == states[:1:-1]
+    assert "Connect" in _refused(auth, _callback(states[1]))
+    assert auth.complete(_callback(states[-1])) == "Demo User"
 
 
 def test_an_address_older_than_ten_minutes_is_refused(auth, spotify, store, clock):

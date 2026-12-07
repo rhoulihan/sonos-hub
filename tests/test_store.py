@@ -261,3 +261,11 @@ def test_pending_states_are_the_live_ones_newest_first(store):
     store.add_pending("b", "v2", now=1550.0)
     assert store.pending_states(now=1500.0) == ["b", "a", "old"]
     assert store.pending_states(now=1700.0) == ["b", "a"]  # "old" is 700 s old
+
+
+def test_only_the_newest_ten_pending_sign_ins_are_kept(store):
+    for n in range(12):
+        store.add_pending(f"state-{n}", f"verifier-{n}", now=1000.0 + n // 4)  # ties too
+    assert store.pending_states(now=1005.0) == [f"state-{n}" for n in range(11, 1, -1)]
+    assert store.take_pending("state-1", now=1005.0) is None
+    assert store.take_pending("state-2", now=1005.0) == "verifier-2"

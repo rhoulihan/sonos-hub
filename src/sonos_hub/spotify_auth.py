@@ -43,7 +43,9 @@ HTTP_TIMEOUT_S = 10.0
 REFRESH_MARGIN_S = 60  # an access token with less than this left is refreshed before use
 SIGN_IN_LASTS = timedelta(days=182)  # a refresh token lasts 6 months from the sign-in
 
-_CODE = re.compile(r"[A-Za-z0-9._~-]+")  # a code pasted alone: URL-safe characters only
+# A code pasted alone: URL-safe characters only, and at least 20 of them (Spotify's are hundreds
+# long), so a short slip of text is taken for what it is, not sent to Spotify as a code.
+_CODE = re.compile(r"[A-Za-z0-9._~-]{20,}")
 _ERROR_CODE = re.compile(r"[a-z_]{1,40}")  # an OAuth error code, safe to show and log
 
 _EMPTY = "Paste the address from your browser's address bar."
@@ -106,7 +108,8 @@ class SpotifyAuth:
         self._lock = threading.Lock()
 
     def begin(self) -> str:
-        """The address of Spotify's consent page for a new sign-in, valid for 10 minutes."""
+        """The address of Spotify's consent page for a new sign-in, valid for 10 minutes, or
+        until 10 newer sign-ins have begun."""
         self._configured()
         verifier = secrets.token_urlsafe(64)  # 86 characters: PKCE takes 43 to 128
         state = secrets.token_urlsafe(16)

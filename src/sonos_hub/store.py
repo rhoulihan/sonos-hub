@@ -32,6 +32,7 @@ _MIGRATIONS = (
 SCHEMA_VERSION = len(_MIGRATIONS)  # PRAGMA user_version: the number of migrations applied
 
 PENDING_TTL_S = 600  # a sign-in begun longer ago than this can't be completed
+PENDING_MAX = 10  # sign-ins in progress kept at most: a new one drops the oldest beyond this
 
 
 @dataclass(frozen=True)
@@ -152,7 +153,8 @@ class Store:
         self._write("DELETE FROM spotify_auth", ())
 
     def add_pending(self, state: str, verifier: str, now: float | None = None) -> None:
-        """Keep a begun sign-in's PKCE verifier under its state, dropping any that have expired."""
+        """Keep a begun sign-in's PKCE verifier under its state, dropping any that have expired
+        and all but the newest PENDING_MAX."""
         now = time.time() if now is None else now
         with self._lock, self._conn:
             self._conn.execute(
@@ -161,6 +163,11 @@ class Store:
             self._conn.execute(
                 "INSERT INTO spotify_pending (state, verifier, created_at) VALUES (?, ?, ?)",
                 (state, verifier, now),
+            )
+            self._conn.execute(
+                "DELETE FROM spotify_pending WHERE rowid NOT IN (SELECT rowid FROM spotify_pending"
+                " ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+                (PENDING_MAX,),
             )
 
     def take_pending(self, state: str, now: float | None = None) -> str | None:

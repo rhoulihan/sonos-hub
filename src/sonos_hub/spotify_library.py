@@ -15,6 +15,7 @@ SpotifyForbidden, and any other unexpected reply SpotifyError.
 
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable
 from typing import Any, TypedDict
@@ -71,15 +72,18 @@ class SpotifyLibrary:
         self._http = http
         self._clock = clock
         self._sleep = sleep
-        # Context URI -> (when read, the item, or None if Spotify won't describe it).
+        # Context URI -> (when read, the item, or None if Spotify won't describe it). Calls come
+        # from several threads: the lock is held to read or change it, never over a request.
         self._contexts: dict[str, tuple[float, SpotifyItem | None]] = {}
+        self._contexts_lock = threading.Lock()
 
     def recent(self, limit: int = RECENT_MAX) -> list[SpotifyItem]:
         """The playlists and albums (and Liked Songs) of the last `limit` plays, each once and
         the latest played first, then the tracks played outside any of them.
 
         An artist context is left out (the speakers can't play an artist by URI), and so is a
-        playlist Spotify won't describe (private, deleted, or not for Development Mode).
+        playlist or album Spotify won't describe (private, deleted, not for Development Mode) or
+        answers oddly about. Spotify busy, refusing the hub or the sign-in fails it all.
         """
         body = self._get("/me/player/recently-played", {"limit": min(limit, RECENT_MAX)})
         self._forget_old_contexts()
@@ -109,12 +113,17 @@ class SpotifyLibrary:
         return self._page("/me/tracks", offset, lambda saved: _track(saved.get("track")))
 
     def liked_uris(self, max: int = 100) -> list[str]:
-        """The URIs of the latest `max` liked songs, local files left out, for playing Liked
-        Songs, which has no URI of its own."""
+        """The URIs of the latest `max` liked songs, for playing Liked Songs, which has no URI of
+        its own. Local files are left out, and so are songs Spotify says can't play in the
+        owner's country: the speakers would refuse them one by one."""
         uris: list[str] = []
         for offset in range(0, max, PAGE):
-            body = self._get("/me/tracks", {"limit": min(PAGE, max - offset), "offset": offset})
-            uris += [t.uri for saved in _items(body) if (t := _track(saved.get("track")))]
+            params = {"limit": min(PAGE, max - offset), "offset": offset, "market": "from_token"}
+            body = self._get("/me/tracks", params)
+            for saved in _items(body):
+                track = _track(saved.get("track"))
+                if track and saved["track"].get("is_playable") is not False:
+                    uris.append(track.uri)
             if not body.get("next"):
                 break
         return uris[:max]
@@ -148,22 +157,30 @@ class SpotifyLibrary:
         kind, id_ = match[1], match[2]
         key = f"spotify:{kind}:{id_}"
         now = self._clock()
-        cached = self._contexts.get(key)
+        with self._contexts_lock:
+            cached = self._contexts.get(key)
         if cached is not None and now - cached[0] < LOOKUP_TTL_S:
             return cached[1]
-        if kind == "playlist":
-            body = self._find(f"/playlists/{id_}", {"fields": PLAYLIST_FIELDS})
-            item = _playlist(body, uri=key)
-        else:
-            item = _album(self._find(f"/albums/{id_}"), uri=key)
-        self._contexts[key] = (now, item)
+        try:
+            if kind == "playlist":
+                body = self._find(f"/playlists/{id_}", {"fields": PLAYLIST_FIELDS})
+                item = _playlist(body, uri=key)
+            else:
+                item = _album(self._find(f"/albums/{id_}"), uri=key)
+        except SpotifyError as e:
+            if type(e) is not SpotifyError:  # busy, refusing the hub, signed out: all fail
+                raise
+            item = None  # an odd reply about this one (already logged): leave it out
+        with self._contexts_lock:
+            self._contexts[key] = (now, item)
         return item
 
     def _forget_old_contexts(self) -> None:
         now = self._clock()
-        self._contexts = {
-            uri: kept for uri, kept in self._contexts.items() if now - kept[0] < LOOKUP_TTL_S
-        }
+        with self._contexts_lock:
+            self._contexts = {
+                uri: kept for uri, kept in self._contexts.items() if now - kept[0] < LOOKUP_TTL_S
+            }
 
     def _get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         """Spotify's JSON object for GET `path`."""

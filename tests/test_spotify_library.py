@@ -1,7 +1,9 @@
 import json
 import logging
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -412,6 +414,16 @@ def test_liked_uris_leave_out_local_files(library):
     assert library.liked_uris() == [_track_uri(1), _track_uri(4)]
 
 
+def test_liked_uris_leave_out_songs_that_cant_play_in_the_owners_country(library, api):
+    saved = _fixture("saved_tracks")
+    saved["items"][0]["track"]["is_playable"] = False
+    saved["items"][2]["track"]["is_playable"] = True
+    api.answers["/me/tracks"] = saved
+    assert library.liked_uris() == [_track_uri(4)]
+    (request,) = api.requests
+    assert request.url.params["market"] == "from_token"  # what makes Spotify say is_playable
+
+
 # -- search --------------------------------------------------------------------------------------
 
 
@@ -617,11 +629,45 @@ def test_an_unexpected_reply_is_a_spotify_error_not_busy(library, api, reply):
     assert len(api.requests) == 1
 
 
-def test_an_unexpected_reply_to_a_context_lookup_is_a_spotify_error(library, api):
-    api.answers["/albums/examplealbum0000000001"] = _status(400, "Invalid base62 id")
-    with pytest.raises(SpotifyError) as exc:
+@pytest.mark.parametrize(
+    "reply",
+    [_status(400, "Invalid base62 id"), httpx.Response(200, text="<html>Example error</html>")],
+    ids=["400", "not-json"],
+)
+def test_a_context_spotify_answers_oddly_about_is_left_out(library, api, reply):
+    # One list Spotify won't describe sensibly doesn't cost the owner the rest of Recent.
+    api.answers["/albums/examplealbum0000000001"] = reply
+    assert _uris(library.recent())[:2] == [MIX, "liked"]
+    assert ALBUM not in _uris(library.recent())
+
+
+def test_a_context_lookup_refused_after_a_refresh_is_not_connected(library, api):
+    api.answers["/albums/examplealbum0000000001"] = _status(401)
+    with pytest.raises(SpotifyNotConnected):
         library.recent()
-    assert type(exc.value) is SpotifyError
+
+
+def test_a_context_lookup_in_flight_holds_up_no_other_call(library, api):
+    # The cache of names and art is locked only to read or change it, never while Spotify answers.
+    started, release = threading.Event(), threading.Event()
+    lookups: list[httpx.Request] = []
+
+    def album(request: httpx.Request) -> httpx.Response:
+        lookups.append(request)
+        if len(lookups) == 1:
+            started.set()
+            assert release.wait(5)
+        return httpx.Response(200, json=_fixture("album"))
+
+    api.answers["/albums/examplealbum0000000001"] = album
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            first = pool.submit(library.recent)
+            assert started.wait(5)
+            assert ALBUM in _uris(pool.submit(library.recent).result(timeout=5))
+        finally:
+            release.set()
+        assert ALBUM in _uris(first.result(timeout=5))
 
 
 @pytest.mark.parametrize(
