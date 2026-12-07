@@ -4,8 +4,16 @@ import pytest
 
 from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.fake_gateway import FakeGateway
-from sonos_hub.gateway import SonosGateway, SpeakerUnreachable, UnknownItem, UnknownRoom
+from sonos_hub.gateway import (
+    NotSupported,
+    SonosGateway,
+    SpeakerUnreachable,
+    UnknownItem,
+    UnknownRoom,
+)
 from sonos_hub.model import QueueItem
+
+MIX, SONG = "spotify:playlist:EXAMPLEMIX", "spotify:track:EXAMPLETRACK"
 
 
 def _uuid(g: FakeGateway, name: str) -> str:
@@ -291,6 +299,7 @@ def test_a_room_plays_its_new_groups_queue_and_leaves_without_one():
         lambda g, den: g.clear_queue(den),
         lambda g, den: g.play_favorite(den, "FV:2/1"),
         lambda g, den: g.play_uri(den, "http://example.com/stream", "Example FM", True),
+        lambda g, den: g.play_spotify(den, [SONG], "end"),
     ],
 )
 def test_group_call_with_its_coordinator_offline_names_the_coordinator(call):
@@ -311,3 +320,115 @@ def test_group_call_to_an_offline_member_is_answered_by_its_coordinator():
     g.play_uri(den, "http://example.com/stream", "Example FM", True)
     playing = next(grp for grp in g.snapshot().groups if grp.coordinator_uuid == living)
     assert (playing.transport, playing.track.station) == ("PLAYING", "Example FM")
+
+
+# -- Spotify: one queue entry per URI, titled from `spotify_titles` -----------------------------
+
+
+def _spotify_fake() -> FakeGateway:
+    g = FakeGateway()
+    g.spotify_titles.update({MIX: "Example Mix", SONG: "Example Song"})
+    return g
+
+
+def _group(g: FakeGateway, coord: str):
+    return next(grp for grp in g.snapshot().groups if grp.coordinator_uuid == coord)
+
+
+def test_play_spotify_replace_queues_the_uris_and_plays_the_first():
+    g = _spotify_fake()
+    living, den = _uuid(g, "Living Room"), _uuid(g, "Den")
+    g.queues[living] = _queue("A", "B")
+    notified = []
+    g.subscribe(lambda: notified.append(1))
+    g.play_spotify(den, [MIX, SONG], "replace")
+    assert _titles(g, living) == ["Example Mix", "Example Song"]
+    playing = _group(g, living)
+    assert (playing.transport, playing.track.title) == ("PLAYING", "Example Mix")
+    assert g.calls == [("play_spotify", den, [MIX, SONG], "replace")]
+    assert notified == [1]
+
+
+def test_play_spotify_next_goes_after_the_entry_playing_and_leaves_playback_alone():
+    g = _spotify_fake()
+    patio = _uuid(g, "Patio")
+    g.queues[patio] = _queue("A", "B", "C")
+    g.play_from_queue(patio, 0)
+    g.play_spotify(patio, [MIX, SONG], "next")
+    assert _titles(g, patio) == ["A", "Example Mix", "Example Song", "B", "C"]
+    playing = _group(g, patio)
+    assert (playing.transport, playing.track.title) == ("PLAYING", "A")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        lambda g, p: None,  # nothing played yet
+        lambda g, p: g.play_uri(p, "http://example.com/stream", "Example FM", True),
+        lambda g, p: g.play_favorite(p, "FV:2/2"),
+        lambda g, p: (g.play_from_queue(p, 1), g.clear_queue(p), g.play_spotify(p, [MIX], "end")),
+    ],
+    ids=["none", "radio", "favorite", "queue-cleared"],
+)
+def test_play_spotify_next_without_a_queue_entry_playing_goes_to_the_front(source):
+    g = _spotify_fake()
+    patio = _uuid(g, "Patio")
+    g.queues[patio] = _queue("A", "B")
+    source(g, patio)
+    queued = _titles(g, patio)
+    g.play_spotify(patio, [SONG], "next")
+    assert _titles(g, patio) == ["Example Song", *queued]
+
+
+@pytest.mark.parametrize(
+    ("edit", "order"),
+    [
+        (lambda g, p: g.remove_from_queue(p, 0), "BCSD"),  # one before it goes
+        (lambda g, p: g.remove_from_queue(p, 3), "ABCS"),  # one after it goes
+        (lambda g, p: g.remove_from_queue(p, 2), "ABDS"),  # it goes: the next one plays
+        (lambda g, p: g.move_in_queue(p, 2, 0), "CSABD"),  # it moves
+        (lambda g, p: g.move_in_queue(p, 0, 3), "BCSDA"),  # one moves from before it to after
+        (lambda g, p: g.move_in_queue(p, 3, 0), "DABCS"),  # one moves from after it to before
+        (lambda g, p: g.move_in_queue(p, 0, 1), "BACSD"),  # one moves, staying before it
+    ],
+)
+def test_play_spotify_next_follows_the_entry_playing_through_queue_edits(edit, order):
+    g = _spotify_fake()
+    g.spotify_titles[SONG] = "S"
+    patio = _uuid(g, "Patio")
+    g.queues[patio] = _queue(*"ABCD")
+    g.play_from_queue(patio, 2)  # C
+    edit(g, patio)
+    g.play_spotify(patio, [SONG], "next")
+    assert "".join(_titles(g, patio)) == order
+
+
+def test_play_spotify_end_appends_and_leaves_playback_alone():
+    g = _spotify_fake()
+    patio = _uuid(g, "Patio")
+    g.queues[patio] = _queue("A")
+    g.play_spotify(patio, [SONG, MIX], "end")
+    assert _titles(g, patio) == ["A", "Example Song", "Example Mix"]
+    assert _group(g, patio).transport == "STOPPED"
+    assert g.calls == [("play_spotify", patio, [SONG, MIX], "end")]
+
+
+def test_a_spotify_uri_without_a_title_is_shown_as_itself():
+    g = FakeGateway()
+    patio = _uuid(g, "Patio")
+    g.play_spotify(patio, [SONG], "replace")
+    assert _titles(g, patio) == [SONG] and _group(g, patio).track.title == SONG
+
+
+@pytest.mark.parametrize(
+    "uris",
+    [[], ["spotify:episode:EXAMPLEEPISODE"], [SONG, "https://tidal.com/browse/album/157273956"]],
+)
+def test_play_spotify_of_what_sharelink_cant_add_is_not_supported(uris):
+    g = _spotify_fake()
+    patio = _uuid(g, "Patio")
+    g.queues[patio] = _queue("A")
+    with pytest.raises(NotSupported):
+        g.play_spotify(patio, uris, "replace")
+    assert _titles(g, patio) == ["A"] and g.calls == []
+    assert _group(g, patio).transport == "STOPPED"

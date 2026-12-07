@@ -6,7 +6,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
 from sonos_hub.discovery import SpeakerInfo
-from sonos_hub.gateway import SpeakerUnreachable, UnknownItem, UnknownRoom
+from sonos_hub.gateway import (
+    PlayMode,
+    SpeakerUnreachable,
+    UnknownItem,
+    UnknownRoom,
+    check_spotify,
+)
 from sonos_hub.model import Favorite, Group, QueueItem, Room, SystemState, Track, Transport
 
 # (uuid, name, model, ip) -- the placeholder home from the design spec.
@@ -32,6 +38,7 @@ class _Group:
     members: list[str]
     transport: Transport = "STOPPED"
     track: Track = field(default_factory=Track)
+    queue_index: int | None = None  # the queue entry playing, while the queue is the source
 
 
 class FakeGateway:
@@ -42,6 +49,9 @@ class FakeGateway:
     coordinator, and a queue call addressed to any room of the group acts on it. When the
     coordinator leaves, the group's queue passes to the new coordinator; a room that leaves a
     group, or joins another, has no queue of its own until it leads a group again.
+
+    play_spotify queues one entry per URI, titled from `spotify_titles` (filled by FAKE mode's
+    Spotify library), else by the URI itself.
     """
 
     def __init__(self, seed: str = "home") -> None:
@@ -50,6 +60,7 @@ class FakeGateway:
         self.offline: set[str] = set()
         self.calls: list[tuple] = []
         self.queues: dict[str, list[QueueItem]] = {}  # keyed by group coordinator
+        self.spotify_titles: dict[str, str] = {}  # Spotify URI -> title
         self._favorites = list(_FAVORITES)
         self._rooms = {
             uuid: Room(uuid, name, model, ip, 20, False, True, (uuid,))
@@ -184,20 +195,51 @@ class FakeGateway:
         with self._mutation("play_from_queue", coord, index):
             leader = self._leader(coord)
             item = self._queue_items(leader, index)[index]
-            self._start(leader, Track(title=item.title, artist=item.artist, art_url=item.art_url))
+            track = Track(title=item.title, artist=item.artist, art_url=item.art_url)
+            self._start(leader, track, queue_index=index)
 
     def remove_from_queue(self, coord: str, index: int) -> None:
         with self._mutation("remove_from_queue", coord, index):
-            del self._queue_items(self._leader(coord), index)[index]
+            leader = self._leader(coord)
+            del self._queue_items(leader, index)[index]
+            group = self._group_of(leader)
+            if group.queue_index is not None and index < group.queue_index:
+                group.queue_index -= 1  # removing the entry playing leaves the next one playing
 
     def move_in_queue(self, coord: str, index: int, new_index: int) -> None:
         with self._mutation("move_in_queue", coord, index, new_index):
-            items = self._queue_items(self._leader(coord), index, new_index)
+            leader = self._leader(coord)
+            items = self._queue_items(leader, index, new_index)
             items.insert(new_index, items.pop(index))
+            group = self._group_of(leader)
+            playing = group.queue_index
+            if playing == index:
+                group.queue_index = new_index
+            elif playing is not None and index < playing <= new_index:
+                group.queue_index = playing - 1
+            elif playing is not None and new_index <= playing < index:
+                group.queue_index = playing + 1
 
     def clear_queue(self, coord: str) -> None:
         with self._mutation("clear_queue", coord):
-            self.queues[self._leader(coord)] = []
+            leader = self._leader(coord)
+            self.queues[leader] = []
+            self._group_of(leader).queue_index = None
+
+    def play_spotify(self, coord: str, uris: list[str], mode: PlayMode) -> None:
+        with self._mutation("play_spotify", coord, list(uris), mode):
+            check_spotify(uris, mode)
+            leader = self._leader(coord)
+            items = [QueueItem(0, self.spotify_titles.get(uri, uri), None, None) for uri in uris]
+            if mode == "replace":
+                self.queues[leader] = items
+                self._start(leader, Track(title=items[0].title), queue_index=0)
+            elif mode == "next":
+                playing = self._group_of(leader).queue_index
+                at = 0 if playing is None else playing + 1
+                self.queues.setdefault(leader, [])[at:at] = items
+            else:
+                self.queues.setdefault(leader, []).extend(items)
 
     # -- events ------------------------------------------------------------
 
@@ -257,6 +299,7 @@ class FakeGateway:
             group.coordinator = group.members[0]
             self.queues[group.coordinator] = queue
 
-    def _start(self, coord: str, track: Track) -> None:
+    def _start(self, coord: str, track: Track, queue_index: int | None = None) -> None:
+        """Play `track`: entry `queue_index` of the group's queue, or (None) another source."""
         group = self._group_of(coord)
-        group.track, group.transport = track, "PLAYING"
+        group.track, group.transport, group.queue_index = track, "PLAYING", queue_index

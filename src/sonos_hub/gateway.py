@@ -1,9 +1,15 @@
 """The SonosGateway protocol: the only seam between the hub and the speakers."""
 
+import re
 from collections.abc import Callable
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, get_args, runtime_checkable
 
 from sonos_hub.model import Favorite, QueueItem, SystemState
+
+PlayMode = Literal["replace", "next", "end"]
+# What play_spotify adds: a track, album or playlist URI as Spotify's Web API gives it. Sonos's
+# ShareLink adds these on S1 (checked on the speakers); podcast episodes and shows are left out.
+_SPOTIFY_URI = re.compile(r"spotify:(?:track|album|playlist):[0-9A-Za-z]+")
 
 
 class SpeakerUnreachable(Exception):
@@ -38,6 +44,19 @@ class UnknownItem(Exception):
 
 class NotSupported(Exception):
     """The speaker answered but refused the action, e.g. next or previous on a radio stream."""
+
+
+def check_spotify(uris: list[str], mode: str) -> None:
+    """ValueError for an unknown play mode; NotSupported unless `uris` lists one or more Spotify
+    track, album or playlist URIs (spotify:<kind>:<id>). Web links, artists, podcasts and other
+    services are not played."""
+    if mode not in get_args(PlayMode):
+        raise ValueError(f"unknown play mode: {mode!r}")
+    if not uris:
+        raise NotSupported("no Spotify URI to play")
+    for uri in uris:
+        if not _SPOTIFY_URI.fullmatch(uri):
+            raise NotSupported(f"not a Spotify track, album or playlist: {uri!r}")
 
 
 @runtime_checkable
@@ -88,5 +107,15 @@ class SonosGateway(Protocol):
     def remove_from_queue(self, coord: str, index: int) -> None: ...
     def move_in_queue(self, coord: str, index: int, new_index: int) -> None: ...
     def clear_queue(self, coord: str) -> None: ...
+    def play_spotify(self, coord: str, uris: list[str], mode: PlayMode) -> None:
+        """Queue Spotify `uris` on the group in order: a playlist or album becomes its tracks.
+
+        `replace` clears the queue, then plays it from the first added track; `next` inserts them
+        after the current track while the group plays its queue, else at the front of the queue;
+        `end` appends them. `next` and `end` never start or stop playback. URIs check_spotify
+        refuses raise NotSupported with nothing sent; so does a URI the speaker refuses, once the
+        URIs before it are added (and, for `replace`, the queue is cleared).
+        """
+
     def subscribe(self, on_change: Callable[[], None]) -> None: ...
     def close(self) -> None: ...

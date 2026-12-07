@@ -809,7 +809,9 @@ LIBRARY = (
     "remove_from_queue",
     "move_in_queue",
     "clear_queue",
+    "play_spotify",
 )
+SONG = "spotify:track:EXAMPLETRACK"
 
 
 def _library(monkeypatch, network) -> list[tuple]:
@@ -845,6 +847,10 @@ def _library(monkeypatch, network) -> list[tuple]:
         (lambda g: g.remove_from_queue(KITCHEN, 2), ("remove_from_queue", 2)),
         (lambda g: g.move_in_queue(DEN, 2, 0), ("move_in_queue", 2, 0)),
         (lambda g: g.clear_queue(LIVING), ("clear_queue",)),
+        (
+            lambda g: g.play_spotify(KITCHEN, [SONG], "next"),
+            ("play_spotify", LIVING, [SONG], "next"),
+        ),
     ],
 )
 def test_group_music_goes_to_the_groups_coordinator(network, monkeypatch, call, sent):
@@ -873,6 +879,19 @@ def test_group_music_for_an_unknown_room_contacts_nobody(network, monkeypatch):
     with pytest.raises(UnknownRoom):
         gateway.clear_queue("RINCON_NOPE")
     assert calls == []
+
+
+@pytest.mark.parametrize("uris", [["spotify:episode:EXAMPLEEPISODE"], []])
+def test_spotify_that_sharelink_cant_add_contacts_nobody(network, monkeypatch, uris):
+    # Not even the coordinator: a refusal would count as its answer, and end a down window.
+    gateway = _gateway(network)
+    gateway.snapshot()
+    calls = _library(monkeypatch, network)
+    for zone in network.values():
+        zone.calls.clear()
+    with pytest.raises(NotSupported):
+        gateway.play_spotify(DEN, uris, "replace")
+    assert calls == [] and all(zone.calls == [] for zone in network.values())
 
 
 def test_group_music_with_the_coordinator_unplugged_names_it(network, monkeypatch):

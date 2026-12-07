@@ -15,7 +15,14 @@ from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPExcept
 from soco.groups import ZoneGroup
 
 from sonos_hub import soco_library
-from sonos_hub.gateway import NotSupported, SpeakerError, SpeakerUnreachable, UnknownRoom
+from sonos_hub.gateway import (
+    NotSupported,
+    PlayMode,
+    SpeakerError,
+    SpeakerUnreachable,
+    UnknownRoom,
+    check_spotify,
+)
 from sonos_hub.log_limit import LimitedWarnings
 from sonos_hub.model import Favorite, Group, QueueItem, Room, SystemState, Track, Transport
 from sonos_hub.soco_events import EventSubscriptions
@@ -348,6 +355,11 @@ class SocoGateway:
 
     def clear_queue(self, coord: str) -> None:
         self._to_group(coord, lambda zone, _: soco_library.clear_queue(zone))
+
+    def play_spotify(self, coord: str, uris: list[str], mode: PlayMode) -> None:
+        # Checked before the coordinator is contacted: _send takes a NotSupported for its answer.
+        check_spotify(uris, mode)
+        self._to_group(coord, lambda zone, c: soco_library.play_spotify(zone, c, uris, mode))
 
     def _to_group[T](self, uuid: str, command: Callable[[SoCo, str], T]) -> T:
         """`command(SoCo(coordinator ip), coordinator uuid)` for room `uuid`'s group.

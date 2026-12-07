@@ -8,17 +8,21 @@ already sends these to the coordinator, so the check buys nothing.
 
 from xml.sax.saxutils import escape
 
-from soco import SoCo
+from soco import SoCo, config
 from soco.data_structures import DidlContainer, DidlFavorite, DidlObject
 from soco.data_structures_entry import from_didl_string
-from soco.exceptions import DIDLMetadataError
+from soco.exceptions import DIDLMetadataError, SoCoUPnPException
+from soco.plugins.sharelink import ShareLinkPlugin
 
-from sonos_hub.gateway import NotSupported, UnknownItem
+from sonos_hub.gateway import NotSupported, PlayMode, UnknownItem, check_spotify
 from sonos_hub.model import Favorite, QueueItem
 
 QUEUE_PAGE = 100  # queue entries per Browse
 QUEUE_LIMIT = 1000  # entries listed at most; a longer queue is listed up to here
 FAVORITES_LIMIT = 1000  # favorites read, in one Browse
+# Seconds a speaker may take to answer an add of a music service's playlist or album, which it
+# first fetches from the service (Home Assistant allows 30). Connecting gets REQUEST_TIMEOUT.
+ADD_TIMEOUT = 30
 
 _INSTANCE = ("InstanceID", 0)
 _PLAY_ARGS = [_INSTANCE, ("Speed", 1)]  # what SoCo's play() sends
@@ -206,3 +210,59 @@ def _browse_queue(zone: SoCo, start: int, count: int) -> dict:
 def _art(zone: SoCo, item: DidlObject) -> str | None:
     url = getattr(item, "album_art_uri", None)
     return zone.music_library.build_album_art_full_uri(url) if url else None
+
+
+# -- Spotify -----------------------------------------------------------------------------------
+
+
+def play_spotify(zone: SoCo, coordinator_uuid: str, uris: list[str], mode: PlayMode) -> None:
+    """SonosGateway.play_spotify, with Sonos's ShareLink adding each URI to the queue.
+
+    Every URI is checked first, so `replace` never clears the queue for one ShareLink can't add.
+    `next` inserts each at the same place, the last first, so they keep their order. A refusal,
+    or an add answered without where it went, raises NotSupported.
+    """
+    check_spotify(uris, mode)
+    share = ShareLinkPlugin(zone)
+    if mode == "replace":
+        clear_queue(zone)
+        first = _add_share_link(share, uris[0], 0, as_next=False)
+        for uri in uris[1:]:
+            _add_share_link(share, uri, 0, as_next=False)
+        _play_queue_at(zone, coordinator_uuid, first)
+    elif mode == "next":
+        position = _next_position(zone)
+        for uri in reversed(uris):
+            _add_share_link(share, uri, position, as_next=True)
+    else:
+        for uri in uris:
+            _add_share_link(share, uri, 0, as_next=False)
+
+
+def _add_share_link(share: ShareLinkPlugin, uri: str, position: int, as_next: bool) -> int:
+    """Add `uri` at queue position `position` (1-based; 0 is the end) and return the position
+    its first track went to."""
+    try:
+        first = share.add_share_link_to_queue(
+            uri, position=position, as_next=as_next, timeout=(config.REQUEST_TIMEOUT, ADD_TIMEOUT)
+        )
+    except SoCoUPnPException as e:
+        raise NotSupported(f"the speaker refused {uri}") from e
+    # ShareLink reads FirstTrackNumberEnqueued as int(reply[...]): a reply without one (SoCo's
+    # True for no arguments, or no or an empty value) fails there.
+    except (TypeError, KeyError, ValueError) as e:
+        raise NotSupported(f"the speaker did not say where {uri} went") from e
+    if first < 1:
+        raise NotSupported(f"the speaker did not say where {uri} went")
+    return first
+
+
+def _next_position(zone: SoCo) -> int:
+    """Where `next` inserts (1-based): after the current track while the queue is the source,
+    else at the front of the queue."""
+    source = zone.avTransport.GetMediaInfo([_INSTANCE])["CurrentURI"]
+    if not source.startswith("x-rincon-queue:"):
+        return 1
+    # What SoCo's get_current_track_info() sends.
+    track = zone.avTransport.GetPositionInfo([_INSTANCE, ("Channel", "Master")])["Track"]
+    return int(track) + 1

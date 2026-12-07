@@ -8,8 +8,11 @@ from types import SimpleNamespace
 from xml.sax.saxutils import escape
 
 import pytest
+import soco
 from soco import SoCo
+from soco.exceptions import SoCoUPnPException
 from soco.music_library import MusicLibrary
+from soco.plugins.sharelink import ShareLinkPlugin
 
 from sonos_hub import soco_library
 from sonos_hub.gateway import NotSupported, UnknownItem
@@ -98,7 +101,13 @@ class Coordinator:
         self.base_url = BASE_URL
         self.favorites = favorites
         self.queue = list(queue)  # one title per letter
+        self.source = ""  # the transport's CurrentURI (GetMediaInfo)
+        self.track_number = 0  # the current track, 1-based (GetPositionInfo)
+        self.expands: dict[str, list[str]] = {}  # an enqueued URI -> the entries it becomes
+        self.refuse: set[str] = set()  # enqueued URIs answered with a UPnP fault
+        self.add_reply: object = None  # AddURIToQueue's reply, if not the usual one
         self.sent: list[tuple[str, list]] = []
+        self.options: list[tuple[str, dict]] = []  # keyword options an action was sent with
         self.browsed: list[dict] = []
         self.contentDirectory = SimpleNamespace(Browse=self._browse)
         actions = (
@@ -109,6 +118,8 @@ class Coordinator:
             "RemoveTrackFromQueue",
             "ReorderTracksInQueue",
             "RemoveAllTracksFromQueue",
+            "GetMediaInfo",
+            "GetPositionInfo",
         )
         self.avTransport = SimpleNamespace(**{a: partial(self._action, a) for a in actions})
         self.music_library = MusicLibrary(self)
@@ -136,13 +147,32 @@ class Coordinator:
             "UpdateID": "7",
         }
 
-    def _action(self, action: str, args: list) -> dict:
+    def _action(self, action: str, args: list, **options) -> object:
         assert isinstance(args, list)
         self.sent.append((action, args))
+        if options:
+            self.options.append((action, options))
         a = dict(args)
         if action == "AddURIToQueue":
-            self.queue.append(a["EnqueuedURI"])
-            return {"FirstTrackNumberEnqueued": str(len(self.queue)), "NumTracksAdded": "1"}
+            uri = a["EnqueuedURI"]
+            if uri in self.refuse:
+                raise SoCoUPnPException("UPnP Error 800 received: refused", "800", "<x/>")
+            # Sonos semantics: DesiredFirstTrackNumberEnqueued is 1-based, 0 adds at the end.
+            entries = self.expands.get(uri, [uri])
+            position = a["DesiredFirstTrackNumberEnqueued"]
+            at = len(self.queue) if position == 0 else position - 1
+            self.queue[at:at] = entries
+            if self.add_reply is not None:
+                return self.add_reply
+            return {
+                "FirstTrackNumberEnqueued": str(at + 1),
+                "NumTracksAdded": str(len(entries)),
+                "NewQueueLength": str(len(self.queue)),
+            }
+        if action == "GetMediaInfo":
+            return {"NrTracks": str(len(self.queue)), "CurrentURI": self.source}
+        if action == "GetPositionInfo":
+            return {"Track": str(self.track_number), "TrackURI": ""}
         if action == "RemoveTrackFromQueue":
             del self.queue[int(a["ObjectID"].removeprefix("Q:0/")) - 1]
         if action == "ReorderTracksInQueue":
@@ -419,3 +449,185 @@ def test_index_out_of_range_is_unknown_item_and_sends_nothing(call):
     with pytest.raises(UnknownItem):
         call(zone)
     assert zone.sent == [] and zone.queue == ["A", "B", "C"]
+
+
+# -- playing Spotify (Sonos's ShareLink) -------------------------------------------------------
+
+MIX = "spotify:playlist:EXAMPLEMIX"
+ALBUM = "spotify:album:EXAMPLEALBUM"
+SONG = "spotify:track:EXAMPLETRACK"
+# What ShareLink enqueues for each: a playlist or an album is a container the speaker expands.
+ENQUEUED = {
+    MIX: "x-rincon-cpcontainer:1006206cspotify%3aplaylist%3aEXAMPLEMIX",
+    ALBUM: "x-rincon-cpcontainer:1004206cspotify%3aalbum%3aEXAMPLEALBUM",
+    SONG: "spotify%3atrack%3aEXAMPLETRACK",
+}
+QUEUE_SOURCE = f"x-rincon-queue:{COORD}#0"
+PLAY_QUEUE = [
+    (
+        "SetAVTransportURI",
+        [("InstanceID", 0), ("CurrentURI", QUEUE_SOURCE), ("CurrentURIMetaData", "")],
+    ),
+    ("Seek", [("InstanceID", 0), ("Unit", "TRACK_NR"), ("Target", 1)]),
+    PLAY,
+]
+
+
+def _spotify_zone(queue: str = "") -> Coordinator:
+    """A coordinator on which the playlist becomes entries M1 and M2, the album A1, the track S."""
+    zone = Coordinator(queue=queue)
+    zone.expands = {ENQUEUED[MIX]: ["M1", "M2"], ENQUEUED[ALBUM]: ["A1"], ENQUEUED[SONG]: ["S"]}
+    return zone
+
+
+def _actions(zone: Coordinator) -> list[str]:
+    return [action for action, _ in zone.sent]
+
+
+def _adds(zone: Coordinator) -> list[tuple[str, int, int]]:
+    """(EnqueuedURI, DesiredFirstTrackNumberEnqueued, EnqueueAsNext) of each AddURIToQueue."""
+    return [
+        (a["EnqueuedURI"], a["DesiredFirstTrackNumberEnqueued"], a["EnqueueAsNext"])
+        for a in (dict(args) for action, args in zone.sent if action == "AddURIToQueue")
+    ]
+
+
+def test_each_uri_is_added_as_sonos_sharelink_adds_it():
+    zone = _spotify_zone()
+    soco_library.play_spotify(zone, COORD, [MIX, SONG], "end")
+    reference = Coordinator()
+    for uri in (MIX, SONG):
+        ShareLinkPlugin(reference).add_share_link_to_queue(uri)
+    assert zone.sent == reference.sent
+
+
+def test_replace_clears_the_queue_adds_each_uri_in_order_and_plays_from_the_first():
+    zone = _spotify_zone(queue="XY")
+    soco_library.play_spotify(zone, COORD, [MIX, SONG], "replace")
+    assert zone.queue == ["M1", "M2", "S"]
+    assert zone.sent[0] == ("RemoveAllTracksFromQueue", [("InstanceID", 0)])
+    assert _adds(zone) == [(ENQUEUED[MIX], 0, 0), (ENQUEUED[SONG], 0, 0)]
+    assert zone.sent[3:] == PLAY_QUEUE
+    assert len(zone.sent) == 6
+
+
+def test_replace_plays_from_where_the_speaker_put_the_first_uri():
+    zone = _spotify_zone()
+    zone.add_reply = {"FirstTrackNumberEnqueued": "4", "NumTracksAdded": "1"}
+    soco_library.play_spotify(zone, COORD, [SONG], "replace")
+    assert zone.sent[-2] == ("Seek", [("InstanceID", 0), ("Unit", "TRACK_NR"), ("Target", 4)])
+
+
+def test_next_inserts_after_the_current_track_in_the_given_order_and_plays_nothing():
+    zone = _spotify_zone(queue="ABCD")
+    zone.source, zone.track_number = QUEUE_SOURCE, 2
+    soco_library.play_spotify(zone, COORD, [MIX, SONG], "next")
+    assert zone.queue == ["A", "B", "M1", "M2", "S", "C", "D"]
+    assert zone.sent[:2] == [
+        ("GetMediaInfo", [("InstanceID", 0)]),
+        ("GetPositionInfo", [("InstanceID", 0), ("Channel", "Master")]),
+    ]
+    # Each goes in at the same place, the last first, so they end up in the given order.
+    assert _adds(zone) == [(ENQUEUED[SONG], 3, 1), (ENQUEUED[MIX], 3, 1)]
+    assert len(zone.sent) == 4
+
+
+@pytest.mark.parametrize(
+    ("source", "track_number", "queue", "order"),
+    [
+        ("x-sonosapi-stream:s0000?sid=254&flags=8224&sn=0", 1, "AB", ["S", "A", "B"]),  # radio
+        ("", 0, "AB", ["S", "A", "B"]),  # nothing has played yet
+        (QUEUE_SOURCE, 0, "", ["S"]),  # the queue is empty
+    ],
+    ids=["radio", "no-source", "empty-queue"],
+)
+def test_next_without_a_queue_track_playing_goes_to_the_front(source, track_number, queue, order):
+    zone = _spotify_zone(queue=queue)
+    zone.source, zone.track_number = source, track_number
+    soco_library.play_spotify(zone, COORD, [SONG], "next")
+    assert zone.queue == order
+    assert _adds(zone) == [(ENQUEUED[SONG], 1, 1)]
+    assert not {"SetAVTransportURI", "Seek", "Play"} & set(_actions(zone))
+
+
+def test_end_appends_in_order_and_neither_clears_nor_plays():
+    zone = _spotify_zone(queue="AB")
+    soco_library.play_spotify(zone, COORD, [MIX, ALBUM, SONG], "end")
+    assert zone.queue == ["A", "B", "M1", "M2", "A1", "S"]
+    assert _adds(zone) == [(ENQUEUED[u], 0, 0) for u in (MIX, ALBUM, SONG)]
+    assert _actions(zone) == ["AddURIToQueue"] * 3
+
+
+@pytest.mark.parametrize("mode", ["replace", "next", "end"])
+@pytest.mark.parametrize(
+    "uris",
+    [
+        [],
+        ["spotify:episode:EXAMPLEEPISODE"],  # a podcast episode
+        ["spotify:show:EXAMPLESHOW"],
+        ["spotify:artist:EXAMPLEARTIST"],
+        ["https://open.spotify.com/playlist/EXAMPLEMIX"],
+        ["https://tidal.com/browse/album/157273956"],
+        ["spotify:track:"],
+        ["spotify:track:EXAMPLE TRACK"],
+        [SONG, "spotify:episode:EXAMPLEEPISODE"],  # one such URI stops them all
+    ],
+)
+def test_what_is_not_a_spotify_track_album_or_playlist_is_not_supported_and_sends_nothing(
+    uris, mode
+):
+    zone = _spotify_zone(queue="AB")
+    with pytest.raises(NotSupported):
+        soco_library.play_spotify(zone, COORD, uris, mode)
+    assert zone.sent == [] and zone.queue == ["A", "B"]
+
+
+def test_an_unknown_play_mode_sends_nothing():
+    zone = _spotify_zone(queue="AB")
+    with pytest.raises(ValueError):
+        soco_library.play_spotify(zone, COORD, [SONG], "shuffle")
+    assert zone.sent == []
+
+
+@pytest.mark.parametrize("mode", ["next", "end"])
+def test_a_uri_the_speaker_refuses_is_not_supported_and_the_queue_is_untouched(mode):
+    zone = _spotify_zone(queue="AB")
+    zone.source, zone.track_number = QUEUE_SOURCE, 1
+    zone.refuse = {ENQUEUED[SONG]}
+    with pytest.raises(NotSupported):
+        soco_library.play_spotify(zone, COORD, [SONG], mode)
+    assert zone.queue == ["A", "B"]
+    assert not {"RemoveAllTracksFromQueue", "Play"} & set(_actions(zone))
+
+
+def test_a_replace_the_speaker_refuses_is_not_supported_and_plays_nothing():
+    zone = _spotify_zone(queue="AB")
+    zone.refuse = {ENQUEUED[SONG]}
+    with pytest.raises(NotSupported):
+        soco_library.play_spotify(zone, COORD, [SONG], "replace")
+    # The URI was a valid one, so the queue was cleared before the speaker refused it.
+    assert zone.queue == []
+    assert not {"SetAVTransportURI", "Seek", "Play"} & set(_actions(zone))
+
+
+@pytest.mark.parametrize("mode", ["replace", "next", "end"])
+@pytest.mark.parametrize(
+    "reply",
+    [True, {}, {"FirstTrackNumberEnqueued": ""}, {"FirstTrackNumberEnqueued": "0"}],
+    ids=["no-arguments", "no-number", "empty", "zero"],  # True: SoCo's reply without arguments
+)
+def test_an_add_answered_without_where_it_went_is_not_supported(reply, mode):
+    zone = _spotify_zone(queue="AB")
+    zone.add_reply = reply
+    with pytest.raises(NotSupported):
+        soco_library.play_spotify(zone, COORD, [SONG], mode)
+    assert not {"SetAVTransportURI", "Seek", "Play"} & set(_actions(zone))
+
+
+def test_an_add_gives_the_speaker_longer_to_answer_but_not_to_connect(monkeypatch):
+    monkeypatch.setattr(soco.config, "REQUEST_TIMEOUT", 3)
+    zone = _spotify_zone()
+    soco_library.play_spotify(zone, COORD, [MIX, SONG], "end")
+    timeout = (3, soco_library.ADD_TIMEOUT)
+    assert zone.options == [("AddURIToQueue", {"timeout": timeout})] * 2
+    assert soco_library.ADD_TIMEOUT > 3
