@@ -19,7 +19,7 @@ Spec: docs/superpowers/specs/2026-12-06-sonos-hub-design.md
 ## Later plans
 - [ ] Plan 2 — reboot resume + scheduler
 - [ ] Plan 3 — Spotify
-- [ ] Plan 4 — PC agent + channels
+- [ ] Plan 4 — PC agent + channels (starts with the video-sync driver experiment: do browsers delay video for a high-latency audio device? + driver-signing cost)
 - [ ] Plan 5 — Samsung TV dashboard
 
 ## Owner checks (audible — not automated)

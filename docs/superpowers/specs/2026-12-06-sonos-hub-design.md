@@ -129,6 +129,21 @@ reach the app and for discovery).
   - The hub lists channels in the music picker ("Office-PC · Ch 2 → Kitchen") and plays them as
     radio streams. 1–3 s latency accepted. YouTube is covered by this path.
   - The PC's real speakers/headphones stay a normal output, untouched.
+  - **Video sync (added 2026-12-07).** Speakers play PC audio 1–3 s late, so video must be held
+    back by the same amount. The PC agent measures the real end-to-end delay (a short chirp heard
+    by the PC microphone; ms-level) and keeps the stream's delay steady (corrects clock drift).
+    Two ways to apply it, chosen by an experiment that opens Plan 4:
+    - **Experiment first (time-boxed, no product code):** does Chrome/Edge on Windows hold video
+      back when the audio device reports a long latency (1–3 s)? Test with an existing virtual
+      audio device set to a large buffer, measuring A/V offset on a sync-test video. Also cost
+      out a signed Windows virtual audio driver (EV certificate + Microsoft attestation vs.
+      test-signing mode, and what that does to the PC's security).
+    - **If browsers honour it → latency-reporting driver:** a virtual audio device whose reported
+      latency equals the measured delay, so every player (YouTube in a browser included) delays
+      its own video. Sonos's internal group sync is not reverse-engineered (undocumented,
+      likely closed; joining it would only tell the PC the same delay).
+    - **If not → player offset:** the agent drives mpv/VLC (YouTube via yt-dlp) with an audio
+      offset equal to the measured delay; browser video keeps the plain 1–3 s delay.
 
 ### Automations
 - Schedule engine: APScheduler in-process; sunrise/sunset from `astral` with configured lat/long
