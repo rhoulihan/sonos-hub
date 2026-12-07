@@ -16,7 +16,7 @@ export function createLive({
   WebSocketImpl = WebSocket,
   backoff = [1000, 2000, 5000, 10000],
   silenceMs = 45000,
-  doc = globalThis.document,
+  doc = document,
 }) {
   let state = $state(null) // the last snapshot; kept while reconnecting
   let connected = $state(false)
