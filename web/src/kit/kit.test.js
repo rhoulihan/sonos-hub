@@ -1,5 +1,6 @@
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { reactive } from '../../test/reactive.svelte.js'
 import Fader from './Fader.svelte'
 import Key from './Key.svelte'
 import Knob from './Knob.svelte'
@@ -218,10 +219,12 @@ describe('Fader', () => {
 describe('Knob', () => {
   const knob = () => target.querySelector('[role=slider]')
   const now = () => knob().getAttribute('aria-valuenow')
-  const key = (k, type = 'keydown') =>
-    knob().dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true }))
-  const pointer = (type, clientY) =>
-    knob().dispatchEvent(new PointerEvent(type, { clientY, pointerId: 1, bubbles: true }))
+  const key = (k, type = 'keydown', init = {}) =>
+    knob().dispatchEvent(
+      new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true, ...init }),
+    )
+  const pointer = (type, clientY, pointerId = 1) =>
+    knob().dispatchEvent(new PointerEvent(type, { clientY, pointerId, bubbles: true }))
 
   const bass = (props = {}) =>
     render(Knob, { value: 3, min: -10, max: 10, label: 'Bass', ...props })
@@ -235,6 +238,7 @@ describe('Knob', () => {
     expect(now()).toBe('3')
     expect(knob().getAttribute('aria-valuetext')).toBe('3')
     expect(knob().hasAttribute('aria-disabled')).toBe(false)
+    expect(knob().getAttribute('aria-orientation')).toBe('vertical')
   })
 
   test('aria-valuetext and the readout use format', () => {
@@ -295,24 +299,91 @@ describe('Knob', () => {
     expect(onchange).toHaveBeenCalledOnce()
   })
 
-  test('a vertical drag turns it; onchange on pointerup', () => {
+  test('a vertical drag turns it (160 px for the full range: 8 px a step here)', () => {
     const oninput = vi.fn()
     const onchange = vi.fn()
     bass({ value: 0, oninput, onchange })
     pointer('pointerdown', 100)
-    pointer('pointermove', 70)
+    pointer('pointermove', 60)
     flushSync()
     expect(now()).toBe('5')
-    pointer('pointermove', 113)
+    pointer('pointermove', 116)
     flushSync()
     expect(now()).toBe('-2')
     expect(oninput.mock.calls).toEqual([[5], [-2]])
     expect(onchange).not.toHaveBeenCalled()
-    pointer('pointerup', 113)
+    pointer('pointerup', 116)
     expect(onchange.mock.calls).toEqual([[-2]])
     pointer('pointermove', 0)
     flushSync()
     expect(now()).toBe('-2')
+  })
+
+  test('80 px up from the middle reaches the top, whatever the range', () => {
+    render(Knob, { value: 0, min: -100, max: 100, label: 'Balance' })
+    pointer('pointerdown', 100)
+    pointer('pointermove', 20)
+    flushSync()
+    expect(now()).toBe('100')
+    unmount(component)
+    bass({ value: 0 })
+    pointer('pointerdown', 100)
+    pointer('pointermove', 20)
+    flushSync()
+    expect(now()).toBe('10')
+  })
+
+  test('sweepPx sets the drag for the full range', () => {
+    bass({ value: 0, sweepPx: 40 })
+    pointer('pointerdown', 100)
+    pointer('pointermove', 90)
+    flushSync()
+    expect(now()).toBe('5')
+  })
+
+  test('a second pointer does not take over a drag', () => {
+    bass({ value: 0 })
+    pointer('pointerdown', 100, 1)
+    pointer('pointerdown', 50, 2)
+    pointer('pointermove', 60, 1)
+    pointer('pointermove', 0, 2)
+    flushSync()
+    expect(now()).toBe('5')
+  })
+
+  test('a lost pointer capture ends the drag', () => {
+    const onchange = vi.fn()
+    bass({ value: 0, onchange })
+    pointer('pointerdown', 100)
+    pointer('pointermove', 92)
+    pointer('lostpointercapture', 92)
+    expect(onchange.mock.calls).toEqual([[1]])
+    pointer('pointermove', 20)
+    pointer('pointerup', 20)
+    flushSync()
+    expect(now()).toBe('1')
+    expect(onchange).toHaveBeenCalledOnce()
+  })
+
+  test('leaving the knob mid-turn ends the turn', () => {
+    const onchange = vi.fn()
+    bass({ onchange })
+    key('ArrowUp')
+    knob().dispatchEvent(new FocusEvent('blur'))
+    expect(onchange.mock.calls).toEqual([[4]])
+    knob().dispatchEvent(new FocusEvent('blur'))
+    expect(onchange).toHaveBeenCalledOnce()
+  })
+
+  test('with Alt, Ctrl or Meta held its keys are the browser\'s', () => {
+    const oninput = vi.fn()
+    bass({ oninput })
+    for (const held of ['altKey', 'ctrlKey', 'metaKey']) {
+      expect(key('ArrowUp', 'keydown', { [held]: true }), held).toBe(true)
+    }
+    flushSync()
+    expect(now()).toBe('3')
+    expect(oninput).not.toHaveBeenCalled()
   })
 
   test('only the main mouse button drags', () => {
@@ -409,6 +480,18 @@ describe('Toggle', () => {
     render(Toggle, { checked: false, label: 'Light' })
     expect(lever().getAttribute('y2')).toBe('54')
     expect(target.querySelector('.word').classList.contains('lit')).toBe(false)
+  })
+
+  test('a flip holds while checked is unchanged; a caller owning the state can undo it', () => {
+    const onchange = (v) => (props.checked = v) // the caller's own state
+    const props = reactive({ checked: false, label: 'Loudness', onchange })
+    render(Toggle, props)
+    button().click()
+    flushSync()
+    expect(button().getAttribute('aria-checked')).toBe('true')
+    props.checked = false // the request failed
+    flushSync()
+    expect(button().getAttribute('aria-checked')).toBe('false')
   })
 
   test('disabled blocks the flip', () => {

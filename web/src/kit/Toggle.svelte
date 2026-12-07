@@ -3,8 +3,10 @@
   // when `checked`, down and dark when not, with `label` printed under it (its accessible name).
   // At least 88 px wide, about 76 px tall; no outer margin.
   //
-  // A click flips it at once and calls `onchange(next)`; `checked` sets it, and a flip holds until
-  // `checked` changes (bind:checked works too).
+  // A click flips it at once and calls `onchange(next)`; `checked` sets it. The flip is local and
+  // holds until `checked` changes, so a caller that must undo it after a failed request either
+  // uses bind:checked (setting it back reverts the lever) or owns the state: sets its own value
+  // in onchange and back on failure, so `checked` changes twice.
   let { checked = $bindable(false), label, onchange, disabled = false } = $props()
 
   function flip() {

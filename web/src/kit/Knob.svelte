@@ -3,13 +3,18 @@
   // with `label` printed under it and the value, as `format` gives it, under that. 88 px wide;
   // the whole unit is the touch target. No outer margin.
   //
-  // A slider (role, aria values, focusable). Drag up to turn it up, down to turn it down (6 px a
-  // step); or keys: arrows a step (up and right increase), PageUp/PageDown a tenth of the range,
-  // Home/End to min/max. `oninput(v)` on every change; `onchange(v)` on the pointerup or keyup
-  // that ends a turn that changed it. The caller throttles. `value` sets it; a turn holds its own
-  // until `value` changes.
+  // A slider (role, aria values, focusable). Drag up to turn it up, down to turn it down:
+  // `sweepPx` (160) px of drag cover the whole range, whatever its size. Or keys: arrows a step
+  // (up and right increase), PageUp/PageDown a tenth of the range, Home/End to min/max; with Alt,
+  // Ctrl or Meta held they are left to the browser.
+  //
+  // `oninput(v)` on every change. `onchange(v)` once when a turn that changed it ends: on the
+  // pointerup, pointercancel or lost pointer capture that ends a drag, a keyup, or the knob losing
+  // focus. The caller throttles. `value` sets it, and a turn holds its own until `value` changes;
+  // but a hub echo arriving mid-turn does change `value` and jolts the knob, so a caller holds its
+  // own value (and passes it as `value`) from the first oninput until onchange.
   // `cap`: 'grey' | 'blue' | 'green'.
-  import { dragValue, keyValue } from './knob.js'
+  import { dragValue, keyValue, validStep } from './knob.js'
 
   let {
     value = $bindable(0),
@@ -19,6 +24,7 @@
     label,
     cap = 'grey',
     format = (v) => String(v),
+    sweepPx = 160,
     oninput,
     onchange,
     disabled = false,
@@ -45,6 +51,9 @@
     max > min ? -135 + (270 * Math.min(1, Math.max(0, (value - min) / (max - min)))) : -135,
   )
 
+  // Drag px per step: `sweepPx` for the whole range. (min = max: Infinity, the knob can't move.)
+  const pxPerStep = $derived((sweepPx * validStep(step)) / (max - min))
+
   let moved = false // changed since the last onchange
   let drag = null // { id, y, start } while a pointer holds the knob
 
@@ -62,7 +71,7 @@
   }
 
   function keydown(event) {
-    if (disabled) return
+    if (disabled || event.altKey || event.ctrlKey || event.metaKey) return
     const next = keyValue(event.key, value, step, min, max)
     if (next === null) return
     event.preventDefault()
@@ -74,7 +83,8 @@
   }
 
   function pointerdown(event) {
-    if (disabled || event.button !== 0) return // a finger, a pen, or the main mouse button
+    // One pointer at a time: a finger, a pen, or the main mouse button.
+    if (disabled || drag || event.button !== 0) return
     drag = { id: event.pointerId, y: event.clientY, start: value }
     // The moves keep coming here when the finger leaves the knob.
     event.currentTarget.setPointerCapture?.(event.pointerId)
@@ -82,10 +92,11 @@
 
   function pointermove(event) {
     if (!drag || event.pointerId !== drag.id) return
-    set(dragValue(drag.start, event.clientY - drag.y, step, min, max))
+    set(dragValue(drag.start, event.clientY - drag.y, step, min, max, pxPerStep))
   }
 
-  function pointerup(event) {
+  /** The drag's pointer is up, cancelled, or no longer captured. */
+  function release(event) {
     if (!drag || event.pointerId !== drag.id) return
     drag = null
     end()
@@ -100,15 +111,18 @@
   aria-label={label}
   aria-valuemin={min}
   aria-valuemax={max}
+  aria-orientation="vertical"
   aria-valuenow={value}
   aria-valuetext={format(value)}
   aria-disabled={disabled ? 'true' : undefined}
   onkeydown={keydown}
   onkeyup={keyup}
+  onblur={end}
   onpointerdown={pointerdown}
   onpointermove={pointermove}
-  onpointerup={pointerup}
-  onpointercancel={pointerup}
+  onpointerup={release}
+  onpointercancel={release}
+  onlostpointercapture={release}
 >
   <svg class="dial" width="64" height="64" viewBox="0 0 64 64" aria-hidden="true">
     <defs>

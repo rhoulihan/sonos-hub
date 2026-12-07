@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { dragValue, keyValue, snap } from './knob.js'
+import { dragValue, keyValue, snap, validStep } from './knob.js'
 
 describe('dragValue', () => {
   test('up increases, one step per 6 px', () => {
@@ -74,5 +74,19 @@ describe('keyValue', () => {
   test('null for any other key', () => {
     expect(key('Enter', 3)).toBeNull()
     expect(key('Tab', 3)).toBeNull()
+  })
+})
+
+describe('a step that is not positive counts as 1', () => {
+  test.each([0, -1, Number.NaN, undefined])('step %s', (step) => {
+    expect(validStep(step)).toBe(1)
+    expect(snap(3.4, step, -10, 10)).toBe(3)
+    expect(dragValue(0, -30, step, -10, 10)).toBe(5)
+    expect(keyValue('ArrowUp', 3, step, -10, 10)).toBe(4)
+    expect(keyValue('PageUp', 3, step, -10, 10)).toBe(5)
+  })
+
+  test('a positive step is kept', () => {
+    expect(validStep(0.5)).toBe(0.5)
   })
 })

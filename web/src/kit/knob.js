@@ -1,8 +1,15 @@
 // The knob's arithmetic, kept pure so it is tested without a DOM. Every result is a value the knob
-// can hold: on the `step` grid counted from `min`, and inside min..max.
+// can hold: on the `step` grid counted from `min`, and inside min..max. A step that isn't a
+// positive number (0, negative, NaN, missing) counts as 1 instead of making the result NaN.
+
+/** `step` if it is a positive number, else 1. */
+export function validStep(step) {
+  return step > 0 ? step : 1
+}
 
 /** `v` rounded to the nearest step from `min`, then clamped to min..max. */
 export function snap(v, step, min, max) {
+  step = validStep(step)
   const steps = Math.round((v - min) / step)
   // toFixed drops the binary noise of decimal steps (0.1 + 0.2).
   const snapped = Number((min + steps * step).toFixed(decimals(step)))
@@ -14,6 +21,7 @@ export function snap(v, step, min, max) {
  * `pxPerStep` px, up increases.
  */
 export function dragValue(start, dy, step, min, max, pxPerStep = 6) {
+  step = validStep(step)
   return snap(start + Math.round(-dy / pxPerStep) * step, step, min, max)
 }
 
@@ -23,6 +31,7 @@ export function dragValue(start, dy, step, min, max, pxPerStep = 6) {
  * least a step; Home and End go to min and max.
  */
 export function keyValue(key, value, step, min, max) {
+  step = validStep(step)
   const page = Math.max(step, (max - min) / 10)
   const by = (delta) => snap(value + delta, step, min, max)
   switch (key) {

@@ -6,8 +6,10 @@
   // `label` is its aria-label. `oninput(v)` on every move; `onchange(v)` once when a move ends:
   // on the native change, or on pointerup, pointercancel or blur, whichever comes first (a drag
   // that ends where it began fires no native change, and a caller waiting for the end would wait
-  // for ever). The caller throttles. `value` sets the position; a move holds its own until
-  // `value` changes.
+  // for ever). The caller throttles. `value` sets the position, and a move holds its own until
+  // `value` changes; but a hub echo arriving mid-move does change `value` and jumps the cap under
+  // the finger, so a caller holds its own value (and passes it as `value`) from the first oninput
+  // until onchange, as VolumeSlider does.
   let {
     value,
     min = 0,
