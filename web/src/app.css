@@ -115,6 +115,9 @@
   --warn-text: #fde68a;
   --radius: 12px;
   --nav-height: 56px;
+  /* The widest a list of rows gets (Music, the Queue): left-aligned in its rack, so a row's ⋯ stays
+     near its title on a wide screen. */
+  --list-width: 760px;
 
   --panel-0: #141516;
   --panel-1: #232427;

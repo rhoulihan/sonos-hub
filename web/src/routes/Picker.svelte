@@ -212,6 +212,11 @@
     color: var(--muted);
   }
 
+  /* A source's list, at most --list-width wide, at the rack's left. */
+  .source {
+    max-width: var(--list-width);
+  }
+
   /* Three keys abreast, as wide as the unit allows up to 480 px. */
   .sources {
     display: grid;

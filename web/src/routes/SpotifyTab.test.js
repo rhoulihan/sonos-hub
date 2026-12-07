@@ -441,6 +441,22 @@ describe('the search form in the display', () => {
     expect(display.form).toBe(null)
   })
 
+  test('a Play next that fails is said in its title line; the field is not marked', async () => {
+    api.searchSpotify.mockResolvedValue({ tracks: [SONG], albums: [], playlists: [] })
+    api.playSpotify.mockRejectedValue(new ApiError(503, 'unreachable', 'Living Room'))
+    await searched('demo')
+    click(more(panel('Search'), 'Demo Song 1'))
+    click(button(menu(panel('Search'), 'Demo Song 1'), 'Play next'))
+    await settle()
+    expect(display.form).not.toBe(null)
+    expect(appToast.text).toBe("Living Room isn't responding")
+    expect(document.querySelector('.display [role=alert]').textContent).toBe(
+      "Living Room isn't responding",
+    )
+    expect(screen.entry().getAttribute('aria-invalid')).toBe(null)
+    expect(screen.entry().value).toBe('demo')
+  })
+
   test('a form opened elsewhere is not closed by the tab', async () => {
     render()
     await open('Search')

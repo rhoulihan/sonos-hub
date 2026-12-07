@@ -464,6 +464,20 @@ test.describe('music picker', () => {
     await expect(page).toHaveURL(/#\/settings$/)
   })
 
+  test('on a wide screen a list is at most 760 px wide, at the left under the keys', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await card(page, 'Living Room').getByRole('link', { name: 'Music' }).click()
+    const list = page.getByRole('tabpanel', { name: 'Faves' }).getByRole('list')
+    await expect(list).toContainText('Morning Jazz')
+    const box = await list.boundingBox()
+    const keys = await page.getByRole('tablist', { name: 'Sources' }).boundingBox()
+    expect(box.width).toBeLessThanOrEqual(760)
+    expect(box.width).toBeGreaterThan(700)
+    expect(Math.abs(box.x - keys.x)).toBeLessThanOrEqual(1)
+  })
+
   test('a link to a group that is gone says so and links back to Rooms', async ({ page }) => {
     await page.goto('/#/pick/RINCON_000000000000001400')
     await expect(page.getByText('This group is gone')).toBeVisible()

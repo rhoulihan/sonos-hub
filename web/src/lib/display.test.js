@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { ApiError } from './api.js'
 import { MODES, MODE_KEY, VALUE_MS, display, layer } from './display.svelte.js'
+import { toast } from './toast.svelte.js'
 
 beforeEach(() => {
   localStorage.clear()
   display.reset()
+  toast.clear()
 })
 
 afterEach(() => {
   display.reset()
+  toast.clear()
   vi.useRealTimers()
 })
 
@@ -90,6 +94,48 @@ describe('openForm', () => {
     display.openForm(form({ onInput }))
     display.inputForm('Gar')
     expect(onInput).toHaveBeenCalledWith('Gar')
+  })
+})
+
+describe('a form over messages', () => {
+  const REFUSED = new ApiError(422, 'spotify_login', null, null, 'That address is old.')
+
+  test('a form covers the message shown as it opens (its `over`); closing uncovers it', () => {
+    const cover = vi.spyOn(toast, 'cover')
+    const uncover = vi.spyOn(toast, 'uncover')
+    toast.show('Saved')
+    const close = display.openForm({ title: 'A' })
+    expect(cover).toHaveBeenCalledOnce()
+    expect(display.form.over).toBe(toast.message)
+    close()
+    expect(uncover).toHaveBeenCalledOnce()
+    display.openForm({ title: 'B' })
+    display.cancelForm()
+    expect(uncover).toHaveBeenCalledTimes(2)
+  })
+
+  test("refuse: says why, as the open form's own refusal, until its field is typed in", () => {
+    const form = display.openForm({ title: 'PASTE ADDRESS', onSave() {} }) && display.form
+    display.refuse(REFUSED)
+    expect(toast.message).toMatchObject({ text: 'That address is old.', kind: 'error' })
+    expect(display.refusal).toEqual({ form, text: 'That address is old.' })
+    display.inputForm('x')
+    expect(display.refusal).toBe(null)
+  })
+
+  test('refuse again with the same reason: said anew', () => {
+    display.openForm({ title: 'PASTE ADDRESS', onSave() {} })
+    display.refuse(REFUSED)
+    const first = toast.message
+    display.refuse(REFUSED)
+    expect(toast.message).not.toBe(first)
+    expect(toast.message.text).toBe('That address is old.')
+  })
+
+  test('refuse with no form open only says why', () => {
+    display.refuse(REFUSED)
+    expect(toast.text).toBe('That address is old.')
+    expect(display.refusal).toBe(null)
   })
 })
 

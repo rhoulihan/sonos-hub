@@ -811,6 +811,37 @@ describe('a form in the display', () => {
     expect(lastCall(frames.formFrame)[1]).toMatchObject({ title: 'SEARCH SPOTIFY', save: 'Enter' })
   })
 
+  test('a search is typed without capitals or corrections, in a search landmark', () => {
+    render()
+    display.openForm({ title: 'SEARCH SPOTIFY', kind: 'search', onInput() {} })
+    flushSync()
+    expect(entry().type).toBe('search')
+    expect(entry().getAttribute('autocapitalize')).toBe('off')
+    expect(entry().getAttribute('autocorrect')).toBe('off')
+    expect(entry().getAttribute('enterkeyhint')).toBe('search')
+    expect(entry().closest('[role=search]')).not.toBe(null)
+  })
+
+  test('so is an address (url), which is no search', () => {
+    render()
+    display.openForm({ title: 'PASTE ADDRESS', kind: 'url', onSave() {} })
+    flushSync()
+    expect(entry().type).toBe('url')
+    expect(entry().getAttribute('autocapitalize')).toBe('off')
+    expect(entry().getAttribute('autocorrect')).toBe('off')
+    expect(entry().closest('[role=search]')).toBe(null)
+  })
+
+  test('plain text (a name) keeps its capitals, without corrections', () => {
+    render()
+    display.openForm({ title: 'RENAME PATIO', value: 'Patio', onSave() {} })
+    flushSync()
+    expect(entry().type).toBe('text')
+    expect(entry().hasAttribute('autocapitalize')).toBe(false)
+    expect(entry().getAttribute('autocorrect')).toBe('off')
+    expect(entry().getAttribute('enterkeyhint')).toBe('done')
+  })
+
   test('a new form starts from its own value', () => {
     render()
     display.openForm({ title: 'A', value: 'one' })
@@ -825,7 +856,9 @@ describe('a form in the display', () => {
 describe('a message while a form is open (T7 ruling)', () => {
   const entry = () => target.querySelector('input.entry')
   const REFUSED = "That isn't the address Spotify sent you to."
-  const refuse = () => toast.report(new ApiError(422, 'spotify_login', null, null, REFUSED))
+  const refusal = () => new ApiError(422, 'spotify_login', null, null, REFUSED)
+  /** The form's own save, refused (as SpotifyConnect says it). */
+  const refuse = () => display.refuse(refusal())
 
   function type(text) {
     entry().value = text
@@ -923,8 +956,81 @@ describe('a message while a form is open (T7 ruling)', () => {
     step()
     expect(lastCall(frames.formFrame)[1].message).toBe(null)
     expect(mirror().textContent).toBe('RENAME PATIO')
-    type('Garden') // not its error: typing leaves it
-    expect(toast.text).toBe("Patio isn't responding")
+  })
+
+  test('one under the form is dismissed by typing, or by a tap on the dots', () => {
+    render()
+    toast.report(new ApiError(503, 'unreachable', 'Patio'))
+    display.openForm({ title: 'RENAME PATIO', value: 'Patio', onSave() {} })
+    flushSync()
+    type('Garden')
+    expect(toast.text).toBe('')
+    toast.report(new ApiError(503, 'unreachable', 'Den'))
+    display.openForm({ title: 'RENAME DEN', value: 'Den', onSave() {} })
+    flushSync()
+    target.querySelector('.screen').click()
+    expect(toast.text).toBe('')
+  })
+
+  test('one that has held its time goes as a form opens', () => {
+    render()
+    toast.report(new ApiError(503, 'unreachable', 'Patio'))
+    vi.advanceTimersByTime(4000)
+    display.openForm({ title: 'RENAME PATIO', value: 'Patio', onSave() {} })
+    flushSync()
+    expect(toast.text).toBe('')
+    expect(alertRegion().textContent).toBe('')
+  })
+
+  test('the same error under the form, then the save refused for it: shown and said', () => {
+    render()
+    toast.report(refusal()) // e.g. the last try, before the form opened again
+    display.openForm({ title: 'PASTE ADDRESS', onSave() {} })
+    flushSync()
+    step()
+    expect(lastCall(frames.formFrame)[1].message).toBe(null)
+    const said = alertRegion().firstElementChild
+    refuse()
+    flushSync()
+    step()
+    expect(lastCall(frames.formFrame)[1].message).toEqual({ text: REFUSED, kind: 'error' })
+    expect(alertRegion().textContent).toBe(REFUSED)
+    expect(alertRegion().firstElementChild).not.toBe(said) // a new node: said again
+    expect(entry().getAttribute('aria-invalid')).toBe('true')
+  })
+
+  test('the same error under the form, said again from elsewhere: shown too', () => {
+    render()
+    toast.report(new ApiError(503, 'unreachable', 'Patio'))
+    display.openForm({ title: 'SEARCH SPOTIFY', kind: 'search', onSave() {} })
+    flushSync()
+    toast.report(new ApiError(503, 'unreachable', 'Patio')) // a Play next that failed
+    flushSync()
+    step()
+    expect(lastCall(frames.formFrame)[1].message).toMatchObject({ kind: 'error' })
+  })
+
+  test('the same refusal again puts focus back in the field again', () => {
+    render()
+    display.openForm({ title: 'PASTE ADDRESS', onSave() {} })
+    flushSync()
+    refuse()
+    flushSync()
+    keyNamed('Save').focus()
+    refuse()
+    flushSync()
+    expect(document.activeElement).toBe(entry())
+  })
+
+  test("an error that isn't the form's refusal shows, but doesn't mark the field", () => {
+    render()
+    display.openForm({ title: 'SEARCH SPOTIFY', kind: 'search', onSave() {} })
+    flushSync()
+    toast.report(new ApiError(503, 'unreachable', 'Patio')) // a Play next that failed
+    flushSync()
+    step()
+    expect(lastCall(frames.formFrame)[1].message).toMatchObject({ kind: 'error' })
+    expect(entry().getAttribute('aria-invalid')).toBe(null)
   })
 
   test('a notice takes the title line for its time; the field is not marked, typing keeps it', () => {

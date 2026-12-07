@@ -3,6 +3,7 @@
  * the group it follows (lib/focus.js): a screen's context lines, a knob's readout, a one-field
  * form, and its mode while a group is shown. Any screen may set them.
  */
+import { errorText } from './format.js'
 import { toast } from './toast.svelte.js'
 
 /** The display's modes while it shows a group, in DISP order. */
@@ -41,6 +42,7 @@ let context = $state.raw(null)
 let value = $state.raw(null)
 let valueTimer
 let form = $state.raw(null)
+let refusal = $state.raw(null) // {form, text}: why the open form's save was refused
 let mode = $state(storedMode())
 
 export const display = {
@@ -69,12 +71,14 @@ export const display = {
     return form
   },
   /**
-   * Open a one-field form in the display: {title, value, maxLength, kind: 'text' | 'search',
-   * onInput(value), onSave(value), onCancel()}. It replaces any form open. Save (Enter, or the
+   * Open a one-field form in the display: {title, value, maxLength, kind: 'text' | 'search' |
+   * 'url', onInput(value), onSave(value), onCancel()}. It replaces any form open. A 'url' (a
+   * pasted address) and a 'search' are typed without capitals or corrections. Save (Enter, or the
    * SAVE key; ENTER on a search) hands the value to onSave, which closes the form (with the
-   * returned close()) once the value is taken: a failed save leaves it open, and its error
-   * message (toast.report) shows in the form's title line. Cancel closes it, then calls onCancel.
-   * The form keeps `over`, the message showing as it opened: an older one, not the form's.
+   * returned close()) once the value is taken; a refused save leaves it open and says why with
+   * refuse(). Cancel closes it, then calls onCancel.
+   * Messages that show while it is open take its title line (Display.svelte); the form keeps
+   * `over`, the message it covered as it opened (toast.cover): an older one, not the form's.
    * @returns {() => void} close(): closes this form, if it is still the one open.
    */
   openForm({ title, value: initial = '', maxLength, kind = 'text', onInput, onSave, onCancel }) {
@@ -86,15 +90,29 @@ export const display = {
       onInput,
       onSave,
       onCancel,
-      over: toast.message,
+      over: toast.cover(),
     }
     form = opened
+    refusal = null
     return () => {
-      if (form === opened) form = null
+      if (form === opened) closed()
     }
+  },
+  /**
+   * The open form's save was refused: say why (toast.report) in its title line, and mark its
+   * field invalid until it is typed in. The same reason again is said again.
+   */
+  refuse(error) {
+    toast.report(error, { renew: true })
+    refusal = form ? { form, text: errorText(error) } : null
+  },
+  /** Why the open form's save was refused, {form, text}, until its field changes; or null. */
+  get refusal() {
+    return refusal
   },
   /** The form's field changed (Display.svelte). */
   inputForm(text) {
+    refusal = null
     form?.onInput?.(text)
   },
   /** SAVE (Display.svelte): hand the field's value to onSave. */
@@ -104,7 +122,7 @@ export const display = {
   /** CANCEL (Display.svelte). */
   cancelForm() {
     const cancelled = form
-    form = null
+    if (cancelled) closed()
     cancelled?.onCancel?.()
   },
 
@@ -128,6 +146,14 @@ export const display = {
     value = null
     clearTimeout(valueTimer)
     form = null
+    refusal = null
     mode = 'now'
   },
+}
+
+/** No form open: the messages it covered are uncovered. */
+function closed() {
+  form = null
+  refusal = null
+  toast.uncover()
 }

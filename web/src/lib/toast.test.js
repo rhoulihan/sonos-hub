@@ -199,3 +199,48 @@ test('report and show can be passed around as callbacks', () => {
   show('Saved')
   expect(toast.text).toBe('Saved')
 })
+
+describe('under a form (display.openForm)', () => {
+  test('cover: an error that has held its time goes; the message still shown is covered', () => {
+    toast.report(ERROR)
+    vi.advanceTimersByTime(4000) // held its time, nothing waiting: it stays, until now
+    expect(toast.cover()).toBe(null)
+    expect(toast.text).toBe('')
+
+    toast.report(ERROR)
+    const shown = toast.message
+    vi.advanceTimersByTime(1000) // not yet held its time: it stays, covered
+    expect(toast.cover()).toBe(shown)
+    expect(toast.message).toBe(shown)
+  })
+
+  test('the covered message said again is news: it shows anew, for its time again', () => {
+    toast.report(ERROR)
+    const covered = toast.cover()
+    vi.advanceTimersByTime(3000)
+    toast.report(ERROR)
+    expect(toast.message).not.toBe(covered)
+    expect(toast.message).toMatchObject({ text: "Patio isn't responding", kind: 'error' })
+    expect(toast.message.at).toBe(covered.at + 3000)
+  })
+
+  test('uncovered (the form closed), the same message is dropped again', () => {
+    toast.report(ERROR)
+    const covered = toast.cover()
+    toast.uncover()
+    toast.report(ERROR)
+    expect(toast.message).toBe(covered)
+  })
+
+  test('renew: the same message as the one shown, said again on purpose, shows anew', () => {
+    toast.report(ERROR)
+    const first = toast.message
+    toast.report(ERROR, { renew: true })
+    expect(toast.message).not.toBe(first)
+    const shown = toast.message
+    toast.show('Saved')
+    toast.show('Saved', 'notice', { renew: true }) // the last one waiting: dropped, as ever
+    expect(toast.message).toBe(shown)
+  })
+
+})

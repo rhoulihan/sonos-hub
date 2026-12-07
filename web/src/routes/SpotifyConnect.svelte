@@ -6,8 +6,9 @@
   // where nothing answers, so the browser shows an error page whose address holds the sign-in
   // code. The user pastes that address into the display, a PASTE ADDRESS form that opens with the
   // steps (lib/display.svelte.js), and SAVE hands it to the hub, which began the sign-in and
-  // finishes it. A refusal is said as an error message, which the display shows in the form's
-  // title line while the form stays open with the paste; it goes when the steps close.
+  // finishes it. A refusal is said with display.refuse: the display shows it in the form's title
+  // line while the form stays open with the paste; it goes when the steps close. The steps are
+  // open only while their form is: closed or replaced by another form, they close.
   //
   // Spotify opens from a link the user follows, not from window.open() once login() answers:
   // a window opened after an await is blocked by Safari and by Chrome 69 (the TV), and one opened
@@ -16,7 +17,7 @@
   // The paste is a secret (it holds the code): it goes to the hub and nowhere else, never into a
   // toast, the log or a message, and the box is emptied (the form closed) once the sign-in is
   // done or dropped, or the page goes.
-  import { onDestroy, onMount, tick } from 'svelte'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
   import * as api from '../lib/api.js'
   import { display } from '../lib/display.svelte.js'
   import { errorText, spotifyStatus } from '../lib/format.js'
@@ -40,6 +41,8 @@
   // earlier one (dropped by CANCEL or a newer Connect) leaves the steps alone.
   let attempt = 0
   let closeForm = null // closes the PASTE ADDRESS form opened for the steps
+  let pasteForm = $state.raw(null) // that form
+  const pasteOpen = $derived(pasteForm !== null && display.form === pasteForm)
   let connectButton = $state()
   let openLink = $state()
 
@@ -64,7 +67,13 @@
       if (!mounted()) return // the page has gone: no steps, and no form, for it
       stop() // any earlier sign-in's paste and problem go
       consent = url
-      closeForm = display.openForm({ title: 'PASTE ADDRESS', onSave: finish, onCancel: cancel })
+      closeForm = display.openForm({
+        title: 'PASTE ADDRESS',
+        kind: 'url',
+        onSave: finish,
+        onCancel: cancel,
+      })
+      pasteForm = display.form
       await tick()
       if (mounted()) openLink?.focus()
     } catch (error) {
@@ -83,6 +92,7 @@
     consent = null
     closeForm?.()
     closeForm = null
+    pasteForm = null
     if (problem && toast.kind === 'error' && toast.text === problem) toast.dismiss()
     problem = ''
     finishing = false
@@ -90,6 +100,11 @@
 
   // The page gone: the form goes too, but a SAVE on its way is still said (finish).
   onDestroy(() => closeForm?.())
+
+  // The form gone some other way (another form opened in its place): the steps close with it.
+  $effect(() => {
+    if (consent && !pasteOpen) untrack(stop)
+  })
 
   function cancel() {
     stop()
@@ -118,7 +133,7 @@
       }
       // The hub's reason for a refused paste: in the form's title line; the field keeps focus.
       problem = errorText(error)
-      toast.report(error)
+      display.refuse(error)
     } finally {
       if (mine === attempt) finishing = false
     }
@@ -170,7 +185,7 @@
       </div>
     {/if}
 
-    {#if consent}
+    {#if consent && pasteOpen}
       <div class="steps-box">
         <ol class="steps">
           <li class="step">

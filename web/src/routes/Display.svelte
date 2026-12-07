@@ -6,9 +6,10 @@
   // screens: reels, clock and roll call, 3 minutes each.
   //
   // A message that shows while a form is open takes the form's title line instead of the screen,
-  // and the form stays open. An error (a refused save) holds there until a keystroke in the field
-  // or a tap on the dots dismisses it; its field keeps its text and focus and is marked invalid.
-  // A notice (a search result queued) holds its usual time.
+  // and the form stays open. An error holds there until a keystroke in the field or a tap on the
+  // dots dismisses it (as they do an error the form covered as it opened); its field keeps its
+  // text, and its focus when it had it. The field is marked invalid only for the form's own
+  // refused save (display.refuse). A notice (a search result queued) holds its usual time.
   //
   // The canvas is decoration (aria-hidden). What it shows is always also in a visually hidden
   // mirror (not live). The role="status" region says only news: a notice, or a change of track or
@@ -70,7 +71,12 @@
   const formMessage = $derived(
     display.form && toast.message && toast.message !== display.form.over ? toast.message : null,
   )
-  const formError = $derived(formMessage?.kind === 'error' ? formMessage.text : '')
+  // The field is invalid while the title line says why the form's own save was refused.
+  const invalid = $derived(
+    formMessage?.kind === 'error' &&
+      display.refusal?.form === display.form &&
+      display.refusal.text === formMessage.text,
+  )
   // A search's SAVE searches at once: it reads ENTER.
   const saveLabel = $derived(display.form?.kind === 'search' ? 'Enter' : 'Save')
   const rollCall = $derived(
@@ -340,12 +346,12 @@
   }
 
   /**
-   * A tap on the screen: to the form's field (away with the error in its title line); away with
-   * an error; else on a group, DISP.
+   * A tap on the screen: to the form's field (away with an error, in its title line or under the
+   * form); away with an error; else on a group, DISP.
    */
   function tapScreen() {
     if (display.form) {
-      if (formError) toast.dismiss()
+      if (toast.kind === 'error') toast.dismiss()
       input?.focus()
     } else if (toast.kind === 'error') toast.dismiss()
     else if (showing === 'group') display.cycle()
@@ -396,10 +402,11 @@
     }
   })
 
-  // An error in the form's title line: focus goes back to its field if it was on the display's
-  // own keys (SAVE) or nowhere, but is not taken from the page.
+  // Each error in the form's title line (the same refusal again too: a new message): focus goes
+  // back to its field if it was on the display's own keys (SAVE) or nowhere, but is not taken
+  // from the page.
   $effect(() => {
-    if (!formError) return
+    if (formMessage?.kind !== 'error') return
     untrack(() => {
       const active = document.activeElement
       const lost = !active || active === document.body || root.contains(active)
@@ -407,9 +414,9 @@
     })
   })
 
-  /** A keystroke in the form's field: it clears the error in the title line, and goes on. */
+  /** A keystroke in the form's field: it clears an error, and goes on. */
   function typed(event) {
-    if (formError) toast.dismiss()
+    if (toast.kind === 'error') toast.dismiss()
     display.inputForm(event.currentTarget.value)
   }
 
@@ -438,22 +445,28 @@
         <div class="spoken mirror">{mirror}</div>
         {#if display.form}
           {#key display.form}
-            <input
-              class="entry"
-              bind:this={input}
-              use:grab
-              type={display.form.kind === 'search' ? 'search' : 'text'}
-              aria-label={display.form.title}
-              aria-invalid={formError ? 'true' : undefined}
-              value={display.form.value}
-              maxlength={display.form.maxLength}
-              enterkeyhint={display.form.kind === 'search' ? 'search' : 'done'}
-              autocomplete="off"
-              spellcheck="false"
-              style="font-size: {Math.max(16, Math.round(pitch * 9))}px"
-              oninput={typed}
-              onkeydown={formKey}
-            />
+            {@const kind = display.form.kind}
+            <!-- A search is a search landmark, as its box in the page was. -->
+            <div role={kind === 'search' ? 'search' : undefined}>
+              <input
+                class="entry"
+                bind:this={input}
+                use:grab
+                type={kind === 'search' || kind === 'url' ? kind : 'text'}
+                aria-label={display.form.title}
+                aria-invalid={invalid ? 'true' : undefined}
+                value={display.form.value}
+                maxlength={display.form.maxLength}
+                enterkeyhint={kind === 'search' ? 'search' : 'done'}
+                autocomplete="off"
+                autocapitalize={kind === 'text' ? undefined : 'off'}
+                autocorrect="off"
+                spellcheck="false"
+                style="font-size: {Math.max(16, Math.round(pitch * 9))}px"
+                oninput={typed}
+                onkeydown={formKey}
+              />
+            </div>
           {/key}
         {/if}
       </div>
@@ -477,7 +490,8 @@
   <div class="spoken" role="status" aria-live="polite">
     {#key said.n}<span>{said.text}</span>{/key}
   </div>
-  <div class="spoken" role="alert">{alert}</div>
+  <!-- Each message a new node: the same error shown anew is said again. -->
+  <div class="spoken" role="alert">{#key toast.message}<span>{alert}</span>{/key}</div>
 </div>
 
 <style>
@@ -535,6 +549,11 @@
   .entry:focus {
     outline: 1px solid var(--amber);
     outline-offset: 0;
+  }
+
+  /* No native clear (×) in the amber well: CANCEL is the way out. */
+  .entry::-webkit-search-cancel-button {
+    -webkit-appearance: none;
   }
 
   .keys {

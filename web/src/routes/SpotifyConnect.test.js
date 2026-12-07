@@ -189,8 +189,9 @@ describe('connect', () => {
       "Copy the whole address from that page's address bar, paste it into the display and " +
         'choose Save.',
     ])
-    expect(display.form).toMatchObject({ title: 'PASTE ADDRESS', kind: 'text' })
+    expect(display.form).toMatchObject({ title: 'PASTE ADDRESS', kind: 'url' })
     expect(box().getAttribute('aria-label')).toBe('PASTE ADDRESS')
+    expect(box().getAttribute('autocapitalize')).toBe('off')
     expect(box().value).toBe('')
     expect(box().getAttribute('aria-invalid')).toBe(null)
   })
@@ -261,6 +262,44 @@ describe('connect', () => {
     click(cancel())
     expect(toast()).toBe('')
     expect(document.activeElement).toBe(button('Reconnect'))
+  })
+
+  test("the refusal is the form's own: it marks the field, and says it again when repeated", async () => {
+    const refuse = vi.spyOn(display, 'refuse')
+    api.spotifyComplete.mockRejectedValue(new ApiError(422, 'spotify_login', null, null, STALE))
+    await render()
+    await pasteAndFinish(PASTED)
+    expect(refuse).toHaveBeenCalledOnce()
+    const first = appToast.message
+    click(save()) // the same paste, refused again for the same reason
+    await settle()
+    expect(appToast.message).not.toBe(first)
+    expect(toast()).toBe(STALE)
+    expect(box().getAttribute('aria-invalid')).toBe('true')
+  })
+
+  test('another form opened over PASTE ADDRESS closes the steps; their reply is dropped', async () => {
+    const completing = deferred()
+    api.spotifyComplete.mockReturnValue(completing.promise)
+    await render()
+    click(button('Reconnect'))
+    await settle()
+    type(box(), PASTED)
+    click(save())
+    const close = display.openForm({ title: 'RENAME DEN' }) // e.g. Rooms › Rename, on Settings
+    flushSync()
+    expect(link()).toBeNull()
+    expect(text()).not.toContain('Connecting…')
+    completing.reject(new ApiError(422, 'spotify_login', null, null, STALE))
+    await settle()
+    expect(toast()).toBe('')
+    expect(display.form.title).toBe('RENAME DEN') // left alone
+    close()
+    flushSync()
+    click(button('Reconnect')) // a new sign-in works as ever
+    await settle()
+    expect(display.form.title).toBe('PASTE ADDRESS')
+    expect(link()).not.toBeNull()
   })
 
   test('Enter in the box saves it, as SAVE does', async () => {
