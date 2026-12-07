@@ -16,7 +16,7 @@ from soco import SoCo, config
 from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 from soco.groups import ZoneGroup
 
-from sonos_hub import soco_library
+from sonos_hub import soco_alarms, soco_library
 from sonos_hub.gateway import (
     CannotPair,
     NotSupported,
@@ -24,7 +24,10 @@ from sonos_hub.gateway import (
     PlayMode,
     SpeakerError,
     SpeakerUnreachable,
+    UnknownItem,
     UnknownRoom,
+    check_alarm,
+    check_alarm_room,
     check_crossfade,
     check_pair,
     check_play_mode,
@@ -37,6 +40,7 @@ from sonos_hub.gateway import (
 )
 from sonos_hub.log_limit import LimitedWarnings
 from sonos_hub.model import (
+    Alarm,
     Favorite,
     Group,
     LineIn,
@@ -622,25 +626,8 @@ class SocoGateway:
     # They belong to a group, so they go to its coordinator, whichever room they are addressed to.
 
     def favorites(self) -> list[Favorite]:
-        """The household's favorites, from the first online room that answers.
-
-        With no room online, one room is asked, so the 503 is quick and names it.
-        """
-        with self._lock:
-            latest, loaded = self._latest, list(self._loaded)
-        if latest is None:
-            rooms = loaded
-        else:
-            rooms = [u for u, r in latest.rooms.items() if r.online] or list(latest.rooms)[:1]
-        failure = None
-        for uuid in rooms:
-            try:
-                return self._send(uuid, soco_library.favorites)
-            except SpeakerUnreachable as e:
-                failure = failure or e
-        if failure is not None:
-            raise failure
-        return []
+        """The household's favorites, from the first online room that answers."""
+        return self._from_any_room(soco_library.favorites, [])
 
     def play_favorite(self, coord: str, favorite_id: str) -> None:
         self._to_group(coord, lambda zone, c: soco_library.play_favorite(zone, c, favorite_id))
@@ -667,6 +654,56 @@ class SocoGateway:
         # Checked before the coordinator is contacted: _send takes a NotSupported for its answer.
         check_spotify(uris, mode)
         return self._to_group(coord, lambda zone, c: soco_library.play_spotify(zone, c, uris, mode))
+
+    # -- alarms (soco_alarms does the SoCo side) ------------------------------------------------
+    # The household's alarms are on every speaker: any room will do. A change goes to one room
+    # only, never to another after a failure: the first may have made it all the same.
+
+    def alarms(self) -> list[Alarm]:
+        return self._from_any_room(soco_alarms.alarms, [])
+
+    def save_alarm(self, alarm: Alarm) -> int:
+        check_alarm(alarm)  # before any speaker is contacted
+        state = self._latest_state()
+        rooms = list(state.rooms)
+        speaker = self._asked_rooms()[:1]
+        if not speaker:  # no speaker, so no room for it
+            check_alarm_room(alarm, rooms, None)
+        return self._send(speaker[0], lambda zone: soco_alarms.save_alarm(zone, alarm, rooms))
+
+    def delete_alarm(self, alarm_id: int) -> None:
+        speaker = self._asked_rooms()[:1]
+        if not speaker:  # no speaker, so no alarm
+            raise UnknownItem(alarm_id)
+        self._send(speaker[0], lambda zone: soco_alarms.delete_alarm(zone, alarm_id))
+
+    def _latest_state(self) -> SystemState:
+        """The latest snapshot; one read now if there is none yet."""
+        with self._lock:
+            latest = self._latest
+        return latest if latest is not None else self.snapshot()
+
+    def _asked_rooms(self) -> list[str]:
+        """The rooms to ask for what every speaker has (favorites, alarms), in turn: the online
+        ones, by the latest snapshot. With none online, one room, so the 503 is quick and names
+        it; before the first snapshot, the loaded speakers."""
+        with self._lock:
+            latest, loaded = self._latest, list(self._loaded)
+        if latest is None:
+            return loaded
+        return [u for u, r in latest.rooms.items() if r.online] or list(latest.rooms)[:1]
+
+    def _from_any_room[T](self, read: Callable[[SoCo], T], nothing: T) -> T:
+        """`read` from the first of _asked_rooms that answers; `nothing` if there is no room."""
+        failure = None
+        for uuid in self._asked_rooms():
+            try:
+                return self._send(uuid, read)
+            except SpeakerUnreachable as e:
+                failure = failure or e
+        if failure is not None:
+            raise failure
+        return nothing
 
     def _plays_a_stream(self, uuid: str) -> bool:
         """Whether room `uuid`'s group plays a stream, by the latest snapshot; UnknownRoom if it

@@ -679,6 +679,62 @@ describe('stereo pairs', () => {
     expect(document.activeElement).toBe(right.querySelector('button'))
   })
 
+  /** Separate Living Room, the speakers leaving both rooms one name: Rename is to open on Den. */
+  async function separateWithOneName() {
+    api.separatePair.mockResolvedValue({ room: 'DEN', name: 'Living Room', same_name: true })
+    render(paired())
+    click(labelled('Separate Living Room'))
+    click(button('Separate'))
+    await settle()
+  }
+
+  test('Rename on the right room waits until it is online', async () => {
+    await separateWithOneName()
+    live.set(apart({ DEN: { name: 'Living Room', online: false } }))
+    await settle()
+    expect(field()).toBeNull()
+    live.set(apart({ DEN: { name: 'Living Room' } }))
+    await settle()
+    expect(field()).not.toBeNull()
+    expect(document.activeElement).toBe(field())
+  })
+
+  test("Rename does not open once a room's settings have been opened meanwhile", async () => {
+    await separateWithOneName()
+    click(labelled('Settings for Patio'))
+    await settle()
+    live.set(apart({ DEN: { name: 'Living Room' } }))
+    await settle()
+    expect(field()).toBeNull()
+    expect(target.querySelector('dialog').open).toBe(true)
+  })
+
+  test('Rename does not open once focus has moved on to anything else', async () => {
+    const elsewhere = document.createElement('button') // e.g. the alarm form, or a nav link
+    document.body.append(elsewhere)
+    await separateWithOneName()
+    elsewhere.focus()
+    live.set(apart({ DEN: { name: 'Living Room' } }))
+    await settle()
+    expect(field()).toBeNull()
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
+  })
+
+  test('Rename does not open on a page that is gone', async () => {
+    const reply = deferred()
+    api.separatePair.mockReturnValue(reply.promise)
+    render(paired())
+    click(labelled('Separate Living Room'))
+    click(button('Separate'))
+    unmount(component)
+    component = null
+    reply.resolve({ room: 'DEN', name: 'Living Room', same_name: true })
+    await settle()
+    expect(toast()).toBe('Both speakers are called Living Room — rename one')
+    expect(target.querySelector('#room-name')).toBeNull()
+  })
+
   test('Escape on Pair closes the panel; in its question, the question first', async () => {
     render(apart())
     click(labelled('Pair Living Room'))

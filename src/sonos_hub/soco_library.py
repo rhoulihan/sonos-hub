@@ -55,7 +55,7 @@ def favorites(zone: SoCo) -> list[Favorite]:
     """
     return [
         Favorite(f.item_id, f.title, getattr(f, "album_art_uri", None) or None)
-        for f in _sonos_favorites(zone)
+        for f in sonos_favorites(zone)
         if f.resources
     ]
 
@@ -68,7 +68,7 @@ def play_favorite(zone: SoCo, coordinator_uuid: str, favorite_id: str) -> None:
     from its first track; anything else (a radio station, a stream, a single track) becomes the
     group's source, with the favorite's own metadata.
     """
-    favorite = next((f for f in _sonos_favorites(zone) if f.item_id == favorite_id), None)
+    favorite = next((f for f in sonos_favorites(zone) if f.item_id == favorite_id), None)
     if favorite is None:
         raise UnknownItem(favorite_id)
     if not favorite.resources:
@@ -91,7 +91,9 @@ def play_favorite(zone: SoCo, coordinator_uuid: str, favorite_id: str) -> None:
         _play(zone)
 
 
-def _sonos_favorites(zone: SoCo) -> list[DidlFavorite]:
+def sonos_favorites(zone: SoCo) -> list[DidlFavorite]:
+    """The household's Sonos Favorites (FV:2) as SoCo reads them, whether they can be played or
+    not."""
     return list(
         zone.music_library.get_sonos_favorites(max_items=FAVORITES_LIMIT, full_album_art_uri=True)
     )
@@ -111,13 +113,28 @@ def _is_container(favorite: DidlFavorite) -> bool:
 def play_uri(zone: SoCo, uri: str, title: str, radio: bool) -> None:
     """Play `uri`, shown as a radio station named `title`, as SoCo's play_uri(uri, title=title).
 
-    With `radio`, an http stream is sent as x-rincon-mp3radio:, as SoCo's force_radio does, so
-    Sonos plays it as radio. An https stream is sent as it is: that rewrite would drop its TLS.
+    With `radio`, it is sent as radio_source sends it.
     """
-    if radio and not uri.startswith("https://") and (colon := uri.find(":")) > 0:
-        uri = f"x-rincon-mp3radio{uri[colon:]}"
-    _set_source(zone, uri, _TITLED_DIDL.format(title=escape(title)) if title else "")
+    radio_uri, meta = radio_source(uri, title)
+    _set_source(zone, radio_uri if radio else uri, meta)
     _play(zone)
+
+
+def radio_source(uri: str, title: str) -> tuple[str, str]:
+    """A radio stream's URI and metadata, as play_uri sends them with `radio`: an http stream as
+    x-rincon-mp3radio:, as SoCo's force_radio does, so Sonos plays it as radio (an https one as it
+    is: that rewrite would drop its TLS), shown as a station named `title`."""
+    if not uri.startswith("https://") and (colon := uri.find(":")) > 0:
+        uri = f"x-rincon-mp3radio{uri[colon:]}"
+    return uri, _TITLED_DIDL.format(title=escape(title)) if title else ""
+
+
+def stream_url(uri: str) -> str | None:
+    """The http:// or https:// URL of the radio stream a speaker plays as `uri`, as radio_source
+    sends one; None if `uri` is no such stream."""
+    if uri.startswith("x-rincon-mp3radio://"):
+        return "http" + uri.removeprefix("x-rincon-mp3radio")
+    return uri if uri.startswith(("http://", "https://")) else None
 
 
 def _set_source(zone: SoCo, uri: str, meta: str = "") -> None:

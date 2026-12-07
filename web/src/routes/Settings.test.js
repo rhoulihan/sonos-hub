@@ -15,6 +15,7 @@ vi.mock('../lib/api.js', async (importOriginal) => ({
   updateStation: vi.fn(),
   deleteStation: vi.fn(),
   getSpotifyStatus: vi.fn(),
+  getAlarms: vi.fn(),
 }))
 
 const speaker = (name, model, ip) => ({ uuid: `RINCON_${name}`, name, model, ip })
@@ -70,6 +71,7 @@ beforeEach(() => {
   api.addStation.mockReset().mockImplementation(async (s) => ({ id: 3, ...s }))
   api.updateStation.mockReset().mockImplementation(async (id, s) => ({ id, ...s }))
   api.deleteStation.mockReset().mockResolvedValue(null)
+  api.getAlarms.mockReset().mockResolvedValue([]) // Alarms.test.js has them
   api.getSpotifyStatus.mockReset().mockResolvedValue({
     configured: true,
     connected: false,
@@ -88,6 +90,13 @@ afterEach(() => {
   if (component) unmount(component)
   target.remove()
   vi.restoreAllMocks()
+})
+
+test('its sections, Alarms among them, read from the speakers', async () => {
+  await render()
+  const headings = [...target.querySelectorAll('section > h2')].map((h) => h.textContent.trim())
+  expect(headings).toEqual(['Speakers', 'Rooms', 'Alarms', 'Spotify', 'Radio stations'])
+  expect(api.getAlarms).toHaveBeenCalledOnce()
 })
 
 describe('discover', () => {

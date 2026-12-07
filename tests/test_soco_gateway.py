@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,10 +19,11 @@ from requests.exceptions import ConnectTimeout, HTTPError
 from soco.exceptions import NotSupportedException, SoCoException, SoCoUPnPException
 
 from sonos_hub import gateway as gateway_module
-from sonos_hub import soco_events, soco_gateway, soco_library
+from sonos_hub import soco_alarms, soco_events, soco_gateway, soco_library
 from sonos_hub.config import Settings
 from sonos_hub.gateway import (
     CannotPair,
+    InvalidAlarm,
     NotSupported,
     PartlyRenamed,
     SonosGateway,
@@ -31,7 +33,17 @@ from sonos_hub.gateway import (
     UnknownRoom,
 )
 from sonos_hub.main import build_gateway
-from sonos_hub.model import Group, LineIn, Room, RoomSettings, Separated, Track
+from sonos_hub.model import (
+    WEEK,
+    Alarm,
+    AlarmSource,
+    Group,
+    LineIn,
+    Room,
+    RoomSettings,
+    Separated,
+    Track,
+)
 from sonos_hub.soco_events import SERVICES
 from sonos_hub.soco_gateway import (
     DOWN_S,
@@ -2259,6 +2271,145 @@ def test_favorites_with_every_room_offline_try_one_and_name_it(network, monkeypa
 
 def test_favorites_of_a_house_without_speakers_are_none(network):
     assert SocoGateway(1401, list).favorites() == []
+
+
+# -- alarms (soco_alarms does the SoCo side): the household's list is on every speaker ----------
+
+ALARM = Alarm(None, DEN, "07:00", WEEK, True, 20, False, AlarmSource("chime"), "01:00")
+
+
+def _alarms(monkeypatch, network, listed: list[Alarm] | None = None) -> list[tuple]:
+    """Stand soco_alarms in with recorders of (function, speaker IP, *arguments); alarms() gives
+    `listed`, save_alarm 7. Each first reads its speaker's uid, so an unplugged one fails."""
+    calls = []
+
+    def recorder(name, result):
+        def record(zone, *args):
+            _ = zone.uid
+            calls.append((name, next(ip for ip, z in network.items() if z is zone), *args))
+            return result
+
+        return record
+
+    monkeypatch.setattr(soco_alarms, "alarms", recorder("alarms", listed or []))
+    monkeypatch.setattr(soco_alarms, "save_alarm", recorder("save_alarm", 7))
+    monkeypatch.setattr(soco_alarms, "delete_alarm", recorder("delete_alarm", None))
+    return calls
+
+
+def test_alarms_are_read_from_the_first_online_room(network, monkeypatch):
+    gateway = _gateway(network, offline={LIVING})
+    gateway.snapshot()
+    calls = _alarms(monkeypatch, network, [ALARM])
+    assert gateway.alarms() == [ALARM]
+    assert calls == [("alarms", IP[DEN])]
+
+
+def test_alarms_come_from_the_next_room_if_one_fails(network, monkeypatch):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    network[IP[LIVING]].online = False  # unplugged since the snapshot
+    calls = _alarms(monkeypatch, network)
+    assert gateway.alarms() == []
+    assert calls == [("alarms", IP[DEN])]
+
+
+def test_alarms_with_every_room_offline_try_one_and_name_it(network, monkeypatch):
+    gateway = _gateway(network, offline={LIVING, DEN, KITCHEN, PATIO, KITCHEN_R})
+    gateway.snapshot()
+    _alarms(monkeypatch, network)
+    with pytest.raises(SpeakerUnreachable) as e:
+        gateway.alarms()
+    assert e.value.room_name == "Living Room"
+
+
+def test_alarms_of_a_house_without_speakers_are_none(network):
+    assert SocoGateway(1401, list).alarms() == []
+
+
+def test_an_alarm_is_saved_through_the_first_online_room_with_the_rooms_the_hub_knows(
+    network, monkeypatch
+):
+    gateway = _gateway(network, offline={LIVING})
+    gateway.snapshot()
+    calls = _alarms(monkeypatch, network)
+    assert gateway.save_alarm(ALARM) == 7
+    gateway.delete_alarm(4)
+    rooms = [LIVING, DEN, KITCHEN, PATIO]  # the rooms of the latest snapshot, offline ones too
+    assert calls == [("save_alarm", IP[DEN], ALARM, rooms), ("delete_alarm", IP[DEN], 4)]
+
+
+def test_a_save_before_the_first_reading_reads_the_house_for_its_rooms(network, monkeypatch):
+    gateway = _gateway(network)
+    calls = _alarms(monkeypatch, network)
+    gateway.save_alarm(ALARM)
+    assert calls == [("save_alarm", IP[LIVING], ALARM, [LIVING, DEN, KITCHEN, PATIO])]
+
+
+@pytest.mark.parametrize(
+    "call", [lambda g: g.save_alarm(ALARM), lambda g: g.delete_alarm(4)], ids=["save", "delete"]
+)
+def test_a_change_to_the_alarms_goes_to_one_room_only(network, monkeypatch, call):
+    # Not another room after a timeout: the first may have saved it all the same.
+    gateway = _gateway(network)
+    gateway.snapshot()
+    network[IP[LIVING]].online = False
+    calls = _alarms(monkeypatch, network)
+    with pytest.raises(SpeakerUnreachable) as e:
+        call(gateway)
+    assert e.value.room_name == "Living Room"
+    assert calls == []
+    assert all("uid" not in network[IP[u]].calls for u in (DEN, KITCHEN, PATIO))
+
+
+def test_an_alarm_out_of_shape_is_a_value_error_and_contacts_nobody(network, monkeypatch):
+    gateway = _gateway(network)
+    gateway.snapshot()
+    calls = _alarms(monkeypatch, network)
+    for zone in network.values():
+        zone.calls.clear()
+    with pytest.raises(ValueError):
+        gateway.save_alarm(replace(ALARM, start="7:00"))
+    assert calls == [] and all(zone.calls == [] for zone in network.values())
+
+
+def test_changes_to_the_alarms_of_a_house_without_speakers(network):
+    gateway = SocoGateway(1401, list)
+    with pytest.raises(InvalidAlarm) as e:
+        gateway.save_alarm(ALARM)
+    assert e.value.field == "room_uuid"
+    with pytest.raises(UnknownItem):
+        gateway.delete_alarm(4)
+
+
+@pytest.mark.parametrize(
+    ("failure", "raised"),
+    [
+        (SoCoUPnPException("UPnP Error 801 received", "801", "<x/>"), NotSupported),
+        (SoCoException("unreadable alarm list"), SpeakerError),
+        (ET.ParseError("not XML"), SpeakerError),
+        (ConnectTimeout("CreateAlarm: timed out"), SpeakerUnreachable),
+        (UnknownItem(4), UnknownItem),
+        (InvalidAlarm("source", "unknown_favorite", "no such favorite"), InvalidAlarm),
+    ],
+    ids=["refused", "unreadable", "not-xml", "unreachable", "no-such-alarm", "invalid"],
+)
+def test_alarm_failures_are_gateway_errors(network, monkeypatch, failure, raised):
+    gateway = _gateway(network)
+    gateway.snapshot()
+
+    def fail(zone, *args):
+        raise failure
+
+    for name in ("alarms", "save_alarm", "delete_alarm"):
+        monkeypatch.setattr(soco_alarms, name, fail)
+    for call in (
+        gateway.alarms,
+        lambda: gateway.save_alarm(ALARM),
+        lambda: gateway.delete_alarm(4),
+    ):
+        with pytest.raises(raised):
+            call()
 
 
 # -- events ------------------------------------------------------------------------------------

@@ -665,6 +665,67 @@ test.describe('settings', () => {
     expect(await connected()).toBe(true)
   })
 
+  test('alarms: turn one on, add one, change it, then delete it once confirmed', async ({
+    page,
+    hub,
+  }) => {
+    const alarms = () => hub.request('GET', '/api/alarms')
+    await settings(page).click()
+    const list = page.getByRole('list', { name: 'Alarms' })
+    // The FAKE hub's placeholder alarms: a weekday favorite, and a weekend chime that is off.
+    await expect(list.getByRole('listitem')).toHaveCount(2)
+    await expect(list.getByRole('listitem').first()).toContainText(
+      '07:00 Living Room · Weekdays Morning Jazz · Volume 20 · 1 hour',
+    )
+    await expect(page.getByText('they go off even when the hub is off')).toBeVisible()
+
+    const patio = list.getByRole('switch', { name: 'Alarm at 08:30 in Patio' })
+    await expect(patio).not.toBeChecked()
+    await patio.click()
+    await expect(patio).toBeChecked()
+    await expect.poll(async () => (await alarms())[1].enabled).toBe(true)
+
+    await button(page, 'Add alarm').click()
+    const form = page.getByRole('form', { name: 'New alarm' })
+    await expect(form.getByLabel('Time')).toBeFocused()
+    await form.getByLabel('Time').fill('06:15')
+    await form.getByLabel('Room', { exact: true }).selectOption({ label: 'Kitchen' })
+    await button(form, 'Weekends').click()
+    await expect(form).toContainText('Goes off on weekends')
+    await form.getByLabel('Music').selectOption({ label: 'Example Radio' })
+    await form.getByLabel('Plays for').selectOption({ label: 'Until stopped' })
+    await button(form, 'Add').click()
+    await expect(page.getByText('Added an alarm at 06:15')).toBeVisible() // the toast
+    const edit = button(list, 'Edit the alarm at 06:15 in Kitchen')
+    await expect(edit).toBeFocused()
+    const kitchen = await hub.room('Kitchen')
+    expect((await alarms())[0]).toEqual({
+      id: 3,
+      room_uuid: kitchen.uuid,
+      start: '06:15',
+      days: ['SA', 'SU'],
+      enabled: true,
+      volume: 20,
+      include_linked: false,
+      source: { kind: 'favorite', id: 'FV:2/2', title: 'Example Radio' },
+      duration: null,
+    })
+
+    await edit.click()
+    const editing = page.getByRole('form', { name: 'Edit the alarm at 06:15' })
+    await expect(editing.getByLabel('Music')).toHaveValue('favorite:FV:2/2')
+    await editing.getByLabel('Volume').fill('35')
+    await button(editing, 'Save').click()
+    await expect(page.getByText('Saved the alarm at 06:15')).toBeVisible()
+    await expect.poll(async () => (await alarms())[0].volume).toBe(35)
+    await expect(list.getByRole('listitem').first()).toContainText('Volume 35')
+
+    await button(list, 'Delete the alarm at 06:15 in Kitchen').click()
+    await button(list, 'Delete').click()
+    await expect(list.getByRole('listitem')).toHaveCount(2)
+    expect((await alarms()).map((a) => a.id)).toEqual([1, 2])
+  })
+
   test('a station URL the hub refuses is flagged on its field', async ({ page, hub }) => {
     await settings(page).click()
     await page.getByLabel('Name', { exact: true }).fill('Bad FM')

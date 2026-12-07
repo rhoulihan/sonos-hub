@@ -119,6 +119,19 @@ export const updateStation = (id, station) => call('PUT', path`/api/stations/${i
 export const deleteStation = (id) => call('DELETE', path`/api/stations/${id}`)
 export const playStation = (coord, id) => call('POST', path`/api/groups/${coord}/station`, { id })
 
+// The household's Sonos alarms, as the speakers keep them (they go off even when the hub is off).
+// An alarm is {id, room_uuid, start ('HH:MM'), days (of 'MO' to 'SU', in that order; none: once),
+// enabled, volume (0 to 100), include_linked, source, duration ('HH:MM', or null: until stopped)}.
+// Its source is {kind, id, title}: kind 'favorite' (id: a Sonos favorite's), 'station' (id: a
+// station's), 'chime', 'queue' (its room's own queue) or 'other' (set in the Sonos app; sent back,
+// the alarm keeps it). Adding one resolves to {id}. An alarm that is gone: 404 unknown_item; a room
+// or source the hub doesn't know: 422 on room_uuid or source; another alarm for that room at that
+// time: 409 not_supported.
+export const getAlarms = () => call('GET', '/api/alarms')
+export const addAlarm = (alarm) => call('POST', '/api/alarms', alarm)
+export const updateAlarm = (id, alarm) => call('PUT', path`/api/alarms/${id}`, alarm)
+export const deleteAlarm = (id) => call('DELETE', path`/api/alarms/${id}`)
+
 export const getQueue = (coord) => call('GET', path`/api/groups/${coord}/queue`)
 export const playFromQueue = (coord, index) =>
   call('POST', path`/api/groups/${coord}/queue/play`, { index })

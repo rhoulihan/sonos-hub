@@ -7,7 +7,7 @@ import unicodedata
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Path, Query, Request, WebSocket, WebSocketDisconnect
@@ -35,11 +35,13 @@ from sonos_hub.config import Settings
 from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.fake_spotify import FakeSpotifyAuth, FakeSpotifyLibrary
 from sonos_hub.gateway import (
+    ALARM_TIME,
     LINE_IN_LEVELS,
     NAME_MAX,
     SETTING_RANGES,
     SLEEP_MINUTES,
     CannotPair,
+    InvalidAlarm,
     NotSupported,
     PartlyRenamed,
     PlayMode,
@@ -50,7 +52,7 @@ from sonos_hub.gateway import (
     UnknownRoom,
 )
 from sonos_hub.guard import HostOriginGuard
-from sonos_hub.model import Repeat, Station
+from sonos_hub.model import WEEK, Alarm, AlarmSource, Day, Repeat, Station
 from sonos_hub.spotify_auth import SpotifyAuth, http_client
 from sonos_hub.spotify_errors import (
     SpotifyBusy,
@@ -227,15 +229,74 @@ class SpotifyPlayBody(_Body):
     mode: PlayMode = "replace"
 
 
+# -- an alarm, as the client sends one -------------------------------------------------------------
+
+AlarmTime = Annotated[str, StringConstraints(pattern=f"^{ALARM_TIME.pattern}$")]  # "HH:MM"
+AlarmId = Annotated[int, Path(ge=0, le=2**32 - 1)]  # the speakers' ui4
+
+
+class ChimeSource(_Body):
+    kind: Literal["chime"]
+
+
+class QueueSource(_Body):
+    kind: Literal["queue"]  # the alarm's room's own queue
+
+
+class FavoriteSource(_Body):
+    kind: Literal["favorite"]
+    id: str = Field(min_length=1)  # a Sonos favorite's item id, e.g. "FV:2/3"
+
+
+class StationSource(_Body):
+    kind: Literal["station"]
+    id: int  # one of the hub's radio stations
+
+
+class OtherSource(_Body):
+    kind: Literal["other"]  # the source the alarm has, kept as it is (a change only)
+
+
+AlarmSourceBody = Annotated[
+    ChimeSource | QueueSource | FavoriteSource | StationSource | OtherSource,
+    Field(discriminator="kind"),
+]
+
+
+class AlarmBody(_Body):
+    """An alarm to save. GET's alarm may be sent back as it is: its id, its source's title, and
+    anything else no field here names, are ignored."""
+
+    room_uuid: str = Field(min_length=1)
+    start: AlarmTime
+    days: list[Day]  # any order, each once; none: it goes off once
+    volume: int = Field(ge=0, le=100)
+    source: AlarmSourceBody
+    enabled: bool = True
+    include_linked: bool = False
+    duration: AlarmTime | None = None  # None: it plays until stopped
+
+    @field_validator("days")
+    @classmethod
+    def _each_day_once(cls, days: list[Day]) -> list[Day]:
+        if len(set(days)) != len(days):
+            raise PydanticCustomError("duplicate_days", "each day may be given once")
+        return days
+
+
 SpotifyOffset = Annotated[int, Query(ge=0, le=100_000)]  # Spotify pages no further
 SpotifyQuery = Annotated[str, Query(min_length=1, max_length=100, pattern=r"\S")]
 
 
 async def gateway_error(request: Request, exc: Exception) -> JSONResponse:
     """The gateway's errors as JSON: 503 names the unreachable room, 502 the room whose reply
-    couldn't be read or that a rename left partly renamed, 404 the kind of unknown id, and a 409
-    for a pairing gives its reason, a sentence for the user."""
+    couldn't be read or that a rename left partly renamed, 404 the kind of unknown id, a 409 for a
+    pairing gives its reason, a sentence for the user, and an alarm the hub won't save is a 422
+    on the field that is wrong."""
     match exc:
+        case InvalidAlarm(field=field, kind=kind):  # as FastAPI's own 422 has it
+            detail = [{"loc": ["body", field], "msg": str(exc), "type": kind}]
+            return JSONResponse({"detail": detail}, status_code=422)
         case SpeakerUnreachable(room_name=room):
             return JSONResponse({"error": "unreachable", "room": room}, status_code=503)
         case PartlyRenamed(room_name=room):
@@ -361,7 +422,14 @@ def create_app(
     app.state.settings = settings
     app.state.group_requests = requests
     app.add_exception_handler(RequestValidationError, validation_error)
-    for error in (SpeakerUnreachable, SpeakerError, UnknownRoom, UnknownItem, NotSupported):
+    for error in (
+        SpeakerUnreachable,
+        SpeakerError,
+        UnknownRoom,
+        UnknownItem,
+        NotSupported,
+        InvalidAlarm,
+    ):
         app.add_exception_handler(error, gateway_error)
     app.add_exception_handler(SpotifyError, spotify_error)  # and every kind of it
 
@@ -641,6 +709,59 @@ def create_app(
         st = await run_in_threadpool(station, body.id)
         await source_command(gateway.play_uri, coord, st.url, st.name, True)
 
+    # -- alarms: the speakers keep them, and play them whether the hub runs or not ------------
+    # They are no part of the state, and change no group's music: no refresh, no Liked Songs
+    # stopped or waited for.
+
+    @app.get("/api/alarms")
+    async def alarms() -> list[dict[str, Any]]:
+        """Every alarm, as the speakers have it now. One that plays a hub station's stream shows
+        as that station; one whose station is gone, as "other"."""
+        found = await call(gateway.alarms)
+        stations = await run_in_threadpool(store.stations)
+        return [_alarm_json(alarm, stations) for alarm in found]
+
+    @app.post("/api/alarms", status_code=201)
+    async def add_alarm(body: AlarmBody) -> dict[str, int]:
+        alarm = await run_in_threadpool(_alarm, None, body)
+        return {"id": await call(gateway.save_alarm, alarm)}
+
+    @app.put("/api/alarms/{alarm_id}", status_code=204)
+    async def update_alarm(alarm_id: AlarmId, body: AlarmBody) -> None:
+        alarm = await run_in_threadpool(_alarm, alarm_id, body)
+        await call(gateway.save_alarm, alarm)
+
+    @app.delete("/api/alarms/{alarm_id}", status_code=204)
+    async def delete_alarm(alarm_id: AlarmId) -> None:
+        await call(gateway.delete_alarm, alarm_id)
+
+    def _alarm(alarm_id: int | None, body: AlarmBody) -> Alarm:
+        """The Alarm `body` asks for, a station as its stream; InvalidAlarm for a station the
+        hub doesn't have."""
+        match body.source:
+            case StationSource(id=station_id):
+                found = next((s for s in store.stations() if s.id == station_id), None)
+                if found is None:
+                    raise InvalidAlarm(
+                        "source", "unknown_station", f"no radio station {station_id}"
+                    )
+                source = AlarmSource("stream", uri=found.url, title=found.name)
+            case FavoriteSource(id=favorite_id):
+                source = AlarmSource("favorite", favorite_id)
+            case _:
+                source = AlarmSource(body.source.kind)
+        return Alarm(
+            alarm_id,
+            body.room_uuid,
+            body.start,
+            tuple(day for day in WEEK if day in body.days),
+            body.enabled,
+            body.volume,
+            body.include_linked,
+            source,
+            body.duration,
+        )
+
     # -- the queue of the room's group -------------------------------------
 
     @app.get("/api/groups/{coord}/queue")
@@ -790,6 +911,20 @@ def create_app(
         _LOG.warning("no SPA at %s: serving the API only", os.path.abspath(settings.static_dir))
 
     return app
+
+
+def _alarm_json(alarm: Alarm, stations: list[Station]) -> dict[str, Any]:
+    """An alarm for the client: its source {kind, id, title}, a stream as the station that plays
+    it (by its URL), or as "other" if none does."""
+    kind, title = alarm.source.kind, alarm.source.title
+    source_id: str | int | None = alarm.source.id
+    if kind == "stream":
+        station = next((s for s in stations if s.url == alarm.source.uri), None)
+        if station is None:
+            kind = "other"
+        else:
+            kind, source_id, title = "station", station.id, station.name
+    return alarm.to_dict() | {"source": {"kind": kind, "id": source_id, "title": title}}
 
 
 class SpaFiles(StaticFiles):

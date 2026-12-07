@@ -132,6 +132,40 @@ class LineIn(_ToDict):
     autoplay_stored_volume: int | None  # the volume the speaker keeps for autoplay, used or not
 
 
+Day = Literal["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+WEEK: tuple[Day, ...] = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
+AlarmSourceKind = Literal["chime", "queue", "favorite", "stream", "other"]
+
+
+@dataclass(frozen=True)
+class AlarmSource(_ToDict):
+    """What an alarm plays: "chime", the Sonos chime; "queue", its room's queue; "favorite", the
+    Sonos Favorite `id`; "stream", the radio stream at `uri` (http:// or https://), as play_uri
+    plays a station; "other", something the hub has no name for (set in the Sonos app), which a
+    save keeps as it is. `title`: what the favorite, or the speaker's metadata, calls it."""
+
+    kind: AlarmSourceKind
+    id: str | None = None
+    uri: str | None = None
+    title: str | None = None
+
+
+@dataclass(frozen=True)
+class Alarm(_ToDict):
+    """A Sonos alarm, as the speakers keep it: the household's alarms are on every speaker, and go
+    off whether the hub is running or not. Times are "HH:MM", the speakers' local time."""
+
+    id: int | None  # None until saved
+    room_uuid: str  # the room it plays in
+    start: str
+    days: tuple[Day, ...]  # in WEEK's order; () goes off once, the next time `start` comes
+    enabled: bool
+    volume: int  # 0-100
+    include_linked: bool  # the rooms grouped with its room then play it too
+    source: AlarmSource
+    duration: str | None = None  # how long it plays; None: until it is stopped
+
+
 @dataclass(frozen=True)
 class RoomSettings(_ToDict):
     """A room's sound and speaker settings, as its speaker has them."""

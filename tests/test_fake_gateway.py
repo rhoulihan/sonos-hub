@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -7,6 +8,7 @@ from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.fake_gateway import FakeGateway
 from sonos_hub.gateway import (
     CannotPair,
+    InvalidAlarm,
     NotSupported,
     SonosGateway,
     SpeakerUnreachable,
@@ -14,7 +16,7 @@ from sonos_hub.gateway import (
     UnknownRoom,
     separated_name,
 )
-from sonos_hub.model import LineIn, QueueItem, RoomSettings, Separated
+from sonos_hub.model import Alarm, AlarmSource, LineIn, QueueItem, RoomSettings, Separated
 
 MIX, SONG = "spotify:playlist:EXAMPLEMIX", "spotify:track:EXAMPLETRACK"
 
@@ -926,3 +928,134 @@ def test_separating_a_room_that_is_no_pair_an_unknown_room_or_an_offline_pair():
     with pytest.raises(SpeakerUnreachable):
         g.separate_stereo_pair(living)
     assert g.calls == [("create_stereo_pair", living, den)]
+
+
+# -- alarms ------------------------------------------------------------------------------------
+
+LIVING, PATIO = "RINCON_000E58A1B2C301400", "RINCON_000E58A1B2C601400"
+
+
+def _alarm(**values) -> Alarm:
+    fields = {
+        "id": None,
+        "room_uuid": PATIO,
+        "start": "06:30",
+        "days": ("MO", "WE"),
+        "enabled": True,
+        "volume": 30,
+        "include_linked": False,
+        "source": AlarmSource("queue"),
+        "duration": None,
+    } | values
+    return Alarm(**fields)
+
+
+def test_the_fake_home_has_two_placeholder_alarms():
+    assert FakeGateway().alarms() == [
+        Alarm(
+            1,
+            LIVING,
+            "07:00",
+            ("MO", "TU", "WE", "TH", "FR"),
+            True,
+            20,
+            False,
+            AlarmSource("favorite", "FV:2/1", title="Morning Jazz"),
+            "01:00",
+        ),
+        Alarm(2, PATIO, "08:30", ("SA", "SU"), False, 15, False, AlarmSource("chime"), "00:30"),
+    ]
+
+
+def test_a_new_alarm_gets_the_next_id_and_is_listed_by_time():
+    g = FakeGateway()
+    assert g.save_alarm(_alarm()) == 3
+    assert [a.id for a in g.alarms()] == [3, 1, 2]
+    assert g.alarms()[0] == _alarm(id=3)
+    assert g.calls[-1] == ("save_alarm", _alarm())
+
+
+def test_a_favorite_is_saved_with_its_title_and_a_stream_as_given():
+    g = FakeGateway()
+    g.save_alarm(_alarm(source=AlarmSource("favorite", "FV:2/2")))
+    stream = AlarmSource("stream", uri="http://example.com/live", title="Example FM")
+    g.save_alarm(_alarm(start="06:45", source=stream))
+    sources = {a.id: a.source for a in g.alarms()}
+    assert sources[3] == AlarmSource("favorite", "FV:2/2", title="Example Radio")
+    assert sources[4] == stream
+
+
+def test_a_changed_alarm_is_changed_in_place_and_other_keeps_its_source():
+    g = FakeGateway()
+    assert g.save_alarm(_alarm(id=1, room_uuid=LIVING, source=AlarmSource("other"))) == 1
+    (changed,) = (a for a in g.alarms() if a.id == 1)
+    assert changed == _alarm(
+        id=1, room_uuid=LIVING, source=AlarmSource("favorite", "FV:2/1", title="Morning Jazz")
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "field"),
+    [
+        ({"room_uuid": "RINCON_NOPE"}, "room_uuid"),
+        ({"source": AlarmSource("favorite", "FV:2/99")}, "source"),
+        ({"source": AlarmSource("other")}, "source"),
+    ],
+)
+def test_a_new_alarm_the_hub_cannot_save_is_refused_and_nothing_changes(change, field):
+    g = FakeGateway()
+    with pytest.raises(InvalidAlarm) as e:
+        g.save_alarm(_alarm(**change))
+    assert e.value.field == field
+    assert len(g.alarms()) == 2
+
+
+def test_an_alarm_may_keep_a_room_the_hub_does_not_know_but_not_move_to_one():
+    g = FakeGateway()
+    g.alarm_list[2] = replace(g.alarm_list[2], room_uuid="RINCON_GONE")
+    g.save_alarm(replace(g.alarm_list[2], enabled=True))
+    assert g.alarm_list[2].enabled
+    with pytest.raises(InvalidAlarm):
+        g.save_alarm(replace(g.alarm_list[1], room_uuid="RINCON_GONE"))
+
+
+def test_two_alarms_for_one_room_at_one_time_are_refused_as_the_speakers_do():
+    g = FakeGateway()
+    with pytest.raises(NotSupported):
+        g.save_alarm(_alarm(room_uuid=LIVING, start="07:00"))
+    with pytest.raises(NotSupported):
+        g.save_alarm(_alarm(id=2, room_uuid=LIVING, start="07:00"))
+    g.save_alarm(_alarm(id=1, room_uuid=LIVING, start="07:00", volume=5))  # itself: no clash
+
+
+def test_changing_or_deleting_an_alarm_that_is_gone_is_an_unknown_item():
+    g = FakeGateway()
+    with pytest.raises(UnknownItem):
+        g.save_alarm(_alarm(id=9))
+    with pytest.raises(UnknownItem):
+        g.delete_alarm(9)
+
+
+def test_delete_alarm():
+    g = FakeGateway()
+    g.delete_alarm(1)
+    assert [a.id for a in g.alarms()] == [2]
+    assert g.calls[-1] == ("delete_alarm", 1)
+
+
+def test_an_alarm_out_of_shape_is_a_value_error():
+    g = FakeGateway()
+    with pytest.raises(ValueError):
+        g.save_alarm(_alarm(volume=101))
+    assert len(g.alarms()) == 2
+
+
+def test_with_every_room_offline_the_alarms_name_the_first_room_asked():
+    g = FakeGateway()
+    g.offline = {r.uuid for r in g.snapshot().rooms.values()}
+    for call in (g.alarms, lambda: g.save_alarm(_alarm()), lambda: g.delete_alarm(1)):
+        with pytest.raises(SpeakerUnreachable) as e:
+            call()
+        assert e.value.room_name == "Living Room"
+    g.offline = {LIVING}
+    assert len(g.alarms()) == 2  # any room will do

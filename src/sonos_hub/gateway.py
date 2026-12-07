@@ -5,6 +5,9 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Literal, Protocol, get_args, runtime_checkable
 
 from sonos_hub.model import (
+    WEEK,
+    Alarm,
+    AlarmSourceKind,
     Favorite,
     QueueItem,
     Repeat,
@@ -34,6 +37,8 @@ AUTOPLAY_SETTINGS = ("autoplay_room_uuid", "autoplay_volume", "autoplay_include_
 SLEEP_MINUTES = (1, 180)
 # Characters in a room's name, at most, as the hub sets one.
 NAME_MAX = 30
+# An alarm's start or duration: "HH:MM", 00:00 to 23:59.
+ALARM_TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 
 
 def offers_autoplay() -> bool:
@@ -91,6 +96,62 @@ class CannotPair(NotSupported):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class InvalidAlarm(ValueError):
+    """An alarm the hub won't save as it stands: `field` names what is wrong with it ("room_uuid"
+    or "source"), `kind` how (e.g. "unknown_room"), and the message says so in words."""
+
+    def __init__(self, field: str, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+        self.kind = kind
+
+
+def check_alarm(alarm: Alarm) -> None:
+    """ValueError unless `alarm` is in shape: its id None or a whole number from 0; its start, and
+    its duration unless None, "HH:MM" (ALARM_TIME); its days distinct days of WEEK, in WEEK's
+    order; its volume a whole number from 0 to 100; enabled and include_linked True or False; and
+    its source of a known kind, a favorite's with an id and a stream's with an http:// or https://
+    URI."""
+    if alarm.id is not None:
+        _check_number("id", alarm.id, 0, 2**32 - 1)
+    times = [("start", alarm.start)]
+    if alarm.duration is not None:
+        times.append(("duration", alarm.duration))
+    for key, value in times:
+        if not isinstance(value, str) or not ALARM_TIME.fullmatch(value):
+            raise ValueError(f'{key} must be "HH:MM", from 00:00 to 23:59')
+    days = alarm.days
+    if not isinstance(days, tuple) or days != tuple(day for day in WEEK if day in days):
+        raise ValueError(f"days must be distinct days of {WEEK}, in that order")
+    _check_number("volume", alarm.volume, 0, 100)
+    _check_switch("enabled", alarm.enabled)
+    _check_switch("include_linked", alarm.include_linked)
+    source = alarm.source
+    if source.kind not in get_args(AlarmSourceKind):
+        raise ValueError(f"unknown alarm source: {source.kind!r}")
+    if source.kind == "favorite" and not source.id:
+        raise ValueError("a favorite source needs the favorite's id")
+    if source.kind == "stream" and not (source.uri or "").startswith(("http://", "https://")):
+        raise ValueError("a stream source needs an http:// or https:// URI")
+
+
+def check_alarm_room(alarm: Alarm, rooms: Iterable[str], kept_room: str | None) -> None:
+    """InvalidAlarm unless `alarm` is to go off in one of `rooms` (the rooms the hub knows), or in
+    `kept_room`: the room the alarm has already, as saved (a room the hub doesn't know, e.g. a
+    speaker it no longer finds, may stay an alarm's room, but none may become one)."""
+    if alarm.room_uuid not in rooms and alarm.room_uuid != kept_room:
+        raise InvalidAlarm("room_uuid", "unknown_room", "no room the hub knows")
+
+
+def nothing_to_keep() -> InvalidAlarm:
+    """The InvalidAlarm for an "other" source on a new alarm: there is no source to keep."""
+    return InvalidAlarm("source", "nothing_to_keep", "a new alarm has no source to keep")
+
+
+def unknown_favorite(favorite_id: str) -> InvalidAlarm:
+    return InvalidAlarm("source", "unknown_favorite", f"no favorite to play: {favorite_id}")
 
 
 def check_spotify(uris: list[str], mode: str) -> None:
@@ -357,6 +418,24 @@ class SonosGateway(Protocol):
         `line_in` for a speaker without one NotSupported, with nothing sent. The changes are sent
         one by one, and the ones sent before a failure stay.
         """
+
+    def alarms(self) -> list[Alarm]:
+        """The household's Sonos alarms, read now from any room that answers (every speaker has
+        the list), by start then id. The hub keeps no copy: the Sonos app shows the same ones."""
+
+    def save_alarm(self, alarm: Alarm) -> int:
+        """Create `alarm` on the speakers (its id None), or change alarm `alarm.id` to it; its id.
+
+        Checked first by check_alarm, its ValueError with nothing sent. Then InvalidAlarm, with
+        nothing saved, for a room check_alarm_room refuses, a favorite the speakers don't have, or
+        an "other" source on a new alarm (a change keeps the source the alarm has); UnknownItem
+        for an id no alarm has. A change keeps the alarm's play mode, and sends what it leaves as
+        it was as the speakers had it. One the speakers refuse (e.g. another alarm for its room
+        at its start) is NotSupported.
+        """
+
+    def delete_alarm(self, alarm_id: int) -> None:
+        """Delete alarm `alarm_id` from the speakers; UnknownItem if no alarm has it."""
 
     def subscribe(self, on_change: Callable[[], None]) -> None: ...
     def close(self) -> None: ...

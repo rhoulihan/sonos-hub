@@ -55,6 +55,8 @@ web app in front of it.
 - **Grouping.** A per-group sheet with a checkbox for every room, plus **All rooms** in one tap.
 - **Music.** Your Sonos Favorites, your own list of internet radio stations (http or https), and the
   queue — play from any track, reorder, remove, clear.
+- **Alarms.** Your Sonos alarms — add, change, turn on or off, delete. The speakers keep them, so
+  they go off even when the hub is off.
 - **Discover on demand.** Finds speakers by multicast, falls back to scanning your subnet, and
   remembers them by their Sonos ID, so a speaker that changes IP address is still the same room.
   Stereo pairs show as one room.

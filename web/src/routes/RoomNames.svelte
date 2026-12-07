@@ -6,7 +6,8 @@
   // once confirmed. Pair… is there only for a room of one speaker that has another of its model:
   // a home theatre (a room of several speakers, no stereo pair) has neither. A room's buttons
   // share one row (.actions). A separation the hub couldn't keep from leaving both rooms one
-  // name says so, and opens Rename on the right one as soon as the state has it.
+  // name says so, and opens Rename on the right one as soon as the state has it online, unless
+  // the user has moved on meanwhile: opened another sheet or panel, or moved focus anywhere.
   //
   // The rooms come from the live state: a renamed room shows its new name when the hub's state
   // does. Asking before a name another room has is in the page (not window.confirm(), which TV
@@ -77,10 +78,16 @@
 
   $effect(() => {
     const room = renameWhenShown && rooms?.find((r) => r.uuid === renameWhenShown)
-    if (!room) return
+    if (!room?.online) return
     renameWhenShown = null
     open(room)
   })
+
+  /** Focus that lands anywhere while Rename waits to open: the user has moved on (to another
+   * sheet or panel, here or in another section, or the page's navigation). */
+  function movedOn() {
+    renameWhenShown = null
+  }
 
   async function open(room) {
     renamed = null
@@ -225,6 +232,7 @@
   }
 
   function openSettings(room) {
+    renameWhenShown = null
     opener = room.uuid
     sheet.open(room)
   }
@@ -235,6 +243,8 @@
     if (button && !button.disabled) button.focus()
   }
 </script>
+
+<svelte:document onfocusin={movedOn} />
 
 {#if !rooms}
   <p class="hint">Loading…</p>

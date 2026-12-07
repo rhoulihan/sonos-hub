@@ -15,6 +15,8 @@ from sonos_hub.gateway import (
     SpeakerUnreachable,
     UnknownItem,
     UnknownRoom,
+    check_alarm,
+    check_alarm_room,
     check_crossfade,
     check_pair,
     check_play_mode,
@@ -22,10 +24,15 @@ from sonos_hub.gateway import (
     check_separate,
     check_sleep_timer,
     check_spotify,
+    nothing_to_keep,
     offers_autoplay,
     separated_name,
+    unknown_favorite,
 )
 from sonos_hub.model import (
+    WEEK,
+    Alarm,
+    AlarmSource,
     Favorite,
     Group,
     LineIn,
@@ -55,6 +62,21 @@ _FAVORITES = [
 _LINE_IN_SPEAKERS = {"RINCON_000E58A1B2C501400", "RINCON_000E58A1B2C601400"}
 _SETTINGS = RoomSettings(0, 0, True, 0, True, False, None)
 _LINE_IN = LineIn("Audio Component", 4, None, None, False, 50)
+# Placeholder alarms: a weekday favorite in the Living Room, and a weekend chime, off, on the Patio.
+_ALARMS = [
+    Alarm(
+        1,
+        _HOME[0][0],
+        "07:00",
+        WEEK[:5],
+        True,
+        20,
+        False,
+        AlarmSource("favorite", "FV:2/1", title="Morning Jazz"),
+        "01:00",
+    ),
+    Alarm(2, _HOME[3][0], "08:30", WEEK[5:], False, 15, False, AlarmSource("chime"), "00:30"),
+]
 
 
 def _clamp(volume: int) -> int:
@@ -103,6 +125,10 @@ class FakeGateway:
 
     Two rooms paired become one, the left one: the right one's speaker is kept in `_partners`,
     under the left one's uuid, until the pair is separated, and is no room meanwhile.
+
+    The household's alarms are kept in `alarm_list`, by id; any room that isn't `offline` reads
+    and changes them. As the speakers do, it refuses a second alarm for one room at one start. They are no part of the house's state, so a change to them
+    tells the listeners nothing.
     """
 
     def __init__(
@@ -130,6 +156,8 @@ class FakeGateway:
         living, den, kitchen, patio = (row[0] for row in _HOME)
         self._groups = [_Group(living, [living, den, kitchen]), _Group(patio, [patio])]
         self._partners: dict[str, Room] = {}  # a stereo pair's uuid -> its right speaker
+        self.alarm_list: dict[int, Alarm] = {a.id: a for a in _ALARMS if a.id is not None}
+        self._next_alarm_id = 1 + max(self.alarm_list)
         self._listeners: list[Callable[[], None]] = []
         self._lock = threading.RLock()
         self._clock = clock
@@ -392,6 +420,60 @@ class FakeGateway:
             else:
                 self.queues.setdefault(leader, []).extend(items)
         return len(items)
+
+    # -- alarms ------------------------------------------------------------
+
+    def alarms(self) -> list[Alarm]:
+        with self._lock:
+            self._any_room()
+            return sorted(self.alarm_list.values(), key=lambda a: (a.start, a.id))
+
+    def save_alarm(self, alarm: Alarm) -> int:
+        check_alarm(alarm)
+        with self._lock:
+            self._any_room()
+            saved = None
+            if alarm.id is not None:
+                saved = self.alarm_list.get(alarm.id)
+                if saved is None:
+                    raise UnknownItem(alarm.id)
+            check_alarm_room(alarm, self._rooms, saved.room_uuid if saved else None)
+            source = self._alarm_source(alarm.source, saved)
+            for other in self.alarm_list.values():
+                clash = (other.room_uuid, other.start) == (alarm.room_uuid, alarm.start)
+                if clash and other.id != alarm.id:
+                    raise NotSupported("an alarm for that room at that time is set already")
+            alarm_id = self._next_alarm_id if alarm.id is None else alarm.id
+            self._next_alarm_id = max(self._next_alarm_id, alarm_id + 1)
+            self.alarm_list[alarm_id] = replace(alarm, id=alarm_id, source=source)
+            self.calls.append(("save_alarm", alarm))
+        return alarm_id
+
+    def delete_alarm(self, alarm_id: int) -> None:
+        with self._lock:
+            self._any_room()
+            if alarm_id not in self.alarm_list:
+                raise UnknownItem(alarm_id)
+            del self.alarm_list[alarm_id]
+            self.calls.append(("delete_alarm", alarm_id))
+
+    def _alarm_source(self, source: AlarmSource, saved: Alarm | None) -> AlarmSource:
+        """The source as saved: a favorite with its title, "other" the alarm's own."""
+        if source.kind == "favorite":
+            favorite = next((f for f in self._favorites if f.id == source.id), None)
+            if favorite is None:
+                raise unknown_favorite(source.id or "")
+            return AlarmSource("favorite", favorite.id, title=favorite.title)
+        if source.kind == "other":
+            if saved is None:
+                raise nothing_to_keep()
+            return saved.source
+        return source
+
+    def _any_room(self) -> None:
+        """SpeakerUnreachable, naming the first room, unless a room is online to ask."""
+        if all(uuid in self.offline for uuid in self._rooms):
+            raise SpeakerUnreachable(next(iter(self._rooms.values())).name)
 
     # -- events ------------------------------------------------------------
 
