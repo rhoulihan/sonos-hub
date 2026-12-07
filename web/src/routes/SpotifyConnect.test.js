@@ -120,7 +120,7 @@ describe('status', () => {
     expect(text()).toContain(`Connected as Demo User · reconnect by ${humanDate(inDays(150))}`)
     expect(text()).toContain('If Spotify stopped working, reconnect.')
     expect(text()).not.toContain('Reconnect soon')
-    expect(button('Reconnect').className).toContain('secondary')
+    expect(button('Reconnect').querySelector('.led.on')).toBeNull() // no need to stand out
     expect(button('Disconnect')).toBeDefined()
     expect(button('Connect')).toBeUndefined()
     expect(box()).toBeNull()
@@ -130,14 +130,14 @@ describe('status', () => {
     api.getSpotifyStatus.mockResolvedValue(connected(14))
     await render()
     expect(text()).toContain('Reconnect soon')
-    expect(button('Reconnect').className).toContain('primary')
+    expect(button('Reconnect').querySelector('.led.on')).not.toBeNull() // its LED lit
   })
 
   test('not connected: Connect, and nothing to disconnect', async () => {
     api.getSpotifyStatus.mockResolvedValue(SIGNED_OUT)
     await render()
     expect(text()).toContain('Not connected')
-    expect(button('Connect').className).toContain('primary')
+    expect(button('Connect').querySelector('.led.on')).not.toBeNull()
     expect(button('Disconnect')).toBeUndefined()
     expect(text()).not.toContain('If Spotify stopped working')
   })

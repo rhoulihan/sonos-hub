@@ -7,7 +7,9 @@
   // holds until `checked` changes, so a caller that must undo it after a failed request either
   // uses bind:checked (setting it back reverts the lever) or owns the state: sets its own value
   // in onchange and back on failure, so `checked` changes twice.
-  let { checked = $bindable(false), label, onchange, disabled = false } = $props()
+  // Any other attribute goes to the button: an aria-label when the switch's name is fuller than
+  // its printed label (LIGHT: 'Status light'), an aria-describedby for a line that explains it.
+  let { checked = $bindable(false), label, onchange, disabled = false, ...rest } = $props()
 
   function flip() {
     checked = !checked
@@ -16,6 +18,7 @@
 </script>
 
 <button
+  {...rest}
   class="toggle"
   type="button"
   role="switch"

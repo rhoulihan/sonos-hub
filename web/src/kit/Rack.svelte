@@ -1,8 +1,9 @@
 <script>
-  // A rack unit: a black faceplate with an ear at each side, the model badge at the top left and
-  // `label` silkscreened at the top right, then `children`. The ears are thin strips on phones;
-  // from 600 px wide they are full ears with two screw slots each.
-  let { badge = 'SH-1400', label, children } = $props()
+  // A rack unit: a black faceplate with an ear at each side, `label` silkscreened at the top right
+  // (with `badge`, the model badge, at the top left), then `children`. The ears are thin strips on
+  // phones; from 600 px wide they are full ears with two screw slots each.
+  // One badge on the screen: the display's rack has it ('SH-1400'); the pages' racks have none.
+  let { badge = null, label, children } = $props()
 </script>
 
 <div class="rack">
@@ -12,8 +13,8 @@
   <span class="ear right" aria-hidden="true">
     <span class="slot top"></span><span class="slot bottom"></span>
   </span>
-  <div class="silk">
-    <b class="badge">{badge}</b>
+  <div class="silk" class:bare={!badge}>
+    {#if badge}<b class="badge">{badge}</b>{/if}
     <span class="label">{label}</span>
   </div>
   {@render children?.()}
@@ -80,6 +81,11 @@
     align-items: baseline;
     margin: 0 2px 8px;
     text-transform: uppercase;
+  }
+
+  /* No badge: the label keeps its place at the right. */
+  .silk.bare {
+    justify-content: flex-end;
   }
 
   .badge {

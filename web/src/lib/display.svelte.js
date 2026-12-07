@@ -43,6 +43,7 @@ let value = $state.raw(null)
 let valueTimer
 let form = $state.raw(null)
 let refusal = $state.raw(null) // {form, text}: why the open form's save was refused
+let focusRequest = $state(0)
 let mode = $state(storedMode())
 
 export const display = {
@@ -99,12 +100,25 @@ export const display = {
     }
   },
   /**
-   * The open form's save was refused: say why (toast.report) in its title line, and mark its
-   * field invalid until it is typed in. The same reason again is said again.
+   * The open form's save was refused: say why in its title line, and mark its field invalid until
+   * it is typed in. `reason` is the failed request (said as toast.report says it), or the text of
+   * a reason of the form's own ('Enter a name'). The same reason again is said again.
    */
-  refuse(error) {
-    toast.report(error, { renew: true })
-    refusal = form ? { form, text: errorText(error) } : null
+  refuse(reason) {
+    if (typeof reason === 'string') toast.show(reason, 'error', { renew: true })
+    else toast.report(reason, { renew: true })
+    const text = typeof reason === 'string' ? reason : errorText(reason)
+    refusal = form ? { form, text } : null
+  },
+  /**
+   * Away with the error shown (a tap on the dots): the next message shows. If it said why the
+   * form's save was refused, the field is no longer marked for it either, so a later error with
+   * the same words from elsewhere doesn't mark it.
+   */
+  dismissError() {
+    if (toast.kind !== 'error') return
+    if (refusal && toast.text === refusal.text) refusal = null
+    toast.dismiss()
   },
   /** Why the open form's save was refused, {form, text}, until its field changes; or null. */
   get refusal() {
@@ -114,6 +128,15 @@ export const display = {
   inputForm(text) {
     refusal = null
     form?.onInput?.(text)
+  },
+  /** Put focus back in the open form's field (from the page: a question about the save asked
+   * there, answered Cancel). Display.svelte does it, for each request. */
+  focusForm() {
+    if (form) focusRequest += 1
+  },
+  /** How many times focusForm asked (Display.svelte follows it). */
+  get focusRequest() {
+    return focusRequest
   },
   /** SAVE (Display.svelte): hand the field's value to onSave. */
   saveForm(text) {
@@ -147,6 +170,7 @@ export const display = {
     clearTimeout(valueTimer)
     form = null
     refusal = null
+    focusRequest = 0
     mode = 'now'
   },
 }

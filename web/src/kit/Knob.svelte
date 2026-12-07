@@ -13,6 +13,8 @@
   // focus. The caller throttles. `value` sets it, and a turn holds its own until `value` changes;
   // but a hub echo arriving mid-turn does change `value` and jolts the knob, so a caller holds its
   // own value (and passes it as `value`) from the first oninput until onchange.
+  // `valuetext`, when given, is the value as a screen reader says it ('40 to the left'), if not as
+  // `format` prints it ('L 40').
   // `cap`: 'grey' | 'blue' | 'green'.
   import { dragValue, keyValue, validStep } from './knob.js'
 
@@ -24,6 +26,7 @@
     label,
     cap = 'grey',
     format = (v) => String(v),
+    valuetext = undefined,
     sweepPx = 160,
     oninput,
     onchange,
@@ -113,7 +116,7 @@
   aria-valuemax={max}
   aria-orientation="vertical"
   aria-valuenow={value}
-  aria-valuetext={format(value)}
+  aria-valuetext={(valuetext ?? format)(value)}
   aria-disabled={disabled ? 'true' : undefined}
   onkeydown={keydown}
   onkeyup={keyup}

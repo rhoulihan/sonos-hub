@@ -11,6 +11,7 @@
   // The button stays a block: Chrome before 83 can't make a <button> a flex container. A button
   // centres its content anyway; the inner .legend lines up an icon and text inside it. A link
   // doesn't centre, so it is the flex container itself.
+  // `type`: 'button', or 'submit' for the key that sends a form (Enter in its fields does too).
   // `led`: 'amber' | 'green' | 'red' | null; `size`: 'md' | 'sm'.
   import Led from './Led.svelte'
 
@@ -25,6 +26,7 @@
     title,
     size = 'md',
     href = undefined,
+    type = 'button',
     children,
     ...rest
   } = $props()
@@ -51,7 +53,7 @@
     {...rest}
     class="key"
     class:sm={size === 'sm'}
-    type="button"
+    {type}
     aria-pressed={pressed}
     aria-current={current}
     aria-label={label}

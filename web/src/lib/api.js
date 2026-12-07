@@ -84,6 +84,10 @@ function path(strings, ...ids) {
 }
 
 export const getHealth = () => call('GET', '/api/health')
+// The hub's own settings: {tempo_lookup}, whether it looks up song tempos on Deezer (sending the
+// title and artist there). patchSettings changes those it is given.
+export const getSettings = () => call('GET', '/api/settings')
+export const patchSettings = (changes) => call('PATCH', '/api/settings', changes)
 export const getState = () => call('GET', '/api/state')
 export const discover = () => call('POST', '/api/discover')
 

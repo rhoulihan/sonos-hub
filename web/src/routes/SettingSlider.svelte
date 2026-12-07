@@ -1,22 +1,28 @@
 <script>
-  // A labelled slider for a speaker setting (bass, treble, balance, a level). Like VolumeSlider it
-  // moves at once under the finger and sends through a throttle (150 ms, the last value always
-  // sent); while it is dragged, and until its last value has gone, it shows its own value.
+  // A speaker setting (bass, balance, a level) as a knob or a fader. It turns at once under the
+  // finger and sends through a throttle (150 ms, the last value always sent); from the first turn
+  // until its last value has gone, it shows its own value, so a reply arriving meanwhile doesn't
+  // jolt it. Each turn shows on the display as `readout` (PATIO · BASS) with the value, for 1.5 s.
   //
-  // `centre`: the fill runs from the middle, which is marked. `detent`: dragged to within that of
-  // 0, it stops at 0 (arrow keys step past it, one at a time). `text` is the value as shown beside
-  // the label, `valuetext` as a screen reader says it (if not the number).
+  // `kind`: 'knob' (with `cap`, its label and value printed under it) or 'fader' (its label and
+  // value in a line above it). `detent`: turned by a finger to within that of 0, it stops at 0
+  // (arrow keys step past it, one at a time). `text` is the value as shown, `valuetext` as a
+  // screen reader says it (if not as shown).
   import { onDestroy, untrack } from 'svelte'
+  import Fader from '../kit/Fader.svelte'
+  import Knob from '../kit/Knob.svelte'
+  import { display } from '../lib/display.svelte.js'
   import { createThrottle } from '../lib/throttle.svelte.js'
 
   let {
-    id,
+    kind = 'knob',
     label,
+    readout,
     value,
     min,
     max,
     step = 1,
-    centre = false,
+    cap = 'grey',
     detent = 0,
     text = String,
     valuetext = undefined,
@@ -25,8 +31,8 @@
     onerror = () => {},
   } = $props()
 
-  // The sender given when the slider was made: a value still waiting when the slider goes (its
-  // sheet now shows another room) goes where it was meant to.
+  // The sender given when the control was made: a value still waiting when it goes (its sheet now
+  // shows another room) goes where it was meant to.
   const send = untrack(() => onvalue)
   const sender = createThrottle(
     (next) => send(next),
@@ -35,154 +41,82 @@
   )
   onDestroy(() => sender.dispose())
 
-  let dragging = $state(false)
+  let turning = $state(false)
   let pointer = false // a finger or a mouse holds it: the detent applies
   let local = $state(0)
-  const shown = $derived(dragging || sender.busy ? local : value)
-  const at = $derived(((shown - min) / (max - min)) * 100)
+  const shown = $derived(turning || sender.busy ? local : value)
 
-  function input(event) {
-    const range = event.currentTarget
-    let next = Number(range.value)
-    if (pointer && next !== 0 && Math.abs(next) <= detent) {
-      next = 0
-      range.value = '0'
-    }
-    dragging = true
+  function input(next) {
+    if (pointer && next !== 0 && Math.abs(next) <= detent) next = 0
+    turning = true
     local = next
     sender.push(next)
+    display.showValue({ label: readout, value: next, min, max, text: text(next) })
   }
 
-  function release() {
-    dragging = false
-    pointer = false
+  function end() {
+    turning = false
   }
 </script>
 
-<div class="setting">
-  <div class="top">
-    <label class="label" for={id}>{label}</label>
-    <span class="value" aria-hidden="true">{text(shown)}</span>
-  </div>
-  <input
-    class="range"
-    class:centre
-    {id}
-    type="range"
-    {min}
-    {max}
-    {step}
-    value={shown}
-    aria-valuetext={valuetext?.(shown)}
-    {disabled}
-    style="--from: {centre ? Math.min(at, 50) : 0}%; --to: {centre ? Math.max(at, 50) : at}%"
-    oninput={input}
+{#if kind === 'knob'}
+  <!-- The knob's own value is ours (bound): a detent puts it back to 0 under the finger. -->
+  <span
+    class="knob-box"
+    role="none"
     onpointerdown={() => (pointer = true)}
-    onchange={release}
-    onpointerup={release}
-    onpointercancel={release}
-    onblur={release}
-  />
-</div>
+    onpointerup={() => (pointer = false)}
+    onpointercancel={() => (pointer = false)}
+  >
+    <Knob
+      bind:value={() => shown, (v) => (local = v)}
+      {min}
+      {max}
+      {step}
+      {label}
+      {cap}
+      format={text}
+      {valuetext}
+      {disabled}
+      oninput={input}
+      onchange={end}
+    />
+  </span>
+{:else}
+  <div class="setting">
+    <div class="top" aria-hidden="true">
+      <span class="name">{label}</span>
+      <span class="value">{text(shown)}</span>
+    </div>
+    <Fader value={shown} {min} {max} {step} {label} {disabled} oninput={input} onchange={end} />
+  </div>
+{/if}
 
 <style>
-  .setting {
-    margin-bottom: 4px;
+  .knob-box {
+    display: inline-block;
+    vertical-align: top;
   }
 
   .top {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
+    margin: 0 2px;
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    text-transform: uppercase;
   }
 
-  .label {
-    font-weight: 500;
+  .name {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
   }
 
   .value {
     margin-left: 8px;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* The input is the 44 px touch target; its track is drawn thin inside it. */
-  .range {
-    display: block;
-    width: 100%;
-    height: 44px;
-    margin: 0;
-    background: transparent;
-    -webkit-appearance: none;
-    appearance: none;
-    cursor: pointer;
-  }
-
-  .range:disabled {
-    cursor: default;
-    opacity: 0.5;
-  }
-
-  /* The fill, from --from to --to; a centred slider also marks its middle. */
-  .range::-webkit-slider-runnable-track {
-    height: 6px;
-    border-radius: 3px;
-    background: linear-gradient(
-      to right,
-      var(--track) var(--from),
-      var(--accent) var(--from),
-      var(--accent) var(--to),
-      var(--track) var(--to)
-    );
-  }
-
-  .range.centre::-webkit-slider-runnable-track {
-    background:
-      linear-gradient(
-        to right,
-        transparent calc(50% - 1px),
-        var(--text) calc(50% - 1px),
-        var(--text) calc(50% + 1px),
-        transparent calc(50% + 1px)
-      ),
-      linear-gradient(
-        to right,
-        var(--track) var(--from),
-        var(--accent) var(--from),
-        var(--accent) var(--to),
-        var(--track) var(--to)
-      );
-  }
-
-  .range::-webkit-slider-thumb {
-    width: 24px;
-    height: 24px;
-    margin-top: -9px;
-    border: 2px solid var(--surface);
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-    -webkit-appearance: none;
-    appearance: none;
-  }
-
-  .range::-moz-range-track {
-    height: 6px;
-    border-radius: 3px;
-    background: linear-gradient(
-      to right,
-      var(--track) var(--from),
-      var(--accent) var(--from),
-      var(--accent) var(--to),
-      var(--track) var(--to)
-    );
-  }
-
-  .range::-moz-range-thumb {
-    width: 20px;
-    height: 20px;
-    border: 2px solid var(--surface);
-    border-radius: 50%;
-    background: var(--accent);
+    color: var(--amber);
+    font-size: 13px;
+    font-weight: 600;
   }
 </style>

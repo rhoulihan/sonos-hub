@@ -137,6 +137,50 @@ describe('a form over messages', () => {
     expect(toast.text).toBe('That address is old.')
     expect(display.refusal).toBe(null)
   })
+
+  test('refuse with a reason of its own (text): said as an error, and the form refused', () => {
+    display.openForm({ title: 'RENAME PATIO', onSave() {} })
+    const form = display.form
+    display.refuse('Enter a name of 1 to 30 characters')
+    expect(toast.message).toMatchObject({
+      text: 'Enter a name of 1 to 30 characters',
+      kind: 'error',
+    })
+    expect(display.refusal).toEqual({ form, text: 'Enter a name of 1 to 30 characters' })
+    const first = toast.message
+    display.refuse('Enter a name of 1 to 30 characters')
+    expect(toast.message).not.toBe(first) // said anew
+  })
+
+  test('dismissError: away with the error shown, and the refusal it said', () => {
+    display.openForm({ title: 'PASTE ADDRESS', onSave() {} })
+    display.refuse(REFUSED)
+    display.dismissError()
+    expect(toast.text).toBe('')
+    expect(display.refusal).toBe(null)
+  })
+
+  test('dismissError: an error that is not the refusal goes alone; a notice stays', () => {
+    toast.report(new ApiError(503, 'unreachable', 'Den'))
+    display.openForm({ title: 'PASTE ADDRESS', onSave() {} })
+    display.refuse(REFUSED) // waits behind Den's
+    display.dismissError()
+    expect(toast.text).toBe('That address is old.')
+    expect(display.refusal).toMatchObject({ text: 'That address is old.' })
+    toast.clear()
+    toast.show('Saved')
+    display.dismissError()
+    expect(toast.text).toBe('Saved')
+  })
+
+  test('focusForm asks for the open form’s field to take focus; no form, nothing', () => {
+    expect(display.focusRequest).toBe(0)
+    display.focusForm()
+    expect(display.focusRequest).toBe(0)
+    display.openForm({ title: 'RENAME PATIO' })
+    display.focusForm()
+    expect(display.focusRequest).toBe(1)
+  })
 })
 
 describe('mode', () => {

@@ -78,6 +78,11 @@ describe('Key', () => {
     expect(button().getAttribute('aria-label')).toBe('Display mode')
   })
 
+  test("a button, unless type 'submit' is given: a form's key that sends it", () => {
+    render(Key, { type: 'submit', children: snippet('<span>SAVE</span>') })
+    expect(button().type).toBe('submit')
+  })
+
   test('no LED unless led is given', () => {
     render(Key, { lit: true })
     expect(button().querySelector('.led')).toBeNull()
@@ -176,16 +181,17 @@ describe('Led', () => {
 })
 
 describe('Rack', () => {
-  test('renders the badge, the label and its children', () => {
+  test('renders the label and its children; no badge unless given (one on the screen)', () => {
     render(Rack, { label: 'Track index', children: snippet('<p>inside</p>') })
-    expect(target.querySelector('.badge').textContent).toBe('SH-1400')
+    expect(target.querySelector('.badge')).toBeNull()
     expect(target.querySelector('.label').textContent).toBe('Track index')
     expect(target.querySelector('.rack p').textContent).toBe('inside')
   })
 
-  test('a badge of its own', () => {
-    render(Rack, { badge: 'SH-2000', label: 'Display' })
-    expect(target.querySelector('.badge').textContent).toBe('SH-2000')
+  test('a badge when given: the display\'s rack, SH-1400', () => {
+    render(Rack, { badge: 'SH-1400', label: 'Display' })
+    expect(target.querySelector('.badge').textContent).toBe('SH-1400')
+    expect(target.querySelector('.label').textContent).toBe('Display')
   })
 
   test('two ears, each with two screw slots', () => {
@@ -320,6 +326,15 @@ describe('Knob', () => {
     key('End')
     flushSync()
     expect(knob().getAttribute('aria-valuetext')).toBe('R 100')
+  })
+
+  test('valuetext, when given, is what aria-valuetext says; the readout stays format', () => {
+    const format = (v) => (v === 0 ? 'C' : v < 0 ? `L ${-v}` : `R ${v}`)
+    const valuetext = (v) =>
+      v === 0 ? 'centre' : v < 0 ? `${-v} to the left` : `${v} to the right`
+    render(Knob, { value: -40, min: -100, max: 100, label: 'Balance', format, valuetext })
+    expect(knob().getAttribute('aria-valuetext')).toBe('40 to the left')
+    expect(target.querySelector('.readout').textContent).toBe('L 40')
   })
 
   test('ArrowUp from 3 gives 4, and says so through oninput', () => {
@@ -563,6 +578,17 @@ describe('Toggle', () => {
     props.checked = false // the request failed
     flushSync()
     expect(button().getAttribute('aria-checked')).toBe('false')
+  })
+
+  test('any other attribute goes to the button: a fuller name, a description', () => {
+    render(Toggle, {
+      label: 'Lock',
+      'aria-label': 'Lock touch controls',
+      'aria-describedby': 'lock-note',
+    })
+    expect(button().getAttribute('aria-label')).toBe('Lock touch controls')
+    expect(button().getAttribute('aria-describedby')).toBe('lock-note')
+    expect(target.querySelector('.name').textContent).toBe('Lock')
   })
 
   test('disabled blocks the flip', () => {

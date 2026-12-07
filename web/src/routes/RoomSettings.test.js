@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { deferred, room } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
+import { display } from '../lib/display.svelte.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
 import RoomSettings from './RoomSettings.svelte'
 
@@ -42,7 +43,7 @@ const ROOMS = [
   room('LR', 'Living Room'),
   room('PAT', 'Patio', { model: 'Connect:Amp' }),
 ]
-const PATIO = ROOMS[3]
+const PATIO = { ...ROOMS[3], channel: 1 } // its strip's place on Rooms
 const DEN = ROOMS[0]
 // What each room's speaker has, as the hub reads it.
 let speakers
@@ -88,25 +89,66 @@ const button = (name) =>
   [...target.querySelectorAll('button')].find(
     (b) => (b.getAttribute('aria-label') ?? text(b)) === name,
   )
-/** The control a <label> with this text names: by its `for`, or the one inside it. */
-function control(label) {
-  const tag = [...target.querySelectorAll('label')].find((l) => text(l).startsWith(label))
-  if (!tag) return null
-  return tag.htmlFor ? target.querySelector(`#${tag.htmlFor}`) : tag.querySelector('input')
-}
+/** Its accessible name: its aria-label, its <label>, or the name printed on it (a toggle). */
+const nameOf = (element) =>
+  element.getAttribute('aria-label') ??
+  (element.labels?.length
+    ? text(element.labels[0])
+    : text(element.querySelector('.name') ?? element))
+/** The control with this name: a knob, a fader, a switch, a field. */
+const control = (name) =>
+  [...target.querySelectorAll('[role="slider"], [role="switch"], input, select')].find(
+    (element) => nameOf(element) === name,
+  ) ?? null
+/** A control's value, as a string: a knob's aria-valuenow, a field's or fader's value. */
+const valueOf = (element) =>
+  element.tagName === 'DIV' ? element.getAttribute('aria-valuenow') : element.value
+/** Whether a switch is on. */
+const on = (element) => element.getAttribute('aria-checked') === 'true'
 const heading = (name) =>
   [...target.querySelectorAll('h2, h3')].find((h) => text(h) === name) ?? null
 const alert = () => text(target.querySelector('[role="alert"]'))
 const sent = () => api.updateRoomSettings.mock.calls
 
-function slide(input, value) {
-  input.value = String(value)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
+// A knob turned by a finger: held at y = 100 px, then moved; 160 px of drag cover its range.
+let held = null
+function grab(knob) {
+  const at = (name) => Number(knob.getAttribute(name))
+  const range = at('aria-valuemax') - at('aria-valuemin')
+  held = { knob, from: at('aria-valuenow'), px: 160 / range, y: 100 }
+  pointer('pointerdown')
+}
+/** Move the held knob to `value`. */
+function turn(value) {
+  held.y = 100 - (value - held.from) * held.px
+  pointer('pointermove')
+}
+function letGo() {
+  pointer('pointerup')
+  held = null
+}
+function pointer(type) {
+  held.knob.dispatchEvent(new PointerEvent(type, { clientY: held.y, pointerId: 1, bubbles: true }))
   flushSync()
 }
 
-function release(input) {
-  input.dispatchEvent(new Event('change', { bubbles: true }))
+/** A knob turned to `value` and let go, or a fader moved there and let go. */
+function slide(element, value) {
+  if (element.tagName === 'DIV') {
+    grab(element)
+    turn(value)
+    letGo()
+    return
+  }
+  element.value = String(value)
+  element.dispatchEvent(new Event('input', { bubbles: true }))
+  element.dispatchEvent(new Event('change', { bubbles: true }))
+  flushSync()
+}
+
+function press(element, key) {
+  element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+  element.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }))
   flushSync()
 }
 
@@ -131,6 +173,7 @@ beforeEach(() => {
   target = document.createElement('div')
   document.body.append(target)
   appToast.clear()
+  display.reset()
   HTMLDialogElement.prototype.showModal = showModal
   HTMLDialogElement.prototype.close = close
   speakers = {
@@ -149,6 +192,8 @@ afterEach(() => {
   if (component) unmount(component)
   component = null
   target.remove()
+  held = null
+  display.reset()
   delete HTMLDialogElement.prototype.showModal
   delete HTMLDialogElement.prototype.close
   vi.useRealTimers()
@@ -171,39 +216,76 @@ describe('opening', () => {
     reply.resolve({ ...FLAT, bass: -3, treble: 4, balance: -40, loudness: false, line_in: null })
     await settle()
     expect(text(dialog())).not.toContain('Loading…')
-    expect(control('Bass').value).toBe('-3')
-    expect(control('Treble').value).toBe('4')
-    expect(control('Balance').value).toBe('-40')
-    expect(control('Loudness').checked).toBe(false)
-    expect(control('Status light').checked).toBe(true)
-    expect(control('Lock touch controls').checked).toBe(false)
+    expect(valueOf(control('Bass'))).toBe('-3')
+    expect(valueOf(control('Treble'))).toBe('4')
+    expect(valueOf(control('Balance'))).toBe('-40')
+    expect(on(control('Loudness'))).toBe(false)
+    expect(on(control('Status light'))).toBe(true)
+    expect(on(control('Lock touch controls'))).toBe(false)
   })
 
-  test('sliders show their value, balance as a side', async () => {
+  test('a channel strip: its tape, knobs and their caps, LOUDNESS, LIGHT and LOCK', async () => {
+    render()
+    await open(PATIO)
+    expect(text(target.querySelector('.tape'))).toBe('CH 1 · Patio')
+    const knobs = [...target.querySelectorAll('[role="slider"]')].filter((k) => k.tagName === 'DIV')
+    expect(knobs.map(nameOf)).toEqual(['Bass', 'Treble', 'Balance'])
+    const caps = knobs.map((k) => ['blue', 'green'].find((c) => k.querySelector(`.cap.${c}`)))
+    expect(caps).toEqual(['blue', 'green', undefined]) // balance's is grey
+    const switches = [...target.querySelectorAll('[role="switch"]')]
+    expect(switches.map((s) => text(s.querySelector('.name')))).toEqual([
+      'Loudness',
+      'Light',
+      'Lock',
+    ])
+    expect(switches.map(nameOf)).toEqual(['Loudness', 'Status light', 'Lock touch controls'])
+  })
+
+  test('the tape is the room alone when the sheet has no channel for it', async () => {
+    render()
+    await open(DEN)
+    expect(text(target.querySelector('.tape'))).toBe('Den')
+  })
+
+  test('knobs show their value, balance as a side (L 40, C, R 40)', async () => {
     speakers.PAT = { ...speakers.PAT, bass: 3, treble: -2, balance: -40 }
     render()
     await open(PATIO)
-    const value = (label) => text(control(label).closest('.setting').querySelector('.value'))
-    expect([value('Bass'), value('Treble'), value('Balance')]).toEqual(['+3', '−2', 'L 40'])
+    const readout = (name) => text(control(name).querySelector('.readout'))
+    expect([readout('Bass'), readout('Treble'), readout('Balance')]).toEqual(['+3', '−2', 'L 40'])
     expect(control('Balance').getAttribute('aria-valuetext')).toBe('40 to the left')
-    expect([control('Bass').min, control('Bass').max]).toEqual(['-10', '10'])
-    expect([control('Balance').min, control('Balance').max]).toEqual(['-100', '100'])
+    const range = (name) =>
+      ['aria-valuemin', 'aria-valuemax'].map((a) => control(name).getAttribute(a))
+    expect(range('Bass')).toEqual(['-10', '10'])
+    expect(range('Treble')).toEqual(['-10', '10'])
+    expect(range('Balance')).toEqual(['-100', '100'])
+    slide(control('Balance'), 0)
+    expect(readout('Balance')).toBe('C')
+    slide(control('Balance'), 25)
+    expect(readout('Balance')).toBe('R 25')
   })
 
   test('a speaker without a line-in has no Line-in section', async () => {
     render()
     await open(DEN)
-    expect(heading('Sound')).not.toBeNull()
+    expect(control('Bass')).not.toBeNull()
     expect(heading('Line-in')).toBeNull()
     expect(control('Source level')).toBeNull()
   })
 
-  test("one with a line-in shows its settings; autoplay's own only once it has a room", async () => {
+  test("one with a line-in shows its settings; autoplay's own once AUTOPLAY opens", async () => {
     render()
     await open(PATIO)
     expect(heading('Line-in')).not.toBeNull()
     expect(control('Name').value).toBe('Audio Component')
     expect(control('Source level').value).toBe('4')
+    expect(text(control('Source level').closest('.setting').querySelector('.value'))).toBe('4')
+    const key = button('Autoplay')
+    expect(key.getAttribute('aria-expanded')).toBe('false')
+    expect(key.querySelector('.led').classList.contains('on')).toBe(false) // autoplay is off
+    expect(control('Autoplay room')).toBeNull()
+    click(key)
+    expect(key.getAttribute('aria-expanded')).toBe('true')
     const autoplay = control('Autoplay room')
     expect(autoplay.value).toBe('')
     expect([...autoplay.options].map((o) => o.textContent)).toEqual([
@@ -217,11 +299,12 @@ describe('opening', () => {
     expect(control('Set the volume')).toBeNull()
   })
 
-  test("no autoplay rows while the hub doesn't offer autoplay", async () => {
+  test("no AUTOPLAY key, nor its rows, while the hub doesn't offer autoplay", async () => {
     speakers.PAT.line_in = { ...LINE_IN, ...UNREAD }
     render()
     await open(PATIO)
     expect(control('Source level').value).toBe('4')
+    expect(button('Autoplay')).toBeUndefined()
     expect(control('Autoplay room')).toBeNull()
     expect(control('Include grouped rooms')).toBeNull()
     expect(control('Set the volume')).toBeNull()
@@ -236,9 +319,11 @@ describe('opening', () => {
     }
     render()
     await open(PATIO)
+    expect(button('Autoplay').querySelector('.led').classList.contains('on')).toBe(true)
+    click(button('Autoplay'))
     expect(control('Autoplay room').value).toBe('LR')
-    expect(control('Include grouped rooms').checked).toBe(true)
-    expect(control('Set the volume').checked).toBe(true)
+    expect(on(control('Include grouped rooms'))).toBe(true)
+    expect(on(control('Set the volume'))).toBe(true)
     expect(control('Autoplay volume').value).toBe('35')
   })
 
@@ -246,6 +331,7 @@ describe('opening', () => {
     speakers.PAT.line_in = { ...LINE_IN, autoplay_room_uuid: 'RINCON_GONE' }
     render()
     await open(PATIO)
+    click(button('Autoplay'))
     const autoplay = control('Autoplay room')
     expect(autoplay.value).toBe('RINCON_GONE')
     expect(autoplay.selectedOptions[0].textContent).toBe('A room not found')
@@ -259,7 +345,7 @@ describe('opening', () => {
     expect(control('Bass')).toBeNull()
     click(button('Try again'))
     await settle()
-    expect(control('Bass').value).toBe('0')
+    expect(valueOf(control('Bass'))).toBe('0')
   })
 
   test('a reply for a room the sheet has moved on from is not shown', async () => {
@@ -273,7 +359,7 @@ describe('opening', () => {
     late.resolve({ ...FLAT, bass: 9, line_in: { ...LINE_IN } })
     await settle()
     expect(text(dialog().querySelector('h2'))).toBe('Den settings')
-    expect(control('Bass').value).toBe('0')
+    expect(valueOf(control('Bass'))).toBe('0')
     expect(heading('Line-in')).toBeNull()
   })
 
@@ -293,15 +379,16 @@ describe('opening', () => {
 })
 
 describe('changing them', () => {
-  test('a slider sends at once, then the latest every 150 ms (trailing)', async () => {
+  test('turning a knob sends at once, then the latest every 150 ms (trailing)', async () => {
     render()
     await open(PATIO)
     vi.useFakeTimers()
     const bass = control('Bass')
-    slide(bass, 3)
+    grab(bass)
+    turn(3)
     expect(sent()).toEqual([['PAT', { bass: 3 }]])
-    slide(bass, 4)
-    slide(bass, 5)
+    turn(4)
+    turn(5)
     await vi.advanceTimersByTimeAsync(149)
     expect(sent()).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1)
@@ -309,10 +396,54 @@ describe('changing them', () => {
       ['PAT', { bass: 3 }],
       ['PAT', { bass: 5 }],
     ])
-    release(bass)
+    letGo()
     await vi.advanceTimersByTimeAsync(300)
-    expect(bass.value).toBe('5')
-    expect(text(bass.closest('.setting').querySelector('.value'))).toBe('+5')
+    expect(valueOf(bass)).toBe('5')
+    expect(text(bass.querySelector('.readout'))).toBe('+5')
+  })
+
+  test('the display shows the value as it turns: "<ROOM> · BASS", for 1.5 s', async () => {
+    render()
+    await open(PATIO)
+    vi.useFakeTimers()
+    grab(control('Bass'))
+    turn(-2)
+    expect(display.value).toEqual({
+      label: 'PATIO · BASS',
+      value: -2,
+      min: -10,
+      max: 10,
+      text: '−2',
+    })
+    letGo()
+    slide(control('Balance'), -40)
+    expect(display.value).toEqual({
+      label: 'PATIO · BALANCE',
+      value: -40,
+      min: -100,
+      max: 100,
+      text: 'L 40',
+    })
+    slide(control('Treble'), 2)
+    expect(display.value).toMatchObject({ label: 'PATIO · TREBLE', text: '+2' })
+    slide(control('Source level'), 7)
+    expect(display.value).toMatchObject({ label: 'PATIO · LINE IN', value: 7, text: '7' })
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(display.value).toBe(null)
+  })
+
+  test('a knob turned from the keyboard sends too', async () => {
+    render()
+    await open(PATIO)
+    vi.useFakeTimers()
+    const treble = control('Treble')
+    treble.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    flushSync()
+    expect(sent()).toEqual([['PAT', { treble: 1 }]])
+    press(treble, 'ArrowUp')
+    expect(valueOf(treble)).toBe('2')
+    await vi.advanceTimersByTimeAsync(150)
+    expect(sent().at(-1)).toEqual(['PAT', { treble: 2 }])
   })
 
   test('treble, balance and the source level send their own setting', async () => {
@@ -329,34 +460,34 @@ describe('changing them', () => {
     ])
   })
 
-  test('dragged near the centre, balance stops there; arrow keys step past it', async () => {
+  test('turned near the centre, balance stops there; arrow keys step past it', async () => {
     render()
     await open(PATIO)
     vi.useFakeTimers()
     const balance = control('Balance')
-    balance.dispatchEvent(new Event('pointerdown', { bubbles: true }))
-    slide(balance, 4)
-    expect(balance.value).toBe('0')
-    slide(balance, -5)
-    expect(balance.value).toBe('0')
-    slide(balance, 6)
-    expect(balance.value).toBe('6')
-    balance.dispatchEvent(new Event('pointerup', { bubbles: true }))
+    grab(balance)
+    turn(4)
+    expect(valueOf(balance)).toBe('0')
+    turn(-5)
+    expect(valueOf(balance)).toBe('0')
+    turn(6)
+    expect(valueOf(balance)).toBe('6')
+    letGo()
     await vi.advanceTimersByTimeAsync(150)
-    slide(balance, 1) // a key press, not a drag
-    expect(balance.value).toBe('1')
+    for (let i = 0; i < 5; i += 1) press(balance, 'ArrowDown') // keys, not a drag
+    expect(valueOf(balance)).toBe('1')
     await vi.advanceTimersByTimeAsync(150)
     expect(sent().map(([, changes]) => changes.balance)).toEqual([0, 6, 1])
   })
 
-  test('Reset sets bass, treble and balance to flat in one request', async () => {
+  test('RESET sets bass, treble and balance to flat in one request', async () => {
     speakers.PAT = { ...speakers.PAT, bass: 3, treble: -2, balance: 20 }
     render()
     await open(PATIO)
     click(button('Reset'))
     await settle()
     expect(sent()).toEqual([['PAT', { bass: 0, treble: 0, balance: 0 }]])
-    expect([control('Bass'), control('Treble'), control('Balance')].map((c) => c.value)).toEqual([
+    expect(['Bass', 'Treble', 'Balance'].map((name) => valueOf(control(name)))).toEqual([
       '0',
       '0',
       '0',
@@ -380,7 +511,7 @@ describe('changing them', () => {
     reply.resolve(null)
     await settle()
     expect(box.disabled).toBe(false)
-    expect(box.checked).toBe(Object.values(changes)[0])
+    expect(on(box)).toBe(Object.values(changes)[0])
   })
 
   test('a change that fails says why in the sheet, and the speaker is read again', async () => {
@@ -391,7 +522,7 @@ describe('changing them', () => {
     await settle()
     expect(alert()).toBe("Patio isn't responding")
     expect(api.getRoomSettings).toHaveBeenCalledTimes(2)
-    expect(control('Loudness').checked).toBe(true) // as the speaker has it
+    expect(on(control('Loudness'))).toBe(true) // as the speaker has it, the lever back up
     expect(appToast.text).toBe('') // a toast would be under the sheet
 
     api.updateRoomSettings.mockResolvedValue(null)
@@ -413,7 +544,7 @@ describe('changing them', () => {
     api.getRoomSettings.mockImplementation(async (uuid) => structuredClone(speakers[uuid]))
     click(button('Try again'))
     await settle()
-    expect(control('Loudness').checked).toBe(true)
+    expect(on(control('Loudness'))).toBe(true)
   })
 
   test('a setting the speaker refuses (409) says so', async () => {
@@ -437,14 +568,15 @@ describe('changing them', () => {
     expect(appToast.text).toBe("Patio isn't responding")
   })
 
-  test('a value still waiting when the sheet reopens on its room, unread yet, still goes', async () => {
+  test('a value waiting when the sheet reopens on its room, unread yet, still goes', async () => {
     const first = deferred()
     api.updateRoomSettings.mockReturnValueOnce(first.promise)
     render()
     await open(PATIO)
-    const bass = control('Bass')
-    slide(bass, 2) // sent; slow to answer
-    slide(bass, 6) // waits for it
+    grab(control('Bass'))
+    turn(2) // sent; slow to answer
+    turn(6) // waits for it
+    letGo()
     click(button('Done'))
     const reading = deferred()
     api.getRoomSettings.mockReturnValueOnce(reading.promise)
@@ -458,7 +590,7 @@ describe('changing them', () => {
     ])
     reading.resolve({ ...speakers.PAT, bass: 6 })
     await settle()
-    expect(control('Bass').value).toBe('6')
+    expect(valueOf(control('Bass'))).toBe('6')
   })
 
   test('a value still waiting when the sheet moves to another room goes to its own', async () => {
@@ -466,9 +598,10 @@ describe('changing them', () => {
     api.updateRoomSettings.mockReturnValueOnce(first.promise)
     render()
     await open(PATIO)
-    const bass = control('Bass')
-    slide(bass, 2) // sent; slow to answer
-    slide(bass, 6) // waits for it
+    grab(control('Bass'))
+    turn(2) // sent; slow to answer
+    turn(6) // waits for it
+    letGo()
     click(button('Done'))
     await open(DEN)
     first.resolve(null)
@@ -540,12 +673,14 @@ describe('the line-in', () => {
     expect(text(dialog())).toContain("Names can't contain tabs or other control characters")
   })
 
-  test('autoplay: a room sends its uuid, Off sends null', async () => {
+  test('autoplay: a room sends its uuid, Off sends null; the LED follows', async () => {
     render()
     await open(PATIO)
+    click(button('Autoplay'))
     pick(control('Autoplay room'), 'LR')
     await settle()
-    expect(control('Include grouped rooms').checked).toBe(false)
+    expect(button('Autoplay').querySelector('.led').classList.contains('on')).toBe(true)
+    expect(on(control('Include grouped rooms'))).toBe(false)
     pick(control('Autoplay room'), '')
     await settle()
     expect(sent()).toEqual([
@@ -559,6 +694,7 @@ describe('the line-in', () => {
     speakers.PAT.line_in = { ...LINE_IN, autoplay_room_uuid: 'LR' }
     render()
     await open(PATIO)
+    click(button('Autoplay'))
     click(control('Set the volume'))
     await settle()
     expect(control('Autoplay volume').value).toBe('40')

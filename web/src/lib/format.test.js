@@ -2,12 +2,9 @@ import { describe, expect, test } from 'vitest'
 import { ApiError } from './api.js'
 import {
   errorText,
-  hmmss,
   humanDate,
   invalidFields,
-  mss,
   nowPlaying,
-  pad2,
   plural,
   sleepLeft,
   spotifyStatus,
@@ -242,36 +239,4 @@ describe('tally', () => {
     expect(tally(50, 'song', true)).toBe('50+ SONGS')
     expect(tally(1, 'song', true)).toBe('1+ SONGS')
   })
-})
-
-describe('mss', () => {
-  test.each([
-    [192, '3:12'],
-    [0, '0:00'],
-    [59, '0:59'],
-    [600, '10:00'],
-    [3725, '62:05'],
-    [191.6, '3:11'],
-  ])('%s s is "%s": minutes, then whole seconds', (seconds, text) =>
-    expect(mss(seconds)).toBe(text))
-})
-
-describe('hmmss', () => {
-  test.each([
-    [5530, '1:32:10'],
-    [524, '0:08:44'],
-    [0, '0:00:00'],
-    [36000, '10:00:00'],
-    [59.9, '0:00:59'],
-  ])('%s s is "%s": hours, minutes, then whole seconds', (seconds, text) =>
-    expect(hmmss(seconds)).toBe(text))
-})
-
-describe('pad2', () => {
-  test.each([
-    [3, '03'],
-    [0, '00'],
-    [23, '23'],
-    [100, '100'],
-  ])('%i is "%s": at least two digits', (n, text) => expect(pad2(n)).toBe(text))
 })

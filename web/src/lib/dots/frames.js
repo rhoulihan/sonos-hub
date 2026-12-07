@@ -4,7 +4,7 @@
  * reads a clock or the DOM. Layout follows buf.cols (128 on phones, up to 256); the display is 32
  * dots tall.
  */
-import { mss, pad2 } from '../format.js'
+import { mss, pad2 } from '../time.js'
 import { beatPulse } from './beat.js'
 import {
   circle,

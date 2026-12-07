@@ -160,7 +160,7 @@ test.describe('phone', () => {
     await page.getByRole('button', { name: 'Settings for Patio', exact: true }).click()
     // Patio is the FAKE home's Connect:Amp, so its sheet has a line-in too.
     const sheet = page.getByRole('dialog', { name: 'Patio settings' })
-    await expect(sheet.getByRole('slider', { name: 'Bass' })).toHaveValue('0')
+    await expect(sheet.getByRole('slider', { name: 'Bass' })).toHaveAttribute('aria-valuenow', '0')
     await expect(sheet.getByRole('slider', { name: 'Source level' })).toBeVisible()
     await shoot(page, 'room-settings.png')
   })

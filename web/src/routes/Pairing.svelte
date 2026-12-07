@@ -8,6 +8,7 @@
   // `room` is the live state's (`live`). `onclose()`: Close, or Escape anywhere in the panel.
   // `onpaired(left)`: the pair is made, and is the room `left`.
   import { tick } from 'svelte'
+  import Key from '../kit/Key.svelte'
   import * as api from '../lib/api.js'
   import { trackMounted } from '../lib/mounted.js'
   import { toast } from '../lib/toast.svelte.js'
@@ -36,7 +37,13 @@
   let leftUuid = $state(null) // the room chosen for the left; null: `room`
   let sending = $state(false)
   let panel = $state()
-  let closeButton = $state()
+  let closeButton = null // Close, while it is drawn
+  const keepClose = (node) => {
+    closeButton = node
+    return () => {
+      if (closeButton === node) closeButton = null
+    }
+  }
 
   // Until one is chosen, the only room it can pair with is.
   const partner = $derived(
@@ -106,14 +113,7 @@
 >
   <div class="top">
     <span class="title">Pair {room.name} with another {room.model}</span>
-    <button
-      class="secondary"
-      type="button"
-      bind:this={closeButton}
-      onclick={onclose}
-    >
-      Close
-    </button>
+    <span class="close"><Key size="sm" {@attach keepClose} onclick={onclose}>Close</Key></span>
   </div>
   {#if candidates.length === 0}
     <p class="hint">No other {room.model} is online to pair with.</p>
@@ -180,23 +180,21 @@
     justify-content: space-between;
   }
 
+  /* Silkscreened. */
   .title {
     flex: 1 1 auto;
     min-width: 0;
     margin-right: 12px;
-    font-weight: 600;
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
   }
 
-  .secondary {
+  .close {
+    display: flex;
     flex: none;
-    min-height: 44px;
-    padding: 0 18px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: transparent;
-    color: var(--text);
-    font-weight: 500;
-    cursor: pointer;
   }
 
   .choices {
@@ -208,22 +206,48 @@
   .legend {
     padding: 0;
     color: var(--muted);
-    font-size: 0.9rem;
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
   }
 
   .option {
     display: flex;
     align-items: center;
     min-height: 44px;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid #000;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05);
     cursor: pointer;
   }
 
+  /* A radio drawn as a panel lamp: a dark well, lit amber when chosen. */
   .radio {
     flex: none;
-    width: 22px;
-    height: 22px;
-    margin: 0 12px 0 0;
+    width: 18px;
+    height: 18px;
+    margin: 0 12px 0 2px;
+    border-radius: 50%;
+    background: var(--well);
+    box-shadow:
+      inset 0 1px 3px #000,
+      0 0 0 1px rgba(255, 255, 255, 0.12);
+    -webkit-appearance: none;
+    appearance: none;
+    cursor: pointer;
+  }
+
+  .radio:checked {
+    background: var(--amber);
+    box-shadow:
+      0 0 6px var(--amber-glow),
+      0 0 0 1px rgba(255, 255, 255, 0.12);
+  }
+
+  .radio:focus {
+    outline: 2px solid var(--amber);
+    outline-offset: 2px;
   }
 
   .option-name {

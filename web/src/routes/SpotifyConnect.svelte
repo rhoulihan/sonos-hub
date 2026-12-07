@@ -18,6 +18,8 @@
   // toast, the log or a message, and the box is emptied (the form closed) once the sign-in is
   // done or dropped, or the page goes.
   import { onDestroy, onMount, tick, untrack } from 'svelte'
+  import Key from '../kit/Key.svelte'
+  import Panel from '../kit/Panel.svelte'
   import * as api from '../lib/api.js'
   import { display } from '../lib/display.svelte.js'
   import { errorText, spotifyStatus } from '../lib/format.js'
@@ -43,8 +45,21 @@
   let closeForm = null // closes the PASTE ADDRESS form opened for the steps
   let pasteForm = $state.raw(null) // that form
   const pasteOpen = $derived(pasteForm !== null && display.form === pasteForm)
-  let connectButton = $state()
-  let openLink = $state()
+  let connectButton = null // Connect (or Reconnect), while it is drawn
+  let openLink = null // Open Spotify, while it is drawn
+  // Attachments: they keep the key's element while it is drawn.
+  const keepConnect = (node) => {
+    connectButton = node
+    return () => {
+      if (connectButton === node) connectButton = null
+    }
+  }
+  const keepOpen = (node) => {
+    openLink = node
+    return () => {
+      if (openLink === node) openLink = null
+    }
+  }
 
   async function load() {
     try {
@@ -152,99 +167,106 @@
   }
 </script>
 
-<div class="card">
-  {#if failed}
-    <LoadError text={failed} onretry={load} />
-  {:else if !status}
-    <p class="hint">Loading…</p>
-  {:else}
-    <p class="state">{line.text}</p>
-    {#if line.soon}<p class="soon">Reconnect soon</p>{/if}
-    {#if status.connected}<p class="hint">If Spotify stopped working, reconnect.</p>{/if}
+<Panel>
+  <div class="card">
+    {#if failed}
+      <LoadError text={failed} onretry={load} />
+    {:else if !status}
+      <p class="hint">Loading…</p>
+    {:else}
+      <p class="state">{line.text}</p>
+      {#if line.soon}<p class="soon">Reconnect soon</p>{/if}
+      {#if status.connected}<p class="hint">If Spotify stopped working, reconnect.</p>{/if}
 
-    {#if status.configured}
-      <div class="buttons">
-        <button
-          class={status.connected && !line.soon ? 'secondary connect' : 'primary connect'}
-          type="button"
-          aria-disabled={starting}
-          bind:this={connectButton}
-          onclick={connect}
-        >
-          {#if starting}<span class="spinner" aria-hidden="true"></span>{/if}
-          {status.connected ? 'Reconnect' : 'Connect'}
-        </button>
-        {#if status.connected}
-          <Confirm
-            label="Disconnect"
-            question="Disconnect Spotify?"
-            action="Disconnect"
-            onconfirm={disconnect}
-          />
-        {/if}
-      </div>
-    {/if}
-
-    {#if consent && pasteOpen}
-      <div class="steps-box">
-        <ol class="steps">
-          <li class="step">
-            Choose Open Spotify, then approve access in the Spotify tab.
-            <span class="step-action">
-              <a
-                class="primary open"
-                href={consent}
-                target="_blank"
-                rel="noopener noreferrer"
-                bind:this={openLink}
-              >
-                Open Spotify
-              </a>
+      {#if status.configured}
+        <!-- Connect's LED is lit when it is the thing to do: not connected, or soon to end. -->
+        <div class="buttons">
+          <span class="slot">
+            <Key
+              led="amber"
+              lit={!status.connected || line.soon}
+              aria-disabled={starting}
+              {@attach keepConnect}
+              onclick={connect}
+            >
+              {#if starting}<span class="spinner" aria-hidden="true"></span>{/if}
+              {status.connected ? 'Reconnect' : 'Connect'}
+            </Key>
+          </span>
+          {#if status.connected}
+            <span class="slot disconnect">
+              <Confirm
+                label="Disconnect"
+                question="Disconnect Spotify?"
+                action="Disconnect"
+                onconfirm={disconnect}
+              />
             </span>
-          </li>
-          <li class="step">
-            Your browser then shows an error page at 127.0.0.1 — that's expected.
-          </li>
-          <li class="step">
-            Copy the whole address from that page's address bar, paste it into the display and
-            choose Save.
-          </li>
-        </ol>
-        {#if finishing}
-          <p class="hint"><span class="spinner" aria-hidden="true"></span>Connecting…</p>
-        {/if}
-      </div>
+          {/if}
+        </div>
+      {/if}
+
+      {#if consent && pasteOpen}
+        <div class="steps-box">
+          <ol class="steps">
+            <li class="step">
+              Choose Open Spotify, then approve access in the Spotify tab.
+              <span class="step-action">
+                <Key
+                  href={consent}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  led="amber"
+                  lit
+                  {@attach keepOpen}
+                >
+                  Open Spotify
+                </Key>
+              </span>
+            </li>
+            <li class="step">
+              Your browser then shows an error page at 127.0.0.1 — that's expected.
+            </li>
+            <li class="step">
+              Copy the whole address from that page's address bar, paste it into the display and
+              choose Save.
+            </li>
+          </ol>
+          {#if finishing}
+            <p class="hint"><span class="spinner" aria-hidden="true"></span>Connecting…</p>
+          {/if}
+        </div>
+      {/if}
     {/if}
-  {/if}
-</div>
+  </div>
+</Panel>
 
 <style>
   .card {
-    max-width: 480px;
-    padding: 16px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
+    padding: 10px;
   }
 
   .state {
-    margin: 0 0 8px;
+    margin: 0 2px 8px;
     font-weight: 600;
     overflow-wrap: break-word; /* the setting's name, on a narrow phone */
   }
 
   .soon {
     display: inline-block;
-    margin: 0 0 8px;
+    margin: 0 2px 8px;
     padding: 2px 10px;
-    border-radius: 6px;
+    border-radius: 2px;
     background: var(--warn-bg);
     color: var(--warn-text);
-    font-weight: 600;
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
   }
 
   .hint {
-    margin: 0 0 8px;
+    margin: 0 2px 8px;
     color: var(--muted);
   }
 
@@ -256,48 +278,20 @@
     margin-top: 8px;
   }
 
-  .primary,
-  .secondary {
-    min-height: 44px;
-    padding: 0 18px;
-    border-radius: 10px;
-    font-weight: 600;
-    cursor: pointer;
+  .slot {
+    display: flex;
   }
 
-  .primary {
-    border: none;
-    background: var(--accent);
-    color: var(--accent-text);
-  }
-
-  .primary[aria-disabled='true'] {
-    opacity: 0.6;
-    cursor: progress;
-  }
-
-  .secondary {
-    border: 1px solid var(--border);
-    background: transparent;
-    color: var(--text);
-    font-weight: 500;
-  }
-
-  .primary.connect,
-  .secondary.connect {
-    margin-right: 8px;
-  }
-
-  .primary.open {
-    display: inline-block;
-    line-height: 44px;
-    text-decoration: none;
+  .slot.disconnect {
+    flex: 0 1 auto;
+    max-width: 100%;
+    margin-left: 8px;
   }
 
   .spinner {
     display: inline-block;
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
     margin-right: 8px;
     border: 2px solid currentColor;
     border-right-color: transparent;
@@ -319,13 +313,14 @@
   }
 
   .steps-box {
-    margin-top: 16px;
-    padding-top: 16px;
-    border-top: 1px solid var(--border);
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid #000;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   }
 
   .steps {
-    margin: 0 0 16px;
+    margin: 0 0 12px;
     padding-left: 24px;
   }
 
@@ -334,7 +329,7 @@
   }
 
   .step-action {
-    display: block;
+    display: flex;
     margin-top: 8px;
   }
 </style>

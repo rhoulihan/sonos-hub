@@ -680,21 +680,52 @@ test.describe('settings', () => {
     await expect(button(page, 'Discover speakers')).toBeEnabled()
   })
 
-  test('rename a room: its card on Rooms shows the new name', async ({ page, hub }) => {
+  test('rename a room in the display: its card on Rooms shows the new name', async ({
+    page,
+    hub,
+  }) => {
     await settings(page).click()
     const rooms = page.getByRole('list', { name: 'Rooms' })
     await button(rooms, 'Rename Patio').click()
-    const field = rooms.getByLabel('New name for Patio')
+    const field = page.getByLabel('RENAME PATIO', { exact: true }) // the display's form
     await expect(field).toBeFocused()
+    await expect(field).toHaveValue('Patio')
     await field.fill('Garden')
-    await button(rooms, 'Save').click()
+    await button(page.locator('.display'), 'Save').click()
     await expect(said(page)).toHaveText('Renamed Patio to Garden')
+    await expect(field).toBeHidden()
     await expect(button(rooms, 'Rename Garden')).toBeFocused()
     expect(await hub.room('Patio')).toBeUndefined()
     expect((await hub.room('Garden')).online).toBe(true)
 
     await button(page.getByRole('navigation'), 'Rooms').click()
     await expect(title(page, 'Garden')).toHaveText('CH 1 · Garden')
+  })
+
+  test('a rename that fails (the room offline): the form stays, with the name and why', async ({
+    page,
+    hub,
+  }) => {
+    await page.route('**/api/rooms/*/name', (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'unreachable', room: 'Patio' }),
+      }),
+    )
+    await settings(page).click()
+    await button(page.getByRole('list', { name: 'Rooms' }), 'Rename Patio').click()
+    const field = page.getByLabel('RENAME PATIO', { exact: true })
+    await field.fill('Garden')
+    await field.press('Enter')
+    await expect(alerted(page)).toHaveText("Patio isn't responding")
+    await expect(field).toBeVisible()
+    await expect(field).toHaveValue('Garden')
+    await expect(field).toHaveAttribute('aria-invalid', 'true')
+    await expect(field).toBeFocused()
+    await button(page.locator('.display'), 'Cancel').click()
+    await expect(field).toBeHidden()
+    expect(await hub.room('Patio')).toBeDefined()
   })
 
   test('pair two rooms into one stereo pair, then separate them again', async ({ page, hub }) => {
@@ -749,27 +780,51 @@ test.describe('settings', () => {
     const rooms = page.getByRole('list', { name: 'Rooms' })
     await button(rooms, 'Settings for Patio').click()
     const sheet = page.getByRole('dialog', { name: 'Patio settings' })
+    await expect(sheet).toContainText('CH 2 · Patio') // its tape: Patio's strip on Rooms
     const bass = sheet.getByRole('slider', { name: 'Bass' })
-    await expect(bass).toHaveValue('0')
+    await expect(bass).toHaveAttribute('aria-valuenow', '0')
 
-    await bass.fill('4')
+    // A knob turns from the keyboard: a step an arrow, a tenth of the range a page.
+    await bass.focus()
+    for (let i = 0; i < 4; i += 1) await bass.press('ArrowUp')
     await expect.poll(async () => (await read(patio)).bass).toBe(4)
-    await sheet.getByRole('slider', { name: 'Balance' }).fill('-30')
+    await expect(bass).toHaveAttribute('aria-valuetext', '+4')
+    const balance = sheet.getByRole('slider', { name: 'Balance' })
+    await balance.press('PageDown')
+    for (let i = 0; i < 10; i += 1) await balance.press('ArrowDown')
     await expect.poll(async () => (await read(patio)).balance).toBe(-30)
+    await expect(balance).toHaveAttribute('aria-valuetext', '30 to the left')
+
+    // And under a finger: 160 px of drag cover its range, so 8 px a step of treble's 20.
+    const treble = sheet.getByRole('slider', { name: 'Treble' })
+    const box = await treble.boundingBox()
+    const [x, y] = [box.x + box.width / 2, box.y + 32]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y - 24, { steps: 4 })
+    // The display under the sheet shows it too (the sheet shows it on the knob).
+    await expect(page.locator('.display .mirror')).toHaveText('PATIO · TREBLE: +3')
+    await page.mouse.up()
+    await expect.poll(async () => (await read(patio)).treble).toBe(3)
+
     await sheet.getByRole('switch', { name: 'Loudness' }).click()
     await expect.poll(async () => (await read(patio)).loudness).toBe(false)
+    await expect(sheet.getByRole('switch', { name: 'Loudness' })).not.toBeChecked()
     await button(sheet, 'Reset').click()
-    await expect.poll(async () => [(await read(patio)).bass, (await read(patio)).balance]).toEqual([
-      0, 0,
-    ])
-    await expect(bass).toHaveValue('0')
+    await expect
+      .poll(async () => {
+        const now = await read(patio)
+        return [now.bass, now.treble, now.balance]
+      })
+      .toEqual([0, 0, 0])
+    await expect(bass).toHaveAttribute('aria-valuenow', '0')
 
     await sheet.getByRole('slider', { name: 'Source level' }).fill('7')
     await expect.poll(async () => (await read(patio)).line_in.level).toBe(7)
-    // Autoplay's rows show only while the hub offers it (gateway.AUTOPLAY_VERIFIED), as its read
-    // says: until its Source is checked against the Sonos app, its fields are null.
+    // AUTOPLAY shows only while the hub offers it (gateway.AUTOPLAY_VERIFIED), as its read says:
+    // until its Source is checked against the Sonos app, its fields are null.
     const offered = (await read(patio)).line_in.autoplay_include_linked !== null
-    await expect(sheet.getByLabel('Autoplay room')).toHaveCount(offered ? 1 : 0)
+    await expect(button(sheet, 'Autoplay')).toHaveCount(offered ? 1 : 0)
 
     await button(sheet, 'Done').click()
     await expect(sheet).toBeHidden()
@@ -777,7 +832,10 @@ test.describe('settings', () => {
 
     await button(rooms, 'Settings for Den').click()
     const denSheet = page.getByRole('dialog', { name: 'Den settings' })
-    await expect(denSheet.getByRole('slider', { name: 'Treble' })).toHaveValue('0')
+    await expect(denSheet.getByRole('slider', { name: 'Treble' })).toHaveAttribute(
+      'aria-valuenow',
+      '0',
+    )
     await expect(denSheet.getByRole('heading', { name: 'Line-in' })).toHaveCount(0)
     expect((await read(den)).line_in).toBeNull()
   })
@@ -911,6 +969,24 @@ test.describe('settings', () => {
     await button(list, 'Delete').click()
     await expect(list.getByRole('listitem')).toHaveCount(2)
     expect((await alarms()).map((a) => a.id)).toEqual([1, 2])
+  })
+
+  test('TEMPO LOOKUP: off, the hub no longer looks up tempos; on again', async ({ page, hub }) => {
+    await settings(page).click()
+    const tempo = page.getByRole('switch', { name: 'Tempo lookup' })
+    await expect(tempo).toBeChecked()
+    await expect(tempo).toHaveAccessibleDescription('Sends title and artist to Deezer')
+    await tempo.click()
+    await expect.poll(async () => (await hub.request('GET', '/api/settings')).tempo_lookup).toBe(
+      false,
+    )
+    await page.reload()
+    await settings(page).click()
+    await expect(page.getByRole('switch', { name: 'Tempo lookup' })).not.toBeChecked()
+    await page.getByRole('switch', { name: 'Tempo lookup' }).click()
+    await expect.poll(async () => (await hub.request('GET', '/api/settings')).tempo_lookup).toBe(
+      true,
+    )
   })
 
   test('a station URL the hub refuses is flagged on its field', async ({ page, hub }) => {

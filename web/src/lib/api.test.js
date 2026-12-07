@@ -118,6 +118,8 @@ describe('call', () => {
 // One helper per REST route: [helper, args, method, path, body]
 const routes = [
   ['getHealth', [], 'GET', '/api/health'],
+  ['getSettings', [], 'GET', '/api/settings'],
+  ['patchSettings', [{ tempo_lookup: false }], 'PATCH', '/api/settings', { tempo_lookup: false }],
   ['getState', [], 'GET', '/api/state'],
   ['discover', [], 'POST', '/api/discover'],
   ['play', ['R1'], 'POST', '/api/groups/R1/play'],

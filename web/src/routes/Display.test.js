@@ -160,6 +160,11 @@ describe('in jsdom (no 2D context)', () => {
     expect(frames.reelsFrame).toHaveBeenCalled()
   })
 
+  test("its rack carries the one SH-1400 badge on the screen (the pages' racks have none)", () => {
+    render()
+    expect(target.querySelector('.badge').textContent).toBe('SH-1400')
+  })
+
   test('the canvas is decoration, hidden from screen readers', () => {
     render()
     expect(target.querySelector('canvas').getAttribute('aria-hidden')).toBe('true')
@@ -842,6 +847,15 @@ describe('a form in the display', () => {
     expect(entry().getAttribute('enterkeyhint')).toBe('done')
   })
 
+  test('a form opens with its value selected: typing replaces it', () => {
+    render()
+    display.openForm({ title: 'RENAME PATIO', value: 'Patio', onSave() {} })
+    flushSync()
+    const entry = target.querySelector('input.entry')
+    expect(document.activeElement).toBe(entry)
+    expect([entry.selectionStart, entry.selectionEnd]).toEqual([0, 5])
+  })
+
   test('a new form starts from its own value', () => {
     render()
     display.openForm({ title: 'A', value: 'one' })
@@ -923,6 +937,31 @@ describe('a message while a form is open (T7 ruling)', () => {
     expect(toast.text).toBe('')
     expect(display.form).not.toBe(null)
     expect(document.activeElement).toBe(entry())
+  })
+
+  test('a tap that clears it clears the refusal: the same words later leave the field', () => {
+    refusedPaste()
+    target.querySelector('.screen').click()
+    flushSync()
+    expect(display.refusal).toBe(null)
+    toast.report(refusal()) // the same words, from elsewhere
+    flushSync()
+    step()
+    expect(lastCall(frames.formFrame)[1].message).toMatchObject({ text: REFUSED })
+    expect(entry().getAttribute('aria-invalid')).toBe(null)
+  })
+
+  test("the page asks for focus in the form's field (focusForm): it takes it", () => {
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    render()
+    display.openForm({ title: 'RENAME PATIO', value: 'Kitchen', onSave() {} })
+    flushSync()
+    elsewhere.focus()
+    display.focusForm()
+    flushSync()
+    expect(document.activeElement).toBe(entry())
+    elsewhere.remove()
   })
 
   test('saved with the SAVE key: the error puts focus back in the field', () => {

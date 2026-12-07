@@ -9,7 +9,9 @@
   // and the form stays open. An error holds there until a keystroke in the field or a tap on the
   // dots dismisses it (as they do an error the form covered as it opened); its field keeps its
   // text, and its focus when it had it. The field is marked invalid only for the form's own
-  // refused save (display.refuse). A notice (a search result queued) holds its usual time.
+  // refused save (display.refuse), until it is typed in or that message is dismissed. A notice (a
+  // search result queued) holds its usual time. The page can ask for focus back in the field
+  // (display.focusForm).
   //
   // The canvas is decoration (aria-hidden). What it shows is always also in a visually hidden
   // mirror (not live). The role="status" region says only news: a notice, or a change of track or
@@ -341,7 +343,7 @@
 
   /** A tap on the screen, or DISP: away with an error (it waits for this), else the next mode. */
   function next() {
-    if (toast.kind === 'error') toast.dismiss()
+    if (toast.kind === 'error') display.dismissError()
     else display.cycle()
   }
 
@@ -351,9 +353,9 @@
    */
   function tapScreen() {
     if (display.form) {
-      if (toast.kind === 'error') toast.dismiss()
+      display.dismissError()
       input?.focus()
-    } else if (toast.kind === 'error') toast.dismiss()
+    } else if (toast.kind === 'error') display.dismissError()
     else if (showing === 'group') display.cycle()
   }
 
@@ -386,10 +388,12 @@
   let input = $state()
   let opener = null // what had focus before the form opened: it gets it back after
 
-  /** Each form's input takes focus as it opens, so a phone's keyboard comes up. */
+  /** Each form's input takes focus as it opens, so a phone's keyboard comes up, with the value
+   * it opens with selected, so typing replaces it (a room's name, the last search). */
   function grab(node) {
     opener ??= document.activeElement
     node.focus()
+    node.select()
   }
 
   // The form closed: focus goes back where it was, unless it has gone somewhere else since.
@@ -398,7 +402,7 @@
       const back = opener
       opener = null
       const lost = !document.activeElement || document.activeElement === document.body
-      if (back.isConnected && lost) back.focus()
+      if (back !== document.body && back.isConnected && lost) back.focus()
     }
   })
 
@@ -412,6 +416,12 @@
       const lost = !active || active === document.body || root.contains(active)
       if (input && lost && active !== input) input.focus()
     })
+  })
+
+  // The page asks for focus in the field (display.focusForm): a question it asked about the save
+  // was answered Cancel.
+  $effect(() => {
+    if (display.focusRequest) untrack(() => input?.focus())
   })
 
   /** A keystroke in the form's field: it clears an error, and goes on. */
@@ -436,7 +446,7 @@
   {#if live.reconnecting}
     <div class="banner" role="status">Reconnecting…</div>
   {/if}
-  <Rack label="DISPLAY">
+  <Rack badge="SH-1400" label="DISPLAY">
     <Panel variant="well">
       <!-- A tap on the dots is a shortcut for DISP, which keyboards and the TV use. -->
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

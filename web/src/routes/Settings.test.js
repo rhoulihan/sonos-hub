@@ -16,6 +16,9 @@ vi.mock('../lib/api.js', async (importOriginal) => ({
   deleteStation: vi.fn(),
   getSpotifyStatus: vi.fn(),
   getAlarms: vi.fn(),
+  getSettings: vi.fn(),
+  patchSettings: vi.fn(),
+  getHealth: vi.fn(),
 }))
 
 const speaker = (name, model, ip) => ({ uuid: `RINCON_${name}`, name, model, ip })
@@ -49,6 +52,11 @@ const field = (label) => {
   return target.querySelector(`#${tag.htmlFor}`)
 }
 const stations = () => [...target.querySelectorAll('[aria-labelledby="stations-heading"] > li')]
+const text = (element) => element.textContent.replace(/\s+/g, ' ').trim()
+/** The section headed `name`. */
+const section = (name) =>
+  [...target.querySelectorAll('section > h2')].find((h) => text(h) === name).closest('section')
+const tempo = () => section('Display').querySelector('[role="switch"]')
 const toast = () => appToast.text // App.svelte shows it
 
 function click(element) {
@@ -72,6 +80,9 @@ beforeEach(() => {
   api.updateStation.mockReset().mockImplementation(async (id, s) => ({ id, ...s }))
   api.deleteStation.mockReset().mockResolvedValue(null)
   api.getAlarms.mockReset().mockResolvedValue({ alarms: [], unreadable: 0 }) // see Alarms.test.js
+  api.getSettings.mockReset().mockResolvedValue({ tempo_lookup: true })
+  api.patchSettings.mockReset().mockResolvedValue(null)
+  api.getHealth.mockReset().mockResolvedValue({ status: 'ok', version: '0.1.0' })
   api.getSpotifyStatus.mockReset().mockResolvedValue({
     configured: true,
     connected: false,
@@ -95,8 +106,87 @@ afterEach(() => {
 test('its sections, Alarms among them, read from the speakers', async () => {
   await render()
   const headings = [...target.querySelectorAll('section > h2')].map((h) => h.textContent.trim())
-  expect(headings).toEqual(['Speakers', 'Rooms', 'Alarms', 'Spotify', 'Radio stations'])
+  expect(headings).toEqual([
+    'Speakers',
+    'Rooms',
+    'Alarms',
+    'Spotify',
+    'Radio stations',
+    'Display',
+    'About',
+  ])
   expect(api.getAlarms).toHaveBeenCalledOnce()
+})
+
+test("a rack of its own, labelled, with no badge (the display's is the one)", async () => {
+  await render()
+  expect(target.querySelector('.rack .label').textContent).toBe('Setup')
+  expect(target.querySelector('.badge')).toBeNull()
+  expect(text(target.querySelector('h1'))).toBe('Settings')
+})
+
+describe('the display: TEMPO LOOKUP', () => {
+  test('reads the hub setting; a flip is sent, the switch busy until answered', async () => {
+    const reply = deferred()
+    api.patchSettings.mockReturnValue(reply.promise)
+    await render()
+    expect(api.getSettings).toHaveBeenCalledOnce()
+    expect(tempo().getAttribute('aria-checked')).toBe('true')
+    expect(text(tempo().querySelector('.name'))).toBe('Tempo lookup')
+    const note = target.querySelector(`#${tempo().getAttribute('aria-describedby')}`)
+    expect(text(note)).toBe('Sends title and artist to Deezer')
+    click(tempo())
+    expect(api.patchSettings).toHaveBeenCalledWith({ tempo_lookup: false })
+    expect(tempo().getAttribute('aria-checked')).toBe('false')
+    expect(tempo().disabled).toBe(true)
+    reply.resolve(null)
+    await settle()
+    expect(tempo().disabled).toBe(false)
+    expect(tempo().getAttribute('aria-checked')).toBe('false')
+    click(tempo())
+    await settle()
+    expect(api.patchSettings).toHaveBeenLastCalledWith({ tempo_lookup: true })
+  })
+
+  test('off on the hub: off here', async () => {
+    api.getSettings.mockResolvedValue({ tempo_lookup: false })
+    await render()
+    expect(tempo().getAttribute('aria-checked')).toBe('false')
+  })
+
+  test('a change the hub refuses: back as it was, and the display says why', async () => {
+    api.patchSettings.mockRejectedValue(new ApiError(0, 'network'))
+    await render()
+    click(tempo())
+    await settle()
+    expect(tempo().getAttribute('aria-checked')).toBe('true')
+    expect(toast()).toBe("Can't reach the hub")
+  })
+
+  test('a read that fails: why, and Try again', async () => {
+    api.getSettings.mockRejectedValueOnce(new ApiError(0, 'network'))
+    await render()
+    expect(tempo()).toBeNull()
+    expect(text(section('Display'))).toContain("Can't reach the hub")
+    click(button('Try again'))
+    await settle()
+    expect(tempo().getAttribute('aria-checked')).toBe('true')
+  })
+})
+
+describe('about', () => {
+  test("the hub's name and version", async () => {
+    await render()
+    expect(text(section('About'))).toContain('Sonos Hub 0.1.0')
+  })
+
+  test('a version that cannot be read is left out', async () => {
+    api.getHealth.mockRejectedValue(new ApiError(0, 'network'))
+    await render()
+    expect(text(section('About'))).toContain('Sonos Hub')
+    expect(text(section('About'))).not.toContain('0.1.0')
+    expect(toast()).toBe('')
+  })
 })
 
 describe('discover', () => {
@@ -110,7 +200,8 @@ describe('discover', () => {
     expect(button('Discover speakers').getAttribute('aria-disabled')).toBe('true')
     click(button('Discover speakers'))
     expect(api.discover).toHaveBeenCalledOnce()
-    expect(target.querySelector('.spinner')).not.toBeNull()
+    const lamp = () => button('Discover speakers').querySelector('.led')
+    expect(lamp().classList.contains('on')).toBe(true) // its LED lit while it looks
     expect(target.textContent).toContain('Looking for speakers')
 
     reply.resolve({
@@ -121,7 +212,7 @@ describe('discover', () => {
     })
     await settle()
     expect(button('Discover speakers').getAttribute('aria-disabled')).toBe('false')
-    expect(target.querySelector('.spinner')).toBeNull()
+    expect(lamp().classList.contains('on')).toBe(false)
     expect(target.textContent).toContain('Found 2 speakers')
     const found = [...target.querySelectorAll('[aria-label="Speakers found"] > li')]
     expect(found.map((li) => li.textContent.replace(/\s+/g, ' ').trim())).toEqual([
