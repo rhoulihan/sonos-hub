@@ -814,7 +814,7 @@ def test_pairing_or_separating_the_groups_room_stops_liked_songs_being_queued(
         request = partial(fake_hub.post, "/api/pairs", json={"left": den, "right": living})
     else:
         request = partial(fake_hub.delete, f"/api/pairs/{living}")
-    assert held.while_held(request).status_code == 204
+    assert held.while_held(request).is_success
     held.let_all()
     _eventually(lambda: "stopped queuing liked tracks: newer request" in caplog.text)
 

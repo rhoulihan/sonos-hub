@@ -1,10 +1,18 @@
 """The SonosGateway protocol: the only seam between the hub and the speakers."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Literal, Protocol, get_args, runtime_checkable
 
-from sonos_hub.model import Favorite, QueueItem, Repeat, Room, RoomSettings, SystemState
+from sonos_hub.model import (
+    Favorite,
+    QueueItem,
+    Repeat,
+    Room,
+    RoomSettings,
+    Separated,
+    SystemState,
+)
 
 PlayMode = Literal["replace", "next", "end"]
 # What play_spotify adds: a track, album or playlist URI as Spotify's Web API gives it. Sonos's
@@ -24,6 +32,8 @@ AUTOPLAY_VERIFIED = False
 AUTOPLAY_SETTINGS = ("autoplay_room_uuid", "autoplay_volume", "autoplay_include_linked")
 # A sleep timer's length in minutes, as the hub offers it.
 SLEEP_MINUTES = (1, 180)
+# Characters in a room's name, at most, as the hub sets one.
+NAME_MAX = 30
 
 
 def offers_autoplay() -> bool:
@@ -139,6 +149,23 @@ def check_pair(state: SystemState, left: str, right: str) -> None:
             f"{first.name} is a {first.model} and {second.name} a {second.model}: only speakers "
             "of the same model pair"
         )
+
+
+def separated_name(pair_name: str, remembered: str | None, taken: Iterable[str]) -> str:
+    """The name for a stereo pair's right speaker that the separation leaves with the pair's name
+    `pair_name`: `remembered`, its name before it was paired, unless a room of `taken` has it now
+    (in any case); else the pair's with the first number no room has ("Living Room 2"), the
+    pair's cut short to keep it within NAME_MAX characters."""
+    used = {name.casefold() for name in taken}
+    if remembered and remembered.casefold() not in used:
+        return remembered
+    number = 2
+    while True:
+        suffix = f" {number}"
+        name = pair_name[: NAME_MAX - len(suffix)].rstrip() + suffix
+        if name.casefold() not in used:
+            return name
+        number += 1
 
 
 def check_separate(state: SystemState, uuid: str) -> None:
@@ -299,11 +326,20 @@ class SonosGateway(Protocol):
         `left` plays the left channel and `right` the right, and the pair is room `left`, under
         its name; `right` is a room no more. Checked first, on the house as it is now, by
         check_pair: its ValueError, UnknownRoom or CannotPair (a NotSupported, so a 409, with its
-        reason), with nothing sent. One the speaker then refuses is NotSupported."""
+        reason), with nothing sent. One the speakers then refuse is CannotPair too."""
 
-    def separate_stereo_pair(self, uuid: str) -> None:
-        """Make stereo pair `uuid` two rooms again, each on its own and under the name its speaker
-        has. UnknownRoom or CannotPair (check_separate), with nothing sent."""
+    def separate_stereo_pair(self, uuid: str, names: Mapping[str, str] | None = None) -> Separated:
+        """Make stereo pair `uuid` two rooms again, each on its own. UnknownRoom or CannotPair
+        (check_separate), with nothing sent; a separation the speakers refuse is CannotPair too.
+
+        The left speaker is room `uuid` still, under the pair's name. The right one becomes a room
+        under the name its speaker has. If that is the pair's name too (the pair was renamed as
+        one, or the speakers leave it so), it would be a second room of that name, which the hub
+        could later mistake for the first: it is renamed as rename_room renames, icon and
+        configuration kept, to separated_name: `names`[its uuid], its name before it was paired,
+        if no room has it now. A rename that fails leaves it the pair's name, and the separation
+        stands. What became of the right speaker is the Separated returned.
+        """
 
     def room_settings(self, uuid: str) -> RoomSettings:
         """The room's settings, read now from its own speaker (a stereo pair's visible one). Its

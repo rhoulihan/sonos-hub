@@ -3,7 +3,7 @@
 import math
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -23,6 +23,7 @@ from sonos_hub.gateway import (
     check_sleep_timer,
     check_spotify,
     offers_autoplay,
+    separated_name,
 )
 from sonos_hub.model import (
     Favorite,
@@ -32,6 +33,7 @@ from sonos_hub.model import (
     Repeat,
     Room,
     RoomSettings,
+    Separated,
     SystemState,
     Track,
     Transport,
@@ -260,13 +262,29 @@ class FakeGateway:
                 self._rooms[left], member_uuids=(left, right), stereo_pair=True
             )
 
-    def separate_stereo_pair(self, uuid: str) -> None:
-        with self._mutation("separate_stereo_pair", uuid, rooms=(uuid,)):
-            check_separate(self._state(), uuid)
+    def separate_stereo_pair(self, uuid: str, names: Mapping[str, str] | None = None) -> Separated:
+        """The right speaker keeps its name, unless it is the pair's: then it is renamed, as the
+        protocol says, if it is not `offline`."""
+        with self._mutation("separate_stereo_pair", uuid):
+            state = self._state()
+            check_separate(state, uuid)  # before the speaker is tried, as the real check is
+            self._check(uuid)
             partner = self._partners.pop(uuid)
-            self._rooms[uuid] = replace(self._rooms[uuid], member_uuids=(uuid,), stereo_pair=False)
-            self._rooms[partner.uuid] = partner
+            pair = self._rooms[uuid] = replace(
+                self._rooms[uuid], member_uuids=(uuid,), stereo_pair=False
+            )
             self._groups.append(_Group(partner.uuid, [partner.uuid]))
+            separated = Separated(partner.uuid, partner.name)
+            if partner.name.casefold() == pair.name.casefold():
+                if partner.uuid in self.offline:
+                    separated = Separated(partner.uuid, partner.name, same_name=True)
+                else:
+                    taken = [room.name for room in state.rooms.values()]
+                    name = separated_name(pair.name, (names or {}).get(partner.uuid), taken)
+                    partner = replace(partner, name=name)
+                    separated = Separated(partner.uuid, name)
+            self._rooms[partner.uuid] = partner
+        return separated
 
     def party(self) -> None:
         with self._mutation("party"):

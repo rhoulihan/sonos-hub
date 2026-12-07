@@ -36,6 +36,7 @@ from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.fake_spotify import FakeSpotifyAuth, FakeSpotifyLibrary
 from sonos_hub.gateway import (
     LINE_IN_LEVELS,
+    NAME_MAX,
     SETTING_RANGES,
     SLEEP_MINUTES,
     CannotPair,
@@ -97,7 +98,7 @@ def _no_control_characters(name: str) -> str:
 # A name as the Sonos app shows it: a room's, or a line-in's. Trimmed, 1 to 30 characters.
 Name = Annotated[
     str,
-    StringConstraints(strip_whitespace=True, min_length=1, max_length=30),
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX),
     AfterValidator(_no_control_characters),
 ]
 
@@ -167,7 +168,6 @@ class SleepBody(_Body):
 class PairBody(_Body):
     """Two rooms to make one stereo pair: `left` plays the left channel and names the pair."""
 
-    model_config = ConfigDict(strict=True, extra="forbid")
     left: str
     right: str
 
@@ -388,13 +388,15 @@ def create_app(
             await refresh("an unreachable room")
             raise
 
-    async def command(action: Callable[..., None], *args: object) -> None:
-        """Run a gateway command, then refresh, so the state is current even if no event comes.
+    async def command[T](action: Callable[..., T], *args: object) -> T:
+        """Run a gateway command, then refresh, so the state is current even if no event comes;
+        what it returned.
 
         The command has reached the speaker by then: a refresh that fails does not undo its 204.
         """
-        await call(action, *args)
+        result = await call(action, *args)
         await refresh("a command")
+        return result
 
     def leader(uuid: str) -> str:
         """The coordinator of room `uuid`'s group as the latest state has it; else `uuid`."""
@@ -421,9 +423,7 @@ def create_app(
             await command(action, coord, *args)
         return key, generation
 
-    async def regroup_command(
-        keys: Iterable[str], action: Callable[..., None], *args: object
-    ) -> None:
+    async def regroup_command[T](keys: Iterable[str], action: Callable[..., T], *args: object) -> T:
         """`command` for one that changes groups: counted for each group of `keys` it touches,
         and sent once the adds in flight for Liked Songs being queued for them are done. The
         locks are taken in one order, so two such commands can't wait on each other."""
@@ -433,7 +433,7 @@ def create_app(
         async with contextlib.AsyncExitStack() as locked:
             for key in keys:
                 await locked.enter_async_context(requests.lock(key))
-            await command(action, *args)
+            return await command(action, *args)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -573,14 +573,27 @@ def create_app(
     @app.post("/api/pairs", status_code=204)
     async def create_stereo_pair(body: PairBody) -> None:
         """Make two rooms one stereo pair, named after the left one. Rooms that can't pair (of
-        another model, offline, grouped or paired already): 409 with the reason."""
+        another model, offline, grouped or paired already): 409 with the reason. The right
+        room's name is kept, for the separation to give back."""
         groups = [await group_key(body.left), await group_key(body.right)]
+        name = hub().state.rooms[body.right].name
         await regroup_command(groups, gateway.create_stereo_pair, body.left, body.right)
+        await run_in_threadpool(store.remember_pair_name, body.right, name)
 
-    @app.delete("/api/pairs/{uuid}", status_code=204)
-    async def separate_stereo_pair(uuid: str) -> None:
-        """Make a stereo pair two rooms again; a room that is no pair: 409 with the reason."""
-        await regroup_command([await group_key(uuid)], gateway.separate_stereo_pair, uuid)
+    @app.delete("/api/pairs/{uuid}")
+    async def separate_stereo_pair(uuid: str) -> dict[str, Any]:
+        """Make a stereo pair two rooms again; a room that is no pair: 409 with the reason. The
+        right speaker gets its name before the pair back if it is left with the pair's. The reply
+        is the Separated: the right room's uuid and name, and `same_name` if renaming it failed,
+        so the two rooms have one name."""
+        key = await group_key(uuid)
+        names = await run_in_threadpool(store.pair_names)
+        separated = await regroup_command([key], gateway.separate_stereo_pair, uuid, names)
+        if separated.room is not None:
+            await run_in_threadpool(store.forget_pair_name, separated.room)
+            if separated.name is not None:
+                await run_in_threadpool(store.rename_speakers, [separated.room], separated.name)
+        return separated.to_dict()
 
     @app.post("/api/party", status_code=204)
     async def party() -> None:

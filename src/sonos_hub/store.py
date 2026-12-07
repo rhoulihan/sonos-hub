@@ -1,4 +1,5 @@
-"""SQLite persistence: the known-speakers cache, the radio station list and the Spotify sign-in."""
+"""SQLite persistence: the known-speakers cache, the radio station list, the Spotify sign-in, and
+the names stereo pairs' right speakers had before they were paired."""
 
 import sqlite3
 import threading
@@ -28,6 +29,9 @@ _MIGRATIONS = (
         access_expires_at REAL, authorised_at REAL, display_name TEXT
     );
     CREATE TABLE spotify_pending (state TEXT PRIMARY KEY, verifier TEXT, created_at REAL);
+    """,
+    """
+    CREATE TABLE pair_names (uuid TEXT PRIMARY KEY, name TEXT NOT NULL);
     """,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)  # PRAGMA user_version: the number of migrations applied
@@ -110,6 +114,21 @@ class Store:
     def speaker_rows(self) -> list[tuple[str, str, str, str]]:
         """(uuid, ip, name, model) for every known speaker, ordered by uuid."""
         return self._read("SELECT uuid, ip, name, model FROM speakers ORDER BY uuid")
+
+    # -- stereo pairs --------------------------------------------------------
+
+    def remember_pair_name(self, uuid: str, name: str) -> None:
+        """Keep the name speaker `uuid` had as it became a stereo pair's right speaker, in place of
+        any kept for it before."""
+        self._write("INSERT OR REPLACE INTO pair_names (uuid, name) VALUES (?, ?)", (uuid, name))
+
+    def pair_names(self) -> dict[str, str]:
+        """The names kept by remember_pair_name, by speaker uuid."""
+        return dict(self._read("SELECT uuid, name FROM pair_names"))
+
+    def forget_pair_name(self, uuid: str) -> None:
+        """Drop the name kept for speaker `uuid`, if any."""
+        self._write("DELETE FROM pair_names WHERE uuid = ?", (uuid,))
 
     # -- stations ----------------------------------------------------------
 

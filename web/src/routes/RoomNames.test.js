@@ -82,7 +82,7 @@ beforeEach(() => {
   appToast.clear()
   api.renameRoom.mockReset().mockResolvedValue(null)
   api.createPair.mockReset().mockResolvedValue(null)
-  api.separatePair.mockReset().mockResolvedValue(null)
+  api.separatePair.mockReset().mockResolvedValue({ room: 'DEN', name: 'Den', same_name: false })
   api.getRoomSettings.mockReset().mockResolvedValue(SETTINGS)
   // jsdom has no showModal(): open and close as a browser does, with its close event.
   HTMLDialogElement.prototype.showModal = function () {
@@ -645,13 +645,55 @@ describe('stereo pairs', () => {
     expect(document.activeElement).toBe(labelled('Rename Living Room'))
   })
 
-  test('a separation the hub refuses: a toast says why', async () => {
+  test('a separation the hub refuses: a toast says why; focus is back on Separate', async () => {
     api.separatePair.mockRejectedValue(new ApiError(503, 'unreachable', 'Living Room'))
     render(paired())
     click(labelled('Separate Living Room'))
     click(button('Separate'))
     await settle()
     expect(toast()).toBe("Living Room isn't responding")
+    expect(document.activeElement).toBe(labelled('Separate Living Room'))
+  })
+
+  test('both rooms left with one name: a toast says so; Rename opens on the right', async () => {
+    const reply = { room: 'DEN', name: 'Living Room', same_name: true }
+    api.separatePair.mockResolvedValue(reply)
+    render(paired())
+    click(labelled('Separate Living Room'))
+    click(button('Separate'))
+    await settle()
+    expect(toast()).toBe('Both speakers are called Living Room — rename one')
+    expect(field()).toBeNull() // the state has no room DEN yet
+    live.set(apart({ DEN: { name: 'Living Room' } }))
+    await settle()
+    expect(field()).not.toBeNull()
+    expect(target.querySelector('label[for="room-name"]').textContent).toBe(
+      'New name for Living Room',
+    )
+    expect(document.activeElement).toBe(field())
+    expect(field().value).toBe('Living Room')
+    const right = field().closest('li')
+    expect(rows().indexOf(right)).toBe(2) // DEN, after Living Room's own row
+    click(button('Cancel'))
+    await settle()
+    expect(document.activeElement).toBe(right.querySelector('button'))
+  })
+
+  test('Escape on Pair closes the panel; in its question, the question first', async () => {
+    render(apart())
+    click(labelled('Pair Living Room'))
+    await settle()
+    click(confirmPair())
+    const question = panel().querySelector('.ask')
+    key(question.querySelector('button'), 'Escape')
+    await settle()
+    expect(panel()).not.toBeNull()
+    expect(panel().querySelector('.ask')).toBeNull()
+    expect(document.activeElement).toBe(confirmPair())
+    key(confirmPair(), 'Escape')
+    await settle()
+    expect(panel()).toBeNull()
+    expect(document.activeElement).toBe(labelled('Pair Living Room'))
   })
 
   test('an offline pair cannot be separated', () => {

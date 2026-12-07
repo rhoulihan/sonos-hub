@@ -4,7 +4,7 @@ import logging
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -18,6 +18,7 @@ from soco.groups import ZoneGroup
 
 from sonos_hub import soco_library
 from sonos_hub.gateway import (
+    CannotPair,
     NotSupported,
     PartlyRenamed,
     PlayMode,
@@ -32,6 +33,7 @@ from sonos_hub.gateway import (
     check_sleep_timer,
     check_spotify,
     offers_autoplay,
+    separated_name,
 )
 from sonos_hub.log_limit import LimitedWarnings
 from sonos_hub.model import (
@@ -42,6 +44,7 @@ from sonos_hub.model import (
     Repeat,
     Room,
     RoomSettings,
+    Separated,
     SystemState,
     Track,
     Transport,
@@ -434,19 +437,62 @@ class SocoGateway:
 
     def create_stereo_pair(self, left: str, right: str) -> None:
         check_pair(self.snapshot(), left, right)
-        channels = f"{left}:LF,LF;{right}:RF,RF"
-        self._send(
-            left, lambda zone: zone.deviceProperties.AddBondedZones([("ChannelMapSet", channels)])
-        )
+        channels = [("ChannelMapSet", f"{left}:LF,LF;{right}:RF,RF")]
+        try:
+            self._send(left, lambda zone: zone.deviceProperties.AddBondedZones(channels))
+        except NotSupported as e:
+            raise CannotPair("The speakers refused to pair") from e
 
-    def separate_stereo_pair(self, uuid: str) -> None:
-        check_separate(self.snapshot(), uuid)
-        self._send(
-            uuid,
-            lambda zone: zone.deviceProperties.RemoveBondedZones(
-                [("ChannelMapSet", ""), ("KeepGrouped", "0")]
-            ),
-        )
+    def separate_stereo_pair(self, uuid: str, names: Mapping[str, str] | None = None) -> Separated:
+        """SonosGateway.separate_stereo_pair. The right speaker is the other one its channel map
+        names; a pair with a Sub names two others, and then neither is renamed."""
+        state = self.snapshot()
+        check_separate(state, uuid)
+        pair = state.rooms[uuid]
+        with self._lock:
+            known = self._speakers
+        own = known.get(uuid)
+        others = [u for u in (own.pair_uuids if own is not None else ()) if u != uuid]
+        unbond = [("ChannelMapSet", ""), ("KeepGrouped", "0")]
+        try:
+            self._send(uuid, lambda zone: zone.deviceProperties.RemoveBondedZones(unbond))
+        except NotSupported as e:
+            raise CannotPair("The speakers refused to separate") from e
+        if len(others) != 1:
+            return Separated()
+        (right,) = others
+        target = _Target(pair.name, known[right].ip if right in known else "")
+        taken = [room.name for room in state.rooms.values()]
+        remembered = (names or {}).get(right)
+        return self._name_separated(target, right, pair.name, remembered, taken)
+
+    def _name_separated(
+        self, target: _Target, right: str, pair_name: str, remembered: str | None, taken: list[str]
+    ) -> Separated:
+        """Read the name of the separated pair's right speaker, at `target`; if it is the pair's,
+        give it separated_name's, keeping its icon and configuration, as rename_room does."""
+        failures = (SpeakerUnreachable, SpeakerError, NotSupported)
+        with self._renaming:
+            try:
+                before = self._send_to(target, _zone_attributes)
+            except failures as e:
+                _LOG.warning(
+                    "%s: separated, its right speaker's name not read", pair_name, exc_info=e
+                )
+                return Separated(right)
+            if before.name.casefold() != pair_name.casefold():
+                return Separated(right, before.name)
+            name = separated_name(pair_name, remembered, taken)
+            try:
+                self._send_to(target, partial(_set_zone_attributes, before._replace(name=name)))
+            except failures as e:
+                _LOG.warning(
+                    "%s: separated, its right speaker kept the stereo pair's name",
+                    pair_name,
+                    exc_info=e,
+                )
+                return Separated(right, before.name, same_name=True)
+        return Separated(right, name)
 
     def rename_room(self, uuid: str, name: str) -> None:
         """SonosGateway.rename_room, through DeviceProperties with explicit arguments.

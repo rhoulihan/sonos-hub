@@ -557,12 +557,15 @@ test.describe('settings', () => {
       .toEqual([living.uuid, den.uuid])
     expect(await hub.room('Den')).toBeUndefined()
 
-    await button(rooms, 'Separate Living Room').click()
+    // Renamed as one, both its speakers take the name: separated, Den gets its own back.
+    await hub.request('POST', `/api/rooms/${living.uuid}/name`, { name: 'Library' })
+    await button(rooms, 'Separate Library').click()
     await button(rooms, 'Separate').click()
-    await expect(page.getByText('Living Room is two rooms again')).toBeVisible()
+    await expect(page.getByText('Library is two rooms again')).toBeVisible()
     await expect(button(rooms, 'Rename Den')).toBeVisible()
+    await expect(button(rooms, 'Rename Library')).toBeFocused()
     await expect.poll(async () => (await hub.room('Den'))?.member_uuids).toEqual([den.uuid])
-    expect((await hub.room('Living Room')).stereo_pair).toBe(false)
+    expect((await hub.room('Library')).stereo_pair).toBe(false)
   })
 
   test("room settings reach the room's speaker; only a speaker with a line-in shows one", async ({

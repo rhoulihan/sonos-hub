@@ -102,8 +102,10 @@ export const updateRoomSettings = (uuid, changes) =>
   call('PATCH', path`/api/rooms/${uuid}/settings`, changes)
 export const party = () => call('POST', '/api/party')
 // Stereo pairs. Two rooms of one model, each online and on its own, become one room: `left` plays
-// the left channel and names it. Separating a pair makes it two rooms again. Rooms that can't pair,
-// or a room that is no pair: 409 cannot_pair, with the reason.
+// the left channel and names it. Separating a pair makes it two rooms again, and resolves to the
+// right one, {room, name, same_name}: its uuid and name (null if the hub can't tell), and whether
+// it still has the pair's name because the hub couldn't give it its own back. Rooms that can't
+// pair, or a room that is no pair: 409 cannot_pair, with the reason.
 export const createPair = (left, right) => call('POST', '/api/pairs', { left, right })
 export const separatePair = (uuid) => call('DELETE', path`/api/pairs/${uuid}`)
 

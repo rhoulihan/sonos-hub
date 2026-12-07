@@ -5,7 +5,8 @@
   // another room of its model one stereo pair, or Separate, which makes a pair two rooms again,
   // once confirmed. Pair… is there only for a room of one speaker that has another of its model:
   // a home theatre (a room of several speakers, no stereo pair) has neither. A room's buttons
-  // share one row (.actions).
+  // share one row (.actions). A separation the hub couldn't keep from leaving both rooms one
+  // name says so, and opens Rename on the right one as soon as the state has it.
   //
   // The rooms come from the live state: a renamed room shows its new name when the hub's state
   // does. Asking before a name another room has is in the page (not window.confirm(), which TV
@@ -48,6 +49,8 @@
   let pairButtons = $state({}) // uuid -> its Pair… button
   let pairingPanel = $state()
   let separating = $state(null) // the uuid of the pair being separated
+  let separateButtons = $state({}) // uuid -> its Separate (a Confirm)
+  let renameWhenShown = $state(null) // a room's uuid: open Rename on it once the state has it
 
   /** A room of one speaker: it can be one half of a stereo pair. */
   const single = (room) => room.member_uuids.length === 1 && !room.stereo_pair
@@ -72,9 +75,17 @@
     renamed = null
   })
 
+  $effect(() => {
+    const room = renameWhenShown && rooms?.find((r) => r.uuid === renameWhenShown)
+    if (!room) return
+    renameWhenShown = null
+    open(room)
+  })
+
   async function open(room) {
     renamed = null
     pairing = null
+    renameWhenShown = null
     editing = room.uuid
     draft = room.name
     problem = ''
@@ -172,6 +183,7 @@
   async function openPairing(room) {
     editing = null
     taken = null
+    renameWhenShown = null
     pairing = room.uuid
     await tick()
     pairingPanel?.focus()
@@ -191,18 +203,25 @@
     if (mounted()) renameButtons[left]?.focus()
   }
 
+  /** Separate pair `room`. Focus goes to its Rename, or back to Separate if that failed; if the
+   * two rooms are left with one name, to Rename on the right one, open. */
   async function separate(room) {
     separating = room.uuid
+    let reply = null
     try {
-      await api.separatePair(room.uuid)
-      toast.show(`${room.name} is two rooms again`)
+      reply = await api.separatePair(room.uuid)
+      if (reply?.same_name) toast.show(`Both speakers are called ${reply.name} — rename one`)
+      else toast.show(`${room.name} is two rooms again`)
     } catch (error) {
       toast.report(error)
     } finally {
       separating = null
     }
     await tick()
-    if (mounted()) renameButtons[room.uuid]?.focus()
+    if (!mounted()) return
+    if (!reply) separateButtons[room.uuid]?.focus()
+    else if (reply.same_name && reply.room) renameWhenShown = reply.room
+    else renameButtons[room.uuid]?.focus()
   }
 
   function openSettings(room) {
@@ -297,7 +316,7 @@
           </span>
           <span class="actions">
             <button
-              class="secondary"
+              class="secondary act"
               type="button"
               aria-label="Rename {room.name}"
               aria-describedby={room.online ? undefined : `offline-${room.uuid}`}
@@ -308,7 +327,7 @@
               Rename
             </button>
             <button
-              class="secondary settings"
+              class="secondary settings act"
               type="button"
               aria-label="Settings for {room.name}"
               aria-describedby={room.online ? undefined : `offline-${room.uuid}`}
@@ -319,8 +338,9 @@
               Settings…
             </button>
             {#if room.stereo_pair}
-              <span class="separate">
+              <span class="separate act">
                 <Confirm
+                  bind:this={separateButtons[room.uuid]}
                   label="Separate"
                   name="Separate {room.name}"
                   question="Separate {room.name} into two rooms?"
@@ -331,7 +351,7 @@
               </span>
             {:else if pairable(room)}
               <button
-                class="secondary pair"
+                class="secondary pair act"
                 type="button"
                 aria-label="Pair {room.name}"
                 aria-describedby={room.online ? undefined : `offline-${room.uuid}`}
@@ -395,7 +415,9 @@
     font-size: 0.9rem;
   }
 
-  /* Its buttons wrap when the row is narrow; Separate's question takes what room there is. */
+  /* Its buttons wrap when the row is narrow, a line apart: each has a top margin (.act), which
+     the row's own takes back (no flex gap in Chrome 69). Separate's question takes what room
+     there is. */
   .actions {
     display: flex;
     flex: 0 1 auto;
@@ -403,7 +425,12 @@
     align-items: center;
     justify-content: flex-end;
     max-width: 100%;
+    margin-top: -8px;
     margin-left: auto;
+  }
+
+  .act {
+    margin-top: 8px;
   }
 
   .separate {

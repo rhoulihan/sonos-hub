@@ -31,7 +31,7 @@ from sonos_hub.gateway import (
     UnknownRoom,
 )
 from sonos_hub.main import build_gateway
-from sonos_hub.model import Group, LineIn, Room, RoomSettings, Track
+from sonos_hub.model import Group, LineIn, Room, RoomSettings, Separated, Track
 from sonos_hub.soco_events import SERVICES
 from sonos_hub.soco_gateway import (
     DOWN_S,
@@ -1578,18 +1578,70 @@ def test_pairing_a_room_with_itself_or_an_unknown_room_sends_nothing(network):
     assert _sent(network) == {}
 
 
-def test_a_pairing_the_speaker_refuses_is_not_supported(network):
+@pytest.mark.parametrize(
+    ("call", "action", "reason"),
+    [
+        (lambda g: g.create_stereo_pair(LIVING, DEN), "AddBondedZones", "pair"),
+        (lambda g: g.separate_stereo_pair(KITCHEN), "RemoveBondedZones", "separate"),
+    ],
+    ids=["pair", "separate"],
+)
+def test_a_pairing_the_speakers_refuse_says_so(network, call, action, reason):
     gateway = _gateway(network, topology=APART)
-    network[IP[LIVING]].refuse["AddBondedZones"] = SoCoUPnPException("UPnP Error 800", "800", "")
-    with pytest.raises(NotSupported) as e:
-        gateway.create_stereo_pair(LIVING, DEN)
-    assert not isinstance(e.value, CannotPair)
+    for zone in network.values():
+        zone.refuse[action] = SoCoUPnPException("UPnP Error 800", "800", "")
+    with pytest.raises(CannotPair) as e:
+        call(gateway)
+    assert e.value.reason == f"The speakers refused to {reason}"
+    assert _sent(network) == {}
 
 
 def test_separate_stereo_pair_unbonds_it_on_its_left_speaker(network):
     gateway = _gateway(network, topology=APART)
-    gateway.separate_stereo_pair(KITCHEN)
+    network[IP[KITCHEN_R]].zone_name = "Cafe"  # the right speaker has a name of its own
+    assert gateway.separate_stereo_pair(KITCHEN) == Separated(KITCHEN_R, "Cafe", False)
     assert _sent(network) == {KITCHEN: [UNBOND]}  # as SoCo's separate_stereo_pair sends it
+
+
+@pytest.mark.parametrize(
+    ("names", "name"),
+    [
+        ({KITCHEN_R: "Cafe"}, "Cafe"),  # its name before it was paired
+        ({}, "Kitchen 2"),  # none remembered
+        ({KITCHEN_R: "patio"}, "Kitchen 2"),  # another room has it now, in any case
+        ({DEN: "Cafe"}, "Kitchen 2"),  # another speaker's
+    ],
+    ids=["remembered", "none", "taken", "another-speakers"],
+)
+def test_a_right_speaker_left_with_the_pairs_name_is_renamed_keeping_its_icon(network, names, name):
+    gateway = _gateway(network, topology=APART)  # both Kitchen speakers are called "Kitchen"
+    right = network[IP[KITCHEN_R]]
+    right.icon, right.configuration = "x-rincon-roomicon:kitchen", "7"
+    assert gateway.separate_stereo_pair(KITCHEN, names) == Separated(KITCHEN_R, name, False)
+    zone_args = _zone_args(name, "x-rincon-roomicon:kitchen", "7")
+    assert _sent(network) == {KITCHEN: [UNBOND], KITCHEN_R: [("SetZoneAttributes", zone_args)]}
+    assert right.calls.index("GetZoneAttributes") < right.calls.index("SetZoneAttributes")
+
+
+def test_a_right_speaker_that_refuses_its_new_name_keeps_the_pairs_and_the_pair_is_separated(
+    network, caplog
+):
+    gateway = _gateway(network, topology=APART)
+    network[IP[KITCHEN_R]].refuse["SetZoneAttributes"] = SoCoUPnPException("UPnP 402", "402", "")
+    assert gateway.separate_stereo_pair(KITCHEN, {KITCHEN_R: "Cafe"}) == Separated(
+        KITCHEN_R, "Kitchen", True
+    )
+    assert _sent(network) == {KITCHEN: [UNBOND]}
+    assert "kept the stereo pair's name" in caplog.text
+
+
+def test_a_right_speaker_that_does_not_answer_after_the_separation_is_named_by_nobody(network):
+    gateway = _gateway(network, topology=APART)
+    network[IP[KITCHEN_R]].online = False
+    assert gateway.separate_stereo_pair(KITCHEN, {KITCHEN_R: "Cafe"}) == Separated(
+        KITCHEN_R, None, False
+    )
+    assert _sent(network) == {KITCHEN: [UNBOND]}
 
 
 @pytest.mark.parametrize(

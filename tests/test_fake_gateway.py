@@ -12,8 +12,9 @@ from sonos_hub.gateway import (
     SpeakerUnreachable,
     UnknownItem,
     UnknownRoom,
+    separated_name,
 )
-from sonos_hub.model import LineIn, QueueItem, RoomSettings
+from sonos_hub.model import LineIn, QueueItem, RoomSettings, Separated
 
 MIX, SONG = "spotify:playlist:EXAMPLEMIX", "spotify:track:EXAMPLETRACK"
 
@@ -778,7 +779,7 @@ def test_a_separated_pair_is_two_rooms_again_each_with_its_name_alone_in_its_gro
     g.create_stereo_pair(living, den)
     changes = []
     g.subscribe(lambda: changes.append(1))
-    g.separate_stereo_pair(living)
+    assert g.separate_stereo_pair(living) == Separated(den, "Den", False)
     rooms = g.snapshot().rooms
     assert (rooms[living].name, rooms[living].member_uuids) == ("Living Room", (living,))
     assert (rooms[den].name, rooms[den].member_uuids, rooms[den].volume) == ("Den", (den,), 35)
@@ -802,9 +803,58 @@ def test_renaming_a_pair_renames_both_its_speakers():
     living, den = _uuid(g, "Living Room"), _uuid(g, "Den")
     g.create_stereo_pair(living, den)
     g.rename_room(living, "Library")
-    g.separate_stereo_pair(living)
+    found = {s.uuid: s.name for s in g.discover("192.168.1.0/24")}
+    assert (found[living], found[den]) == ("Library", "Library")
+
+
+def _renamed_pair() -> tuple[FakeGateway, str, str]:
+    """Living Room and Den paired, then renamed as one: both speakers are called Library."""
+    g = _apart()
+    living, den = _uuid(g, "Living Room"), _uuid(g, "Den")
+    g.create_stereo_pair(living, den)
+    g.rename_room(living, "Library")
+    return g, living, den
+
+
+@pytest.mark.parametrize(
+    ("names", "name"),
+    [
+        ({"{den}": "Den"}, "Den"),  # its name before it was paired
+        ({}, "Library 2"),  # none remembered
+        ({"{den}": "PATIO"}, "Library 2"),  # another room has it now, in any case
+    ],
+    ids=["remembered", "none", "taken"],
+)
+def test_a_right_speaker_left_with_the_pairs_name_is_renamed_as_the_pair_separates(names, name):
+    g, living, den = _renamed_pair()
+    names = {den if k == "{den}" else k: v for k, v in names.items()}
+    assert g.separate_stereo_pair(living, names) == Separated(den, name, False)
     rooms = g.snapshot().rooms
-    assert (rooms[living].name, rooms[den].name) == ("Library", "Library")
+    assert (rooms[living].name, rooms[den].name) == ("Library", name)
+
+
+def test_a_right_speaker_offline_keeps_the_pairs_name_and_the_pair_is_separated():
+    g, living, den = _renamed_pair()
+    g.offline.add(den)
+    assert g.separate_stereo_pair(living, {den: "Den"}) == Separated(den, "Library", True)
+    rooms = g.snapshot().rooms
+    assert (rooms[living].name, rooms[den].name, rooms[den].online) == ("Library", "Library", False)
+
+
+@pytest.mark.parametrize(
+    ("remembered", "taken", "name"),
+    [
+        ("Den", ["Library", "Patio"], "Den"),
+        (None, ["Library"], "Library 2"),
+        ("Patio", ["Library", "patio"], "Library 2"),
+        ("library", ["Library"], "Library 2"),  # the pair's own name is taken
+        ("", ["Library"], "Library 2"),
+        (None, ["Library", "Library 2", "library 3"], "Library 4"),
+        (None, ["G" * 30], "G" * 28 + " 2"),  # a name has 30 characters at most
+    ],
+)
+def test_the_name_a_separated_right_speaker_is_given(remembered, taken, name):
+    assert separated_name(taken[0], remembered, taken) == name
 
 
 @pytest.mark.parametrize(
@@ -865,6 +915,7 @@ def test_pairing_a_room_with_itself_or_an_unknown_room_changes_nothing():
 def test_separating_a_room_that_is_no_pair_an_unknown_room_or_an_offline_pair():
     g = _apart()
     living, den, patio = _uuid(g, "Living Room"), _uuid(g, "Den"), _uuid(g, "Patio")
+    g.offline.add(patio)  # checked first, as the speakers' check is: a 409, not a 503
     with pytest.raises(CannotPair) as e:
         g.separate_stereo_pair(patio)
     assert e.value.reason == "Patio isn't a stereo pair"

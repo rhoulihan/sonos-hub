@@ -5,8 +5,8 @@
   // house, so Pair asks first (Confirm). Two rooms pair only when each plays on its own: if either
   // is grouped, it says so, and Pair is off. The hub checks it all again, and says why it refused.
   //
-  // `room` is the live state's (`live`). `onclose()`: Close or Escape. `onpaired(left)`: the pair
-  // is made, and is the room `left`.
+  // `room` is the live state's (`live`). `onclose()`: Close, or Escape anywhere in the panel.
+  // `onpaired(left)`: the pair is made, and is the room `left`.
   import { tick } from 'svelte'
   import * as api from '../lib/api.js'
   import { trackMounted } from '../lib/mounted.js'
@@ -95,7 +95,15 @@
   }
 </script>
 
-<div class="pairing" role="group" aria-label="Pair {room.name}" bind:this={panel}>
+<!-- Escape anywhere in it closes it; in Pair's question, Confirm takes it for the question. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div
+  class="pairing"
+  role="group"
+  aria-label="Pair {room.name}"
+  bind:this={panel}
+  onkeydown={escape}
+>
   <div class="top">
     <span class="title">Pair {room.name} with another {room.model}</span>
     <button
@@ -103,7 +111,6 @@
       type="button"
       bind:this={closeButton}
       onclick={onclose}
-      onkeydown={escape}
     >
       Close
     </button>
@@ -123,7 +130,6 @@
             checked={other.uuid === partner?.uuid}
             aria-describedby={problem ? `${ID}-problem` : undefined}
             onchange={() => choosePartner(other.uuid)}
-            onkeydown={escape}
           />
           <span class="option-name">{other.name}</span>
         </label>
@@ -142,7 +148,6 @@
               checked={speaker.uuid === left.uuid}
               aria-describedby={problem ? `${ID}-problem` : undefined}
               onchange={() => (leftUuid = speaker.uuid)}
-              onkeydown={escape}
             />
             <span class="option-name">{speaker.name}</span>
           </label>

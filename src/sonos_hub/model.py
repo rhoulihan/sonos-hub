@@ -62,6 +62,17 @@ class Group(_ToDict):
 
 
 @dataclass(frozen=True)
+class Separated(_ToDict):
+    """A stereo pair's right speaker, a room of its own again once the pair is separated: its uuid
+    and the name it has now, and whether that is still the pair's (the hub couldn't rename it).
+    `room` and `name` are None when the hub can't tell which speaker it is, or can't read it."""
+
+    room: str | None = None
+    name: str | None = None
+    same_name: bool = False
+
+
+@dataclass(frozen=True)
 class SystemState(_ToDict):
     rooms: dict[str, Room]  # keyed by Sonos UUID
     groups: tuple[Group, ...]

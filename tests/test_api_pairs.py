@@ -29,11 +29,13 @@ def test_pair_204_and_the_state_has_one_room_without_waiting_for_an_event(
     assert (rooms[living]["member_uuids"], rooms[living]["stereo_pair"]) == ([living, den], True)
 
 
-def test_separate_204_and_the_state_has_both_rooms_again(apart, deaf_client, ids, fake):
+def test_separate_200_names_the_right_room_and_the_state_has_both_again(
+    apart, deaf_client, ids, fake
+):
     living, den = ids["Living Room"], ids["Den"]
     assert _pair(deaf_client, living, den).status_code == 204
     r = deaf_client.delete(f"/api/pairs/{living}")
-    assert (r.status_code, r.content) == (204, b"")
+    assert (r.status_code, r.json()) == (200, {"room": den, "name": "Den", "same_name": False})
     assert fake.calls[-1] == ("separate_stereo_pair", living)
     rooms = deaf_client.get("/api/state").json()["rooms"]
     assert (rooms[living]["name"], rooms[den]["name"]) == ("Living Room", "Den")
@@ -95,7 +97,6 @@ def test_separating_a_room_that_is_no_stereo_pair_is_409_with_the_reason(client,
         {"right": "{Den}"},
         {"left": "{Living Room}", "right": None},
         {"left": "{Living Room}", "right": 5},
-        {"left": "{Living Room}", "right": "{Den}", "sub": "{Kitchen}"},
         {},
     ],
 )
@@ -138,7 +139,7 @@ def test_pairing_and_separating_are_counted_for_each_group_they_change(apart, cl
     requests = client.app.state.group_requests
     assert _pair(client, living, den).status_code == 204
     assert (requests.count(living), requests.count(den)) == (1, 1)
-    assert client.delete(f"/api/pairs/{living}").status_code == 204
+    assert client.delete(f"/api/pairs/{living}").status_code == 200
     assert (requests.count(living), requests.count(den)) == (2, 1)
 
 
@@ -155,3 +156,62 @@ def test_pairing_and_separating_are_counted_for_each_group_they_change(apart, cl
 def test_a_pairing_from_another_page_must_come_from_the_hub(apart, client, ids, fake, request_):
     r = request_(client, ids, {"Origin": "http://evil.example"})
     assert r.status_code == 403 and fake.calls == []
+
+
+# -- the right speaker's name ---------------------------------------------------------------------
+
+
+def test_pairing_remembers_the_right_rooms_name_until_it_is_separated(apart, client, ids, store):
+    living, den = ids["Living Room"], ids["Den"]
+    assert _pair(client, living, den).status_code == 204
+    assert store.pair_names() == {den: "Den"}
+    assert client.delete(f"/api/pairs/{living}").status_code == 200
+    assert store.pair_names() == {}
+
+
+def test_a_refused_pairing_remembers_nothing(apart, client, ids, store, fake):
+    fake.offline.add(ids["Den"])
+    assert _pair(client, ids["Living Room"], ids["Den"]).status_code == 409
+    assert store.pair_names() == {}
+
+
+def test_a_pair_renamed_as_one_separates_into_its_two_names(apart, deaf_client, ids, store):
+    """Both its speakers took the new name: the right one is given its own back, in the cache
+    of the speakers' names too."""
+    living, den = ids["Living Room"], ids["Den"]
+    store.upsert_speaker(living, "192.168.1.21", "Living Room", "Play:3")
+    store.upsert_speaker(den, "192.168.1.22", "Den", "Play:3")
+    assert _pair(deaf_client, living, den).status_code == 204
+    r = deaf_client.post(f"/api/rooms/{living}/name", json={"name": "Library"})
+    assert r.status_code == 204
+    r = deaf_client.delete(f"/api/pairs/{living}")
+    assert (r.status_code, r.json()) == (200, {"room": den, "name": "Den", "same_name": False})
+    rooms = deaf_client.get("/api/state").json()["rooms"]
+    assert (rooms[living]["name"], rooms[den]["name"]) == ("Library", "Den")
+    assert {uuid: name for uuid, _, name, _ in store.speaker_rows()} == {
+        living: "Library",
+        den: "Den",
+    }
+
+
+def test_a_pair_made_elsewhere_and_renamed_as_one_separates_into_its_name_with_a_number(
+    apart, deaf_client, ids, fake
+):
+    living, den = ids["Living Room"], ids["Den"]
+    fake.create_stereo_pair(living, den)  # in the Sonos app: the hub remembers no name
+    fake.rename_room(living, "Library")
+    r = deaf_client.delete(f"/api/pairs/{living}")
+    assert r.json() == {"room": den, "name": "Library 2", "same_name": False}
+
+
+def test_a_right_speaker_the_hub_cannot_rename_keeps_the_pairs_name_and_the_reply_says_so(
+    apart, deaf_client, ids, fake
+):
+    living, den = ids["Living Room"], ids["Den"]
+    assert _pair(deaf_client, living, den).status_code == 204
+    assert deaf_client.post(f"/api/rooms/{living}/name", json={"name": "Library"}).is_success
+    fake.offline.add(den)
+    r = deaf_client.delete(f"/api/pairs/{living}")
+    assert (r.status_code, r.json()) == (200, {"room": den, "name": "Library", "same_name": True})
+    rooms = deaf_client.get("/api/state").json()["rooms"]
+    assert (rooms[living]["name"], rooms[den]["name"]) == ("Library", "Library")

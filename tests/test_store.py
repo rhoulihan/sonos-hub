@@ -138,7 +138,7 @@ def _user_version(path) -> int:
 def test_a_new_database_has_the_schema_version(tmp_path):
     path = tmp_path / "hub.db"
     Store(str(path)).close()
-    assert SCHEMA_VERSION == 2 and _user_version(path) == 2
+    assert SCHEMA_VERSION == 3 and _user_version(path) == 3
 
 
 def test_a_database_from_before_the_version_is_kept_and_marked(tmp_path):
@@ -174,7 +174,21 @@ def test_a_version_1_database_gains_the_spotify_tables_and_keeps_its_rows(tmp_pa
         assert store.spotify_auth() is None
         store.add_pending("state-1", "verifier-1", now=1000.0)
         assert store.take_pending("state-1", now=1000.0) == "verifier-1"
-    assert _user_version(path) == 2
+    assert _user_version(path) == SCHEMA_VERSION
+
+
+def test_a_version_2_database_gains_the_pair_names_and_keeps_its_rows(tmp_path):
+    path = tmp_path / "hub.db"
+    with closing(Store(str(path))) as store:
+        store.upsert_speaker("RINCON_A", "192.168.1.21", "Living Room", "Play:3")
+    with closing(sqlite3.connect(path)) as conn, conn:  # as the version-2 hub left it
+        conn.executescript("DROP TABLE pair_names; PRAGMA user_version = 2;")
+    with closing(Store(str(path))) as store:
+        assert store.speaker_rows() == [("RINCON_A", "192.168.1.21", "Living Room", "Play:3")]
+        assert store.pair_names() == {}
+        store.remember_pair_name("RINCON_B", "Den")
+        assert store.pair_names() == {"RINCON_B": "Den"}
+    assert _user_version(path) == 3
 
 
 def test_a_migration_that_fails_is_undone_whole(tmp_path):
@@ -281,3 +295,29 @@ def test_only_the_newest_ten_pending_sign_ins_are_kept(store):
     assert store.pending_states(now=1005.0) == [f"state-{n}" for n in range(11, 1, -1)]
     assert store.take_pending("state-1", now=1005.0) is None
     assert store.take_pending("state-2", now=1005.0) == "verifier-2"
+
+
+# -- stereo pairs' right speakers' names ---------------------------------------------------------
+
+
+def test_a_pair_name_is_remembered_by_speaker_the_last_one_kept(store):
+    assert store.pair_names() == {}
+    store.remember_pair_name("RINCON_B", "Den")
+    store.remember_pair_name("RINCON_C", "Kitchen")
+    store.remember_pair_name("RINCON_B", "Study")
+    assert store.pair_names() == {"RINCON_B": "Study", "RINCON_C": "Kitchen"}
+
+
+def test_a_pair_name_is_forgotten_and_an_unknown_one_is_no_error(store):
+    store.remember_pair_name("RINCON_B", "Den")
+    store.forget_pair_name("RINCON_B")
+    store.forget_pair_name("RINCON_NOPE")
+    assert store.pair_names() == {}
+
+
+def test_pair_names_survive_reopen(tmp_path):
+    path = str(tmp_path / "hub.db")
+    with closing(Store(path)) as store:
+        store.remember_pair_name("RINCON_B", "Den")
+    with closing(Store(path)) as store:
+        assert store.pair_names() == {"RINCON_B": "Den"}
