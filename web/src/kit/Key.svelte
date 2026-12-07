@@ -1,0 +1,92 @@
+<script>
+  // A hardware key: a real <button>, at least 44×44 px, with an optional LED in its top right
+  // corner, lit by `lit`. `pressed` (when given) is its aria-pressed, for keys that toggle.
+  // No outer margin: the container spaces keys (a grid with `gap` is Chrome 69 safe). In a grid
+  // cell or a flex column it stretches; otherwise it is as wide as its label.
+  // `led`: 'amber' | 'green' | 'red' | null; `size`: 'md' | 'sm'.
+  import Led from './Led.svelte'
+
+  let {
+    lit = false,
+    led = null,
+    pressed = undefined,
+    disabled = false,
+    onclick,
+    title,
+    size = 'md',
+    children,
+  } = $props()
+</script>
+
+<button
+  class="key"
+  class:sm={size === 'sm'}
+  type="button"
+  aria-pressed={pressed}
+  {disabled}
+  {onclick}
+  {title}
+>
+  {@render children?.()}
+  {#if led}
+    <span class="lamp"><Led color={led} on={lit} /></span>
+  {/if}
+</button>
+
+<style>
+  /* The face is --panel-1 under a top sheen; the black drop under it is the key's travel. */
+  .key {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 4px;
+    background-color: var(--panel-1);
+    background-image: linear-gradient(rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0));
+    box-shadow:
+      0 2px 0 #000,
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    color: var(--text);
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    line-height: 1.1;
+    text-transform: uppercase;
+    vertical-align: middle;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .key.sm {
+    padding: 0 8px;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+  }
+
+  /* Pressed, and latched down while aria-pressed is true. */
+  .key:active,
+  .key[aria-pressed='true'] {
+    transform: translateY(1px);
+    box-shadow:
+      0 1px 0 #000,
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+
+  .key:disabled {
+    opacity: 0.4;
+    cursor: default;
+    transform: none;
+  }
+
+  .lamp {
+    position: absolute;
+    top: 5px;
+    right: 6px;
+    line-height: 0;
+  }
+</style>

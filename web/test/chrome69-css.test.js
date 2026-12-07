@@ -10,8 +10,9 @@ import { expect, test } from 'vitest'
 const src = fileURLToPath(new URL('../src/', import.meta.url))
 const components = readdirSync(src, { recursive: true }).filter((f) => f.endsWith('.svelte'))
 
-test('there are components to check', () => {
+test('there are components to check, the kit among them', () => {
   expect(components).toContain('App.svelte')
+  expect(components).toContain(join('kit', 'Key.svelte'))
 })
 
 test.each(components)('%s compiles to CSS that Chrome 69 keeps', (file) => {
