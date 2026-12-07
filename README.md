@@ -405,10 +405,13 @@ docs/               design spec, plans, and the images in this README
   Sonos app.
 - **Adding Spotify music can be cut short.** If the network fails while the hub is adding music, what
   went in before the failure stays in the queue; your old queue is kept, and nothing starts.
-- **Not yet checked on real speakers:** alarms on days you pick yourself (Weekdays, Weekends and
-  Every day are the usual ones), and the names rooms get when a stereo pair is made or separated.
-- **Hand-checked, not automated:** the automated tests never make a sound, so playing Favorites, http
-  and https radio, Spotify, and queue edits on real speakers are checked by hand.
+- **Not yet checked on real speakers:**
+  - alarms on days you pick yourself (Weekdays, Weekends and Every day are the usual ones), and
+    alarms that play an https station;
+  - the names rooms get when a stereo pair is made or separated;
+  - room settings and the sleep timer read back in the Sonos app.
+- **Hand-checked, not automated:** the automated tests never make a sound. Spotify, http and
+  https radio, and renaming rooms were checked by hand on real speakers.
 
 ## Credits and license
 
