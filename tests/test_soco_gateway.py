@@ -36,6 +36,7 @@ from sonos_hub.main import build_gateway
 from sonos_hub.model import (
     WEEK,
     Alarm,
+    AlarmList,
     AlarmSource,
     Group,
     LineIn,
@@ -2278,9 +2279,12 @@ def test_favorites_of_a_house_without_speakers_are_none(network):
 ALARM = Alarm(None, DEN, "07:00", WEEK, True, 20, False, AlarmSource("chime"), "01:00")
 
 
-def _alarms(monkeypatch, network, listed: list[Alarm] | None = None) -> list[tuple]:
+def _alarms(
+    monkeypatch, network, listed: list[Alarm] | None = None, unreadable: list[str] | None = None
+) -> list[tuple]:
     """Stand soco_alarms in with recorders of (function, speaker IP, *arguments); alarms() gives
-    `listed`, save_alarm 7. Each first reads its speaker's uid, so an unplugged one fails."""
+    `listed`, and the ids `unreadable`, save_alarm 7. Each first reads its speaker's uid, so an
+    unplugged one fails."""
     calls = []
 
     def recorder(name, result):
@@ -2291,7 +2295,7 @@ def _alarms(monkeypatch, network, listed: list[Alarm] | None = None) -> list[tup
 
         return record
 
-    monkeypatch.setattr(soco_alarms, "alarms", recorder("alarms", listed or []))
+    monkeypatch.setattr(soco_alarms, "alarms", recorder("alarms", (listed or [], unreadable or [])))
     monkeypatch.setattr(soco_alarms, "save_alarm", recorder("save_alarm", 7))
     monkeypatch.setattr(soco_alarms, "delete_alarm", recorder("delete_alarm", None))
     return calls
@@ -2301,8 +2305,32 @@ def test_alarms_are_read_from_the_first_online_room(network, monkeypatch):
     gateway = _gateway(network, offline={LIVING})
     gateway.snapshot()
     calls = _alarms(monkeypatch, network, [ALARM])
-    assert gateway.alarms() == [ALARM]
+    assert gateway.alarms() == AlarmList((ALARM,), 0)
     assert calls == [("alarms", IP[DEN])]
+
+
+def test_alarms_the_hub_cannot_read_are_counted_and_logged_by_id_only_now_and_then(
+    network, monkeypatch, caplog
+):
+    clock = Clock()
+    gateway = _gateway(network, clock=clock)
+    gateway.snapshot()
+    _alarms(monkeypatch, network, [ALARM], ["4", "9"])
+    caplog.clear()
+    assert gateway.alarms() == AlarmList((ALARM,), 2)
+    logged = [(r.getMessage(), r.exc_info) for r in caplog.records if r.levelname == "WARNING"]
+    assert logged == [
+        ("alarm '4' is set in a way the hub can't read: it is not shown", None),
+        ("alarm '9' is set in a way the hub can't read: it is not shown", None),
+    ]
+    caplog.clear()
+    gateway.alarms()
+    clock.now += 599
+    gateway.alarms()
+    assert _warnings(caplog) == []
+    clock.now += 1
+    gateway.alarms()
+    assert len(_warnings(caplog)) == 2
 
 
 def test_alarms_come_from_the_next_room_if_one_fails(network, monkeypatch):
@@ -2310,7 +2338,7 @@ def test_alarms_come_from_the_next_room_if_one_fails(network, monkeypatch):
     gateway.snapshot()
     network[IP[LIVING]].online = False  # unplugged since the snapshot
     calls = _alarms(monkeypatch, network)
-    assert gateway.alarms() == []
+    assert gateway.alarms() == AlarmList(())
     assert calls == [("alarms", IP[DEN])]
 
 
@@ -2324,7 +2352,7 @@ def test_alarms_with_every_room_offline_try_one_and_name_it(network, monkeypatch
 
 
 def test_alarms_of_a_house_without_speakers_are_none(network):
-    assert SocoGateway(1401, list).alarms() == []
+    assert SocoGateway(1401, list).alarms() == AlarmList(())
 
 
 def test_an_alarm_is_saved_through_the_first_online_room_with_the_rooms_the_hub_knows(

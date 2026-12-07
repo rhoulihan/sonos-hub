@@ -46,6 +46,9 @@ const FAVORITES = [
 ]
 const STATIONS = [{ id: 3, name: 'Example FM', url: 'http://example.com/s', logo_url: null }]
 
+/** GET /api/alarms' reply: the alarms the hub can read, and how many it can't. */
+const listing = (alarms, unreadable = 0) => ({ alarms, unreadable })
+
 let target
 let component
 
@@ -105,7 +108,7 @@ beforeEach(() => {
   target = document.createElement('div')
   document.body.append(target)
   appToast.clear()
-  api.getAlarms.mockReset().mockResolvedValue([MORNING, WEEKEND])
+  api.getAlarms.mockReset().mockResolvedValue(listing([MORNING, WEEKEND]))
   api.addAlarm.mockReset().mockResolvedValue({ id: 3 })
   api.updateAlarm.mockReset().mockResolvedValue(null)
   api.deleteAlarm.mockReset().mockResolvedValue(null)
@@ -130,21 +133,37 @@ describe('the list', () => {
     expect(target.textContent).toContain('they go off even when the hub is off')
   })
 
+  test("alarms the hub can't read: the rest are listed, and a note says how many", async () => {
+    api.getAlarms.mockResolvedValue(listing([MORNING], 1))
+    await render()
+    expect(rows()).toHaveLength(1)
+    expect(target.textContent).toContain("1 alarm set in the Sonos app can't be shown here")
+    unmount(component)
+    api.getAlarms.mockResolvedValue(listing([], 2))
+    await render()
+    expect(target.textContent).toContain("2 alarms set in the Sonos app can't be shown here")
+    expect(target.textContent).not.toContain('No alarms yet')
+    unmount(component)
+    api.getAlarms.mockResolvedValue(listing([MORNING]))
+    await render()
+    expect(target.textContent).not.toContain("can't be shown here")
+  })
+
   test('an alarm whose room the hub does not know says so', async () => {
-    api.getAlarms.mockResolvedValue([{ ...MORNING, room_uuid: 'GONE' }])
+    api.getAlarms.mockResolvedValue(listing([{ ...MORNING, room_uuid: 'GONE' }]))
     await render()
     expect(text(rows()[0])).toContain('A room not found · Weekdays')
   })
 
   test('none yet: a hint; one the hub cannot read: why, and Try again', async () => {
-    api.getAlarms.mockResolvedValue([])
+    api.getAlarms.mockResolvedValue(listing([]))
     await render()
     expect(target.textContent).toContain('No alarms yet')
     unmount(component)
     api.getAlarms.mockRejectedValue(new ApiError(503, 'unreachable', 'Den'))
     await render()
     expect(target.textContent).toContain("Den isn't responding")
-    api.getAlarms.mockResolvedValue([MORNING])
+    api.getAlarms.mockResolvedValue(listing([MORNING]))
     click(button('Try again'))
     await settle()
     expect(rows()).toHaveLength(1)
@@ -181,7 +200,7 @@ describe('on and off', () => {
   test('an alarm deleted elsewhere: a toast says so, and the list is read again', async () => {
     api.updateAlarm.mockRejectedValue(new ApiError(404, 'unknown_item'))
     await render()
-    api.getAlarms.mockResolvedValue([WEEKEND])
+    api.getAlarms.mockResolvedValue(listing([WEEKEND]))
     click(on('07:00', 'Living Room'))
     await settle()
     expect(toast()).toBe('That alarm is gone: it was deleted elsewhere')
@@ -238,7 +257,7 @@ describe('adding', () => {
     choose(field('Plays for'), '')
     click(field('Include grouped rooms'))
     const added = { ...WEEKEND, id: 3, start: '06:15', days: ['MO', 'TU', 'WE', 'TH'] }
-    api.getAlarms.mockResolvedValue([added, MORNING, WEEKEND])
+    api.getAlarms.mockResolvedValue(listing([added, MORNING, WEEKEND]))
     await save()
     expect(api.addAlarm).toHaveBeenCalledWith({
       room_uuid: 'PAT',
@@ -385,7 +404,7 @@ describe('editing', () => {
 
   test('music set in the Sonos app is offered as it is, and kept', async () => {
     const podcast = { ...MORNING, source: { kind: 'other', id: null, title: 'A Podcast' } }
-    api.getAlarms.mockResolvedValue([podcast])
+    api.getAlarms.mockResolvedValue(listing([podcast]))
     await render()
     click(labelled('Edit the alarm at 07:00 in Living Room'))
     await settle()
@@ -398,7 +417,7 @@ describe('editing', () => {
   test('its own music is offered while the favorites are read, and its own length', async () => {
     const reply = deferred()
     api.getFavorites.mockReturnValue(reply.promise)
-    api.getAlarms.mockResolvedValue([{ ...MORNING, duration: '00:20' }])
+    api.getAlarms.mockResolvedValue(listing([{ ...MORNING, duration: '00:20' }]))
     await render()
     click(labelled('Edit the alarm at 07:00 in Living Room'))
     await settle()
@@ -412,7 +431,7 @@ describe('editing', () => {
   })
 
   test('a room the hub does not know is kept as a choice', async () => {
-    api.getAlarms.mockResolvedValue([{ ...MORNING, room_uuid: 'GONE' }])
+    api.getAlarms.mockResolvedValue(listing([{ ...MORNING, room_uuid: 'GONE' }]))
     await render()
     click(labelled('Edit the alarm at 07:00 in A room not found'))
     await settle()
@@ -443,7 +462,7 @@ describe('editing', () => {
     await render()
     click(labelled('Edit the alarm at 07:00 in Living Room'))
     await settle()
-    api.getAlarms.mockResolvedValue([WEEKEND])
+    api.getAlarms.mockResolvedValue(listing([WEEKEND]))
     await save()
     expect(toast()).toBe('That alarm is gone: it was deleted elsewhere')
     expect(form()).toBeNull()
@@ -476,7 +495,7 @@ describe('deleting', () => {
     click(labelled('Delete the alarm at 07:00 in Living Room'))
     expect(text(rows()[0])).toContain('Delete the alarm at 07:00 in Living Room?')
     expect(api.deleteAlarm).not.toHaveBeenCalled()
-    api.getAlarms.mockResolvedValue([WEEKEND])
+    api.getAlarms.mockResolvedValue(listing([WEEKEND]))
     click(button('Delete'))
     await settle()
     expect(api.deleteAlarm).toHaveBeenCalledWith(1)
@@ -488,7 +507,7 @@ describe('deleting', () => {
   test('an alarm that was gone already: a toast says so, and the list is read once', async () => {
     api.deleteAlarm.mockRejectedValue(new ApiError(404, 'unknown_item'))
     await render()
-    api.getAlarms.mockClear().mockResolvedValue([WEEKEND])
+    api.getAlarms.mockClear().mockResolvedValue(listing([WEEKEND]))
     click(labelled('Delete the alarm at 07:00 in Living Room'))
     click(button('Delete'))
     await settle()

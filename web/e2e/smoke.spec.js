@@ -669,7 +669,11 @@ test.describe('settings', () => {
     page,
     hub,
   }) => {
-    const alarms = () => hub.request('GET', '/api/alarms')
+    const alarms = async () => {
+      const reply = await hub.request('GET', '/api/alarms')
+      expect(reply.unreadable).toBe(0)
+      return reply.alarms
+    }
     await settings(page).click()
     const list = page.getByRole('list', { name: 'Alarms' })
     // The FAKE hub's placeholder alarms: a weekday favorite, and a weekend chime that is off.

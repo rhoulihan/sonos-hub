@@ -41,6 +41,7 @@ from sonos_hub.gateway import (
 from sonos_hub.log_limit import LimitedWarnings
 from sonos_hub.model import (
     Alarm,
+    AlarmList,
     Favorite,
     Group,
     LineIn,
@@ -659,8 +660,18 @@ class SocoGateway:
     # The household's alarms are on every speaker: any room will do. A change goes to one room
     # only, never to another after a failure: the first may have made it all the same.
 
-    def alarms(self) -> list[Alarm]:
-        return self._from_any_room(soco_alarms.alarms, [])
+    def alarms(self) -> AlarmList:
+        """SonosGateway.alarms. One the hub can't read is logged, by its id only (what else it
+        holds may be private), at most every so often."""
+        readable, unreadable = self._from_any_room(soco_alarms.alarms, ([], []))
+        for alarm_id in unreadable:
+            self._warnings.warning(
+                f"alarm {alarm_id!r}",
+                "unreadable",
+                "alarm %r is set in a way the hub can't read: it is not shown",
+                alarm_id,
+            )
+        return AlarmList(tuple(readable), len(unreadable))
 
     def save_alarm(self, alarm: Alarm) -> int:
         check_alarm(alarm)  # before any speaker is contacted

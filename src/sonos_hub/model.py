@@ -167,6 +167,15 @@ class Alarm(_ToDict):
 
 
 @dataclass(frozen=True)
+class AlarmList(_ToDict):
+    """The household's alarms the hub can read, by start then id, and how many more it can't
+    (set in the Sonos app in a way it doesn't know): those it neither shows nor changes."""
+
+    alarms: tuple[Alarm, ...]
+    unreadable: int = 0
+
+
+@dataclass(frozen=True)
 class RoomSettings(_ToDict):
     """A room's sound and speaker settings, as its speaker has them."""
 

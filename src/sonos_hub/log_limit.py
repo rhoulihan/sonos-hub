@@ -9,10 +9,11 @@ REPEAT_S = 600  # a warning already logged is logged again at most once per 10 m
 
 
 class LimitedWarnings:
-    """A logger's warnings about rooms, each (room, kind) logged rarely.
+    """A logger's warnings about rooms (or anything else, by name), each (room, kind) logged
+    rarely.
 
-    The first is logged with its exception's traceback; the same again at most once every
-    REPEAT_S seconds (by `clock`), without one.
+    The first is logged with its exception's traceback, if given one; the same again at most once
+    every REPEAT_S seconds (by `clock`), without one.
     """
 
     def __init__(self, logger: logging.Logger, clock: Callable[[], float] = time.monotonic) -> None:
@@ -22,7 +23,7 @@ class LimitedWarnings:
         self._last: dict[tuple[str, str], float] = {}  # (room, kind) -> when last logged
 
     def warning(
-        self, room: str, kind: str, message: str, *args: object, error: BaseException
+        self, room: str, kind: str, message: str, *args: object, error: BaseException | None = None
     ) -> None:
         now = self._clock()
         with self._lock:

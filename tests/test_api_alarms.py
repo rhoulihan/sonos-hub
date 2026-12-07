@@ -54,11 +54,17 @@ def _send(client, method: str, path: str, body: object):
 def _listed(client) -> list[dict]:
     r = client.get("/api/alarms")
     assert r.status_code == 200
-    return r.json()
+    return r.json()["alarms"]
 
 
 def test_the_alarms_as_the_speakers_have_them(client):
-    assert _listed(client) == SEEDED
+    r = client.get("/api/alarms")
+    assert (r.status_code, r.json()) == (200, {"alarms": SEEDED, "unreadable": 0})
+
+
+def test_alarms_the_hub_cannot_read_are_counted_and_the_rest_listed(client, fake):
+    fake.unreadable_alarms = 1
+    assert client.get("/api/alarms").json() == {"alarms": SEEDED, "unreadable": 1}
 
 
 def test_a_new_alarm_is_201_with_its_id_and_listed_as_saved(client, fake):

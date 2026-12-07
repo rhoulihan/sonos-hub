@@ -14,6 +14,7 @@ a radio stream what play_uri sends for it (soco_library.radio_source).
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable
+from typing import Any
 
 from soco import SoCo
 from soco.data_structures import DidlFavorite
@@ -86,17 +87,26 @@ def days_of(value: str) -> tuple[Day, ...]:
 # -- reading -----------------------------------------------------------------------------------
 
 
-def alarms(zone: SoCo) -> list[Alarm]:
-    """Every alarm of the household, by start then id. One the hub can't read makes the list
-    unreadable (SoCoException, or ET.ParseError): the speakers' format is fixed on S1, so that
-    is a reply gone wrong. The favorites are read only if an alarm may play one."""
-    listed = _list(zone)
+def alarms(zone: SoCo) -> tuple[list[Alarm], list[str]]:
+    """The household's alarms the hub can read, by start then id, and the IDs of those it can't
+    (set in a way it doesn't know), left out: one such alarm hides no other. A list that can't be
+    read at all is unreadable (SoCoException, or ET.ParseError). The favorites are read only if
+    an alarm may play one."""
     favorites = _Favorites(zone)
-    read = [_alarm(attributes, favorites) for attributes in listed]
-    return sorted(read, key=lambda alarm: (alarm.start, alarm.id))
+    read: list[Alarm] = []
+    unreadable: list[str] = []
+    for attributes in _list(zone):
+        try:
+            fields = _fields(attributes)
+        except SoCoException:
+            unreadable.append(attributes.get("ID", ""))
+            continue
+        read.append(Alarm(**fields, source=_source(attributes, favorites)))
+    return sorted(read, key=lambda alarm: (alarm.start, alarm.id)), unreadable
 
 
 def _list(zone: SoCo) -> list[Listed]:
+    """Each <Alarm> of the speakers' list, as its attributes."""
     reply = zone.alarmClock.ListAlarms([])
     value = reply.get("CurrentAlarmList") if isinstance(reply, dict) else None
     if not isinstance(value, str):  # SoCo gives True for a reply without values
@@ -104,13 +114,20 @@ def _list(zone: SoCo) -> list[Listed]:
     root = ET.fromstring(value)
     if root.tag != "Alarms":
         raise SoCoException(f"not an alarm list: <{root.tag}>")
-    listed = []
-    for element in root.iter("Alarm"):
-        missing = [name for name in _ATTRIBUTES if name not in element.attrib]
-        if missing:
-            raise SoCoException(f"alarm without {', '.join(missing)}")
-        listed.append(dict(element.attrib))
-    return listed
+    return [dict(element.attrib) for element in root.iter("Alarm")]
+
+
+def _readable(zone: SoCo, alarm_id: int) -> Listed:
+    """Alarm `alarm_id` as the speakers have it. UnknownItem if there is none, or none the hub
+    can read: one it doesn't show, it doesn't change."""
+    saved = next((a for a in _list(zone) if a.get("ID") == str(alarm_id)), None)
+    if saved is None:
+        raise UnknownItem(alarm_id)
+    try:
+        _fields(saved)
+    except SoCoException as e:
+        raise UnknownItem(alarm_id) from e
+    return saved
 
 
 class _Favorites:
@@ -126,22 +143,26 @@ class _Favorites:
         return self._read
 
 
-def _alarm(attributes: Listed, favorites: Callable[[], list[DidlFavorite]]) -> Alarm:
+def _fields(attributes: Listed) -> dict[str, Any]:
+    """Every field of the Alarm but its source, read from its attributes; SoCoException for one
+    missing or of a shape the hub doesn't know."""
+    missing = [name for name in _ATTRIBUTES if name not in attributes]
+    if missing:
+        raise SoCoException(f"alarm without {', '.join(missing)}")
     room = attributes["RoomUUID"]
     if not room:
         raise SoCoException("alarm without a room")
     duration = attributes["Duration"]
-    return Alarm(
-        id=_whole(attributes["ID"], "ID"),
-        room_uuid=room,
-        start=_hours_minutes(attributes["StartTime"]),
-        days=days_of(attributes["Recurrence"]),
-        enabled=_flag(attributes["Enabled"], "Enabled"),
-        volume=max(0, min(100, _whole(attributes["Volume"], "Volume"))),  # as SoCo takes it
-        include_linked=_flag(attributes["IncludeLinkedZones"], "IncludeLinkedZones"),
-        source=_source(attributes, favorites),
-        duration=_hours_minutes(duration) if duration else None,
-    )
+    return {
+        "id": _whole(attributes["ID"], "ID"),
+        "room_uuid": room,
+        "start": _hours_minutes(attributes["StartTime"]),
+        "days": days_of(attributes["Recurrence"]),
+        "enabled": _flag(attributes["Enabled"], "Enabled"),
+        "volume": max(0, min(100, _whole(attributes["Volume"], "Volume"))),  # as SoCo takes it
+        "include_linked": _flag(attributes["IncludeLinkedZones"], "IncludeLinkedZones"),
+        "duration": _hours_minutes(duration) if duration else None,
+    }
 
 
 def _source(attributes: Listed, favorites: Callable[[], list[DidlFavorite]]) -> AlarmSource:
@@ -205,11 +226,7 @@ def save_alarm(zone: SoCo, alarm: Alarm, rooms: Iterable[str]) -> int:
     and days, read as the hub reads them, and its music: the same URI, or an "other" source)
     goes back as they had it."""
     check_alarm(alarm)
-    saved = None
-    if alarm.id is not None:
-        saved = next((a for a in _list(zone) if a["ID"] == str(alarm.id)), None)
-        if saved is None:
-            raise UnknownItem(alarm.id)
+    saved = _readable(zone, alarm.id) if alarm.id is not None else None
     check_alarm_room(alarm, rooms, saved["RoomUUID"] if saved else None)
     uri, meta = _program(zone, alarm, saved)
     if saved is not None and saved["ProgramURI"] == uri:  # the same music: as they had it
@@ -237,10 +254,9 @@ def save_alarm(zone: SoCo, alarm: Alarm, rooms: Iterable[str]) -> int:
 
 
 def delete_alarm(zone: SoCo, alarm_id: int) -> None:
-    """SonosGateway.delete_alarm, through `zone`: an id no alarm has is UnknownItem, not the
-    speaker's fault."""
-    if not any(a["ID"] == str(alarm_id) for a in _list(zone)):
-        raise UnknownItem(alarm_id)
+    """SonosGateway.delete_alarm, through `zone`: an id no alarm the hub can read has is
+    UnknownItem, not the speaker's fault."""
+    _readable(zone, alarm_id)
     zone.alarmClock.DestroyAlarm([("ID", alarm_id)])
 
 

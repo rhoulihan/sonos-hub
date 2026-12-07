@@ -21,7 +21,9 @@ def gateway(live_gateway) -> SocoGateway:
 
 
 def test_every_alarm_is_listed_and_read(gateway):
-    alarms = gateway.alarms()
+    listing = gateway.alarms()
+    assert listing.unreadable == 0  # the hub reads every alarm these speakers have
+    alarms = listing.alarms
     assert all(isinstance(a, Alarm) for a in alarms)
     for alarm in alarms:
         check_alarm(alarm)  # in the shape the hub saves, so each can be sent back as it is
@@ -30,4 +32,4 @@ def test_every_alarm_is_listed_and_read(gateway):
     ip = next(room.ip for room in state.rooms.values() if room.online)
     listed = SoCo(ip).alarmClock.ListAlarms([])["CurrentAlarmList"]
     assert len(alarms) == len(ET.fromstring(listed).findall("Alarm"))
-    assert alarms == sorted(alarms, key=lambda a: (a.start, a.id))
+    assert list(alarms) == sorted(alarms, key=lambda a: (a.start, a.id))

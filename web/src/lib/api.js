@@ -124,9 +124,11 @@ export const playStation = (coord, id) => call('POST', path`/api/groups/${coord}
 // enabled, volume (0 to 100), include_linked, source, duration ('HH:MM', or null: until stopped)}.
 // Its source is {kind, id, title}: kind 'favorite' (id: a Sonos favorite's), 'station' (id: a
 // station's), 'chime', 'queue' (its room's own queue) or 'other' (set in the Sonos app; sent back,
-// the alarm keeps it). Adding one resolves to {id}. An alarm that is gone: 404 unknown_item; a room
-// or source the hub doesn't know: 422 on room_uuid or source; another alarm for that room at that
-// time: 409 not_supported.
+// the alarm keeps it). getAlarms resolves to {alarms, unreadable}: the alarms the hub can read, and
+// how many more it can't (set in the Sonos app in a way it doesn't know; never listed, so never
+// changed). Adding one resolves to {id}. An alarm that is gone (or unreadable): 404 unknown_item; a
+// room or source the hub doesn't know: 422 on room_uuid or source; another alarm for that room at
+// that time: 409 not_supported.
 export const getAlarms = () => call('GET', '/api/alarms')
 export const addAlarm = (alarm) => call('POST', '/api/alarms', alarm)
 export const updateAlarm = (id, alarm) => call('PUT', path`/api/alarms/${id}`, alarm)

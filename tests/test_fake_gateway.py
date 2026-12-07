@@ -16,7 +16,15 @@ from sonos_hub.gateway import (
     UnknownRoom,
     separated_name,
 )
-from sonos_hub.model import Alarm, AlarmSource, LineIn, QueueItem, RoomSettings, Separated
+from sonos_hub.model import (
+    Alarm,
+    AlarmList,
+    AlarmSource,
+    LineIn,
+    QueueItem,
+    RoomSettings,
+    Separated,
+)
 
 MIX, SONG = "spotify:playlist:EXAMPLEMIX", "spotify:track:EXAMPLETRACK"
 
@@ -951,7 +959,7 @@ def _alarm(**values) -> Alarm:
 
 
 def test_the_fake_home_has_two_placeholder_alarms():
-    assert FakeGateway().alarms() == [
+    assert FakeGateway().alarms().alarms == (
         Alarm(
             1,
             LIVING,
@@ -964,14 +972,21 @@ def test_the_fake_home_has_two_placeholder_alarms():
             "01:00",
         ),
         Alarm(2, PATIO, "08:30", ("SA", "SU"), False, 15, False, AlarmSource("chime"), "00:30"),
-    ]
+    )
+
+
+def test_alarms_the_hub_cannot_read_are_only_counted():
+    g = FakeGateway()
+    assert g.alarms().unreadable == 0
+    g.unreadable_alarms = 1  # as if one were set in the Sonos app in a way the hub can't read
+    assert g.alarms() == AlarmList(tuple(g.alarm_list.values()), 1)
 
 
 def test_a_new_alarm_gets_the_next_id_and_is_listed_by_time():
     g = FakeGateway()
     assert g.save_alarm(_alarm()) == 3
-    assert [a.id for a in g.alarms()] == [3, 1, 2]
-    assert g.alarms()[0] == _alarm(id=3)
+    assert [a.id for a in g.alarms().alarms] == [3, 1, 2]
+    assert g.alarms().alarms[0] == _alarm(id=3)
     assert g.calls[-1] == ("save_alarm", _alarm())
 
 
@@ -980,7 +995,7 @@ def test_a_favorite_is_saved_with_its_title_and_a_stream_as_given():
     g.save_alarm(_alarm(source=AlarmSource("favorite", "FV:2/2")))
     stream = AlarmSource("stream", uri="http://example.com/live", title="Example FM")
     g.save_alarm(_alarm(start="06:45", source=stream))
-    sources = {a.id: a.source for a in g.alarms()}
+    sources = {a.id: a.source for a in g.alarms().alarms}
     assert sources[3] == AlarmSource("favorite", "FV:2/2", title="Example Radio")
     assert sources[4] == stream
 
@@ -988,7 +1003,7 @@ def test_a_favorite_is_saved_with_its_title_and_a_stream_as_given():
 def test_a_changed_alarm_is_changed_in_place_and_other_keeps_its_source():
     g = FakeGateway()
     assert g.save_alarm(_alarm(id=1, room_uuid=LIVING, source=AlarmSource("other"))) == 1
-    (changed,) = (a for a in g.alarms() if a.id == 1)
+    (changed,) = (a for a in g.alarms().alarms if a.id == 1)
     assert changed == _alarm(
         id=1, room_uuid=LIVING, source=AlarmSource("favorite", "FV:2/1", title="Morning Jazz")
     )
@@ -1007,7 +1022,7 @@ def test_a_new_alarm_the_hub_cannot_save_is_refused_and_nothing_changes(change, 
     with pytest.raises(InvalidAlarm) as e:
         g.save_alarm(_alarm(**change))
     assert e.value.field == field
-    assert len(g.alarms()) == 2
+    assert len(g.alarms().alarms) == 2
 
 
 def test_an_alarm_may_keep_a_room_the_hub_does_not_know_but_not_move_to_one():
@@ -1039,7 +1054,7 @@ def test_changing_or_deleting_an_alarm_that_is_gone_is_an_unknown_item():
 def test_delete_alarm():
     g = FakeGateway()
     g.delete_alarm(1)
-    assert [a.id for a in g.alarms()] == [2]
+    assert [a.id for a in g.alarms().alarms] == [2]
     assert g.calls[-1] == ("delete_alarm", 1)
 
 
@@ -1047,7 +1062,7 @@ def test_an_alarm_out_of_shape_is_a_value_error():
     g = FakeGateway()
     with pytest.raises(ValueError):
         g.save_alarm(_alarm(volume=101))
-    assert len(g.alarms()) == 2
+    assert len(g.alarms().alarms) == 2
 
 
 def test_with_every_room_offline_the_alarms_name_the_first_room_asked():
@@ -1058,4 +1073,4 @@ def test_with_every_room_offline_the_alarms_name_the_first_room_asked():
             call()
         assert e.value.room_name == "Living Room"
     g.offline = {LIVING}
-    assert len(g.alarms()) == 2  # any room will do
+    assert len(g.alarms().alarms) == 2  # any room will do

@@ -75,7 +75,7 @@ class AlarmClock:
     a UPnP fault does; `reply` replaces ListAlarms' reply."""
 
     def __init__(self, *alarms: dict[str, str]) -> None:
-        self.alarms = {a["ID"]: dict(a) for a in alarms}
+        self.alarms = {a.get("ID", ""): dict(a) for a in alarms}
         self.next_id = 1 + max((int(i) for i in self.alarms if i.isdigit()), default=0)
         self.sent: list[tuple[str, list]] = []
         self.refuse: dict[str, Exception] = {}
@@ -150,6 +150,13 @@ def alarm(**values) -> Alarm:
     return Alarm(**fields)
 
 
+def readable(speaker: Speaker) -> list[Alarm]:
+    """The speaker's alarms as the hub reads them, none of them unreadable."""
+    alarms, unreadable = soco_alarms.alarms(speaker)
+    assert unreadable == []
+    return alarms
+
+
 def sent(speaker: Speaker) -> list[str]:
     """The AlarmClock actions sent, by name."""
     return [action for action, _ in speaker.alarmClock.sent]
@@ -222,7 +229,7 @@ def test_alarms_read_each_alarm_and_what_it_plays():
             "9", StartTime="21:00:00", ProgramURI=f"x-rincon-queue:{LIVING}#0", Recurrence="ONCE"
         ),
     )
-    assert soco_alarms.alarms(speaker) == [
+    assert readable(speaker) == [
         Alarm(4, LIVING, "06:30", WEEK[:5], True, 20, False, AlarmSource("chime"), None),
         Alarm(
             7,
@@ -246,7 +253,7 @@ def test_alarms_are_listed_by_time_then_id():
         listed("1", StartTime="09:00:00", RoomUUID=DEN),
         listed("2", StartTime="06:00:00"),
     )
-    assert [a.id for a in soco_alarms.alarms(speaker)] == [2, 1, 3]
+    assert [a.id for a in readable(speaker)] == [2, 1, 3]
 
 
 @pytest.mark.parametrize(
@@ -279,20 +286,20 @@ def test_alarms_are_listed_by_time_then_id():
 )
 def test_what_an_alarm_plays(uri, meta, source):
     speaker = Speaker(listed("1", ProgramURI=uri, ProgramMetaData=meta))
-    (read,) = soco_alarms.alarms(speaker)
+    (read,) = readable(speaker)
     assert read.source == source
 
 
 def test_favorites_are_read_only_when_an_alarm_plays_something_else_than_the_chime_or_queue():
     speaker = Speaker(listed("1"), listed("2", ProgramURI=f"x-rincon-queue:{LIVING}#0"))
-    soco_alarms.alarms(speaker)
+    readable(speaker)
     assert speaker.browsed == []
-    assert soco_alarms.alarms(Speaker()) == []
+    assert readable(Speaker()) == []
 
 
 def test_a_volume_out_of_range_is_taken_into_it():
     speaker = Speaker(listed("1", Volume="120"), listed("2", Volume="-4", StartTime="08:00:00"))
-    assert [a.volume for a in soco_alarms.alarms(speaker)] == [100, 0]
+    assert [a.volume for a in readable(speaker)] == [100, 0]
 
 
 @pytest.mark.parametrize(
@@ -309,18 +316,38 @@ def test_a_volume_out_of_range_is_taken_into_it():
         {"RoomUUID": ""},
     ],
 )
-def test_an_alarm_the_hub_cannot_read_makes_the_list_unreadable(change):
-    speaker = Speaker(listed("1"), listed("2", **change))
-    with pytest.raises(SoCoException):
-        soco_alarms.alarms(speaker)
+def test_an_alarm_the_hub_cannot_read_is_left_out_by_its_id_and_the_rest_are_read(change):
+    attributes = listed("2", **change)
+    speaker = Speaker(listed("1"), attributes, listed("3", StartTime="09:00:00"))
+    alarms, unreadable = soco_alarms.alarms(speaker)
+    assert [a.id for a in alarms] == [1, 3]
+    assert unreadable == [attributes["ID"]]
 
 
-@pytest.mark.parametrize("missing", ["StartTime", "PlayMode", "ProgramMetaData", "Volume"])
-def test_an_alarm_without_an_attribute_makes_the_list_unreadable(missing):
-    attributes = listed("1")
+@pytest.mark.parametrize("missing", ["ID", "StartTime", "PlayMode", "ProgramMetaData", "Volume"])
+def test_an_alarm_without_an_attribute_is_left_out(missing):
+    attributes = listed("2", StartTime="06:00:00")
     del attributes[missing]
-    with pytest.raises(SoCoException):
-        soco_alarms.alarms(Speaker(attributes))
+    alarms, unreadable = soco_alarms.alarms(Speaker(listed("1"), attributes))
+    assert [a.id for a in alarms] == [1]
+    assert unreadable == [attributes.get("ID", "")]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda speaker: soco_alarms.save_alarm(speaker, alarm(id=2, volume=5), ROOMS),
+        lambda speaker: soco_alarms.delete_alarm(speaker, 2),
+    ],
+    ids=["save", "delete"],
+)
+def test_an_alarm_the_hub_cannot_read_is_one_it_does_not_change(call):
+    # Not shown, so not offered: as if there were none, and nothing is sent.
+    speaker = Speaker(listed("1"), listed("2", Recurrence="SOMETIMES"))
+    with pytest.raises(UnknownItem):
+        call(speaker)
+    assert sent(speaker) == ["ListAlarms"]
+    assert speaker.browsed == []
 
 
 @pytest.mark.parametrize(
@@ -336,7 +363,7 @@ def test_an_alarm_list_that_cannot_be_read_is_unreadable(reply):
     speaker = Speaker()
     speaker.alarmClock.reply = reply
     with pytest.raises((SoCoException, ET.ParseError)):
-        soco_alarms.alarms(speaker)
+        readable(speaker)
 
 
 # -- saving ------------------------------------------------------------------------------------
@@ -361,7 +388,7 @@ def test_a_new_alarm_is_created_with_every_argument_and_reads_back_as_it_was_sav
             ("IncludeLinkedZones", "1"),
         ],
     )
-    assert next(a for a in soco_alarms.alarms(speaker) if a.id == 5) == Alarm(
+    assert next(a for a in readable(speaker) if a.id == 5) == Alarm(
         5,
         LIVING,
         "06:45",
@@ -379,7 +406,7 @@ def test_an_alarm_that_plays_until_stopped_is_sent_without_a_duration():
     soco_alarms.save_alarm(speaker, alarm(duration=None, enabled=False), ROOMS)
     args = dict(speaker.alarmClock.sent[-1][1])
     assert (args["Duration"], args["Enabled"]) == ("", "0")
-    assert soco_alarms.alarms(speaker)[0].duration is None
+    assert readable(speaker)[0].duration is None
 
 
 @pytest.mark.parametrize(
@@ -419,7 +446,7 @@ def test_each_source_is_sent_as_the_speakers_play_it_and_reads_back(source, uri,
     soco_alarms.save_alarm(speaker, alarm(room_uuid=DEN, source=source), ROOMS)
     args = dict(speaker.alarmClock.sent[-1][1])
     assert (args["ProgramURI"], args["ProgramMetaData"]) == (uri, meta)
-    assert soco_alarms.alarms(speaker)[0].source == reads
+    assert readable(speaker)[0].source == reads
 
 
 def test_a_new_alarm_reads_the_favorites_only_for_a_favorite():
@@ -465,7 +492,7 @@ def test_a_changed_alarm_is_updated_in_place_and_keeps_its_play_mode():
             ("IncludeLinkedZones", "0"),
         ],
     )
-    assert [a.id for a in soco_alarms.alarms(speaker)] == [4, 5]
+    assert [a.id for a in readable(speaker)] == [4, 5]
     assert speaker.alarmClock.alarms["5"] == listed("5", RoomUUID=DEN)
 
 
@@ -483,7 +510,7 @@ def test_what_a_change_leaves_as_it_was_is_sent_back_as_the_speaker_had_it():
             ProgramMetaData=podcast,
         )
     )
-    (before,) = soco_alarms.alarms(speaker)
+    (before,) = readable(speaker)
     change = alarm(id=4, source=AlarmSource("other"), enabled=False)  # and an hour long
     soco_alarms.save_alarm(speaker, change, ROOMS)
     args = dict(speaker.alarmClock.sent[-1][1])
@@ -492,7 +519,7 @@ def test_what_a_change_leaves_as_it_was_is_sent_back_as_the_speaker_had_it():
     assert (args["ProgramURI"], args["ProgramMetaData"]) == ("x-sonosapi-hls:EXAMPLE", podcast)
     assert args["Recurrence"] == "ON_0123456"
     assert args["Enabled"] == "0"
-    (after,) = soco_alarms.alarms(speaker)
+    (after,) = readable(speaker)
     assert after == Alarm(**(before.__dict__ | {"enabled": False, "duration": "01:00"}))
 
 
@@ -505,7 +532,7 @@ def test_a_change_keeps_a_duration_left_as_it_was_to_the_second():
 def test_the_same_music_keeps_the_metadata_the_speakers_had_for_it():
     # E.g. set in the Sonos app: the favorite's URI, with metadata of the app's own.
     speaker = Speaker(listed("4", ProgramURI=PLAYLIST_URI, ProgramMetaData="<app/>"))
-    (before,) = soco_alarms.alarms(speaker)
+    (before,) = readable(speaker)
     soco_alarms.save_alarm(speaker, replace(before, enabled=False), ROOMS)  # switched off
     args = dict(speaker.alarmClock.sent[-1][1])
     assert (args["ProgramURI"], args["ProgramMetaData"]) == (PLAYLIST_URI, "<app/>")
@@ -591,7 +618,7 @@ def test_delete_destroys_the_alarm_by_its_id():
     speaker = Speaker(listed("4"), listed("5", StartTime="08:00:00"))
     soco_alarms.delete_alarm(speaker, 4)
     assert speaker.alarmClock.sent[-1] == ("DestroyAlarm", [("ID", 4)])
-    assert [a.id for a in soco_alarms.alarms(speaker)] == [5]
+    assert [a.id for a in readable(speaker)] == [5]
 
 
 def test_deleting_an_alarm_that_is_gone_is_an_unknown_item_and_sends_nothing():

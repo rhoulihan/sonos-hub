@@ -32,6 +32,7 @@ from sonos_hub.gateway import (
 from sonos_hub.model import (
     WEEK,
     Alarm,
+    AlarmList,
     AlarmSource,
     Favorite,
     Group,
@@ -126,8 +127,8 @@ class FakeGateway:
     Two rooms paired become one, the left one: the right one's speaker is kept in `_partners`,
     under the left one's uuid, until the pair is separated, and is no room meanwhile.
 
-    The household's alarms are kept in `alarm_list`, by id; any room that isn't `offline` reads
-    and changes them. As the speakers do, it refuses a second alarm for one room at one start. They are no part of the house's state, so a change to them
+    The household's alarms are kept in `alarm_list`, by id, and `unreadable_alarms` counts those
+    a reading leaves out; any room that isn't `offline` reads and changes them. As the speakers do, it refuses a second alarm for one room at one start. They are no part of the house's state, so a change to them
     tells the listeners nothing.
     """
 
@@ -158,6 +159,7 @@ class FakeGateway:
         self._partners: dict[str, Room] = {}  # a stereo pair's uuid -> its right speaker
         self.alarm_list: dict[int, Alarm] = {a.id: a for a in _ALARMS if a.id is not None}
         self._next_alarm_id = 1 + max(self.alarm_list)
+        self.unreadable_alarms = 0  # alarms set in a way the hub can't read: only counted
         self._listeners: list[Callable[[], None]] = []
         self._lock = threading.RLock()
         self._clock = clock
@@ -423,10 +425,11 @@ class FakeGateway:
 
     # -- alarms ------------------------------------------------------------
 
-    def alarms(self) -> list[Alarm]:
+    def alarms(self) -> AlarmList:
         with self._lock:
             self._any_room()
-            return sorted(self.alarm_list.values(), key=lambda a: (a.start, a.id))
+            listed = sorted(self.alarm_list.values(), key=lambda a: (a.start, a.id))
+            return AlarmList(tuple(listed), self.unreadable_alarms)
 
     def save_alarm(self, alarm: Alarm) -> int:
         check_alarm(alarm)

@@ -714,12 +714,16 @@ def create_app(
     # stopped or waited for.
 
     @app.get("/api/alarms")
-    async def alarms() -> list[dict[str, Any]]:
-        """Every alarm, as the speakers have it now. One that plays a hub station's stream shows
-        as that station; one whose station is gone, as "other"."""
+    async def alarms() -> dict[str, Any]:
+        """{alarms, unreadable}: every alarm the hub can read, as the speakers have it now, and
+        how many it can't (left out; PUT and DELETE take one for an unknown id). One that plays
+        a hub station's stream shows as that station; one whose station is gone, as "other"."""
         found = await call(gateway.alarms)
         stations = await run_in_threadpool(store.stations)
-        return [_alarm_json(alarm, stations) for alarm in found]
+        return {
+            "alarms": [_alarm_json(alarm, stations) for alarm in found.alarms],
+            "unreadable": found.unreadable,
+        }
 
     @app.post("/api/alarms", status_code=201)
     async def add_alarm(body: AlarmBody) -> dict[str, int]:

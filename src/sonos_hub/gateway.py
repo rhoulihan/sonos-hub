@@ -7,6 +7,7 @@ from typing import Any, Literal, Protocol, get_args, runtime_checkable
 from sonos_hub.model import (
     WEEK,
     Alarm,
+    AlarmList,
     AlarmSourceKind,
     Favorite,
     QueueItem,
@@ -419,9 +420,11 @@ class SonosGateway(Protocol):
         one by one, and the ones sent before a failure stay.
         """
 
-    def alarms(self) -> list[Alarm]:
+    def alarms(self) -> AlarmList:
         """The household's Sonos alarms, read now from any room that answers (every speaker has
-        the list), by start then id. The hub keeps no copy: the Sonos app shows the same ones."""
+        the list), by start then id. The hub keeps no copy: the Sonos app shows the same ones.
+        One set in a way the hub can't read is left out and counted, so it hides no other; save
+        and delete take it for an unknown id (UnknownItem)."""
 
     def save_alarm(self, alarm: Alarm) -> int:
         """Create `alarm` on the speakers (its id None), or change alarm `alarm.id` to it; its id.

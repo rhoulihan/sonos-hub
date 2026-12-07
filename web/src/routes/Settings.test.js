@@ -71,7 +71,7 @@ beforeEach(() => {
   api.addStation.mockReset().mockImplementation(async (s) => ({ id: 3, ...s }))
   api.updateStation.mockReset().mockImplementation(async (id, s) => ({ id, ...s }))
   api.deleteStation.mockReset().mockResolvedValue(null)
-  api.getAlarms.mockReset().mockResolvedValue([]) // Alarms.test.js has them
+  api.getAlarms.mockReset().mockResolvedValue({ alarms: [], unreadable: 0 }) // see Alarms.test.js
   api.getSpotifyStatus.mockReset().mockResolvedValue({
     configured: true,
     connected: false,

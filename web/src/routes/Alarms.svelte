@@ -2,7 +2,9 @@
   // Settings › Alarms: the household's Sonos alarms. The speakers keep them, and they go off even
   // when the hub is off; the hub keeps no copy, so they are read each time the page opens, and the
   // Sonos app shows the same ones. Each has a switch (on or off, sent at once), Edit, which opens
-  // the form with it, and Delete, once confirmed. Add alarm opens the form for a new one.
+  // the form with it, and Delete, once confirmed. Add alarm opens the form for a new one. One set
+  // in the Sonos app in a way the hub can't read is not listed, so it can't be changed here: a
+  // note says how many there are.
   //
   // The form's music is the Sonos chime, the room's own queue, a Sonos Favorite or one of the
   // hub's radio stations; the favorites and stations are read as it opens. An alarm's own music is
@@ -23,7 +25,7 @@
   } from '../lib/alarms.js'
   import * as api from '../lib/api.js'
   import { ApiError } from '../lib/api.js'
-  import { errorText, invalidFields } from '../lib/format.js'
+  import { errorText, invalidFields, plural } from '../lib/format.js'
   import { roomsByName } from '../lib/groups.js'
   import { trackMounted } from '../lib/mounted.js'
   import { toast } from '../lib/toast.svelte.js'
@@ -50,6 +52,7 @@
   const rooms = $derived(live.state ? roomsByName(live.state) : [])
 
   let alarms = $state(null) // as the speakers have them; null until read
+  let unreadable = $state(0) // how many more the hub can't read: neither shown nor changed
   let failed = $state('') // why they could not be read
   let pending = $state({}) // alarm id -> true while its switch's change is sent
 
@@ -70,7 +73,9 @@
 
   async function load() {
     try {
-      alarms = await api.getAlarms()
+      const reply = await api.getAlarms()
+      alarms = reply.alarms
+      unreadable = reply.unreadable
       failed = ''
     } catch (error) {
       alarms = null
@@ -290,7 +295,7 @@
 {:else if !alarms}
   <p class="hint">Loading…</p>
 {:else if alarms.length === 0}
-  <p class="hint">No alarms yet.</p>
+  {#if !unreadable}<p class="hint">No alarms yet.</p>{/if}
 {:else}
   <ul class="alarms" aria-labelledby="alarms-heading">
     {#each alarms as alarm (alarm.id)}
@@ -337,6 +342,9 @@
       </li>
     {/each}
   </ul>
+{/if}
+{#if alarms && unreadable}
+  <p class="hint">{plural(unreadable, 'alarm')} set in the Sonos app can't be shown here.</p>
 {/if}
 
 {#if form}
