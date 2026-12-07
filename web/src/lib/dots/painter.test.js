@@ -108,6 +108,19 @@ describe('with a 2D context', () => {
     expect(p.paint(buf)).toBe(true)
   })
 
+  test('a resize to the same columns, pitch and pixel ratio changes nothing', () => {
+    const { p, canvas } = painter(360, 2)
+    const buf = createBuffer(p.cols, DOT_ROWS)
+    expect(p.paint(buf)).toBe(true)
+    const calls = HTMLCanvasElement.prototype.getContext.mock.calls.length
+    p.resize(360, 2)
+    expect(p.paint(buf)).toBe(false) // not cleared, so nothing to paint again
+    expect(HTMLCanvasElement.prototype.getContext.mock.calls.length).toBe(calls) // no new sprites
+    expect(canvas.width).toBe(720)
+    p.resize(360, 3) // another pixel ratio: sized again
+    expect(canvas.width).toBe(1080)
+  })
+
   test('a resize paints afresh, and a buffer of the wrong width is not painted', () => {
     const { p } = painter(360)
     const buf = createBuffer(128, DOT_ROWS)

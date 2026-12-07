@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { beatPulse, tapTempo, trackPosition } from './beat.js'
+import { beatPulse, tapTempo, tapTimeMs, trackPosition } from './beat.js'
 
 describe('trackPosition', () => {
   const playing = { transport: 'PLAYING', position_s: 10, position_at: 1000, duration_s: 300 }
@@ -117,5 +117,20 @@ describe('tapTempo', () => {
 
   test('taps in any order', () => {
     expect(tapTempo([1500, 0, 1000, 500])).toEqual({ bpm: 120, lastTapMs: 1500 })
+  })
+})
+
+describe('tapTimeMs: when a tap happened, by its event', () => {
+  const ORIGIN = 1_765_000_000_000
+
+  test('the time origin plus the event time stamp, when that is about now', () => {
+    expect(tapTimeMs(1500, ORIGIN, ORIGIN + 1600)).toBe(ORIGIN + 1500)
+  })
+
+  test("now, when the stamp isn't a time near now (none, or one on another clock)", () => {
+    expect(tapTimeMs(undefined, ORIGIN, ORIGIN + 5)).toBe(ORIGIN + 5)
+    expect(tapTimeMs(1500, undefined, 42)).toBe(42)
+    expect(tapTimeMs(ORIGIN, ORIGIN, ORIGIN + 5)).toBe(ORIGIN + 5) // an epoch stamp
+    expect(tapTimeMs(1500, ORIGIN, ORIGIN + 60000)).toBe(ORIGIN + 60000)
   })
 })

@@ -69,6 +69,14 @@ describe('Key', () => {
     expect(button().getAttribute('aria-current')).toBe('page')
   })
 
+  test('label, when given, is its aria-label: a name for a terse legend', () => {
+    render(Key, { children: snippet('<span>DISP</span>') })
+    expect(button().hasAttribute('aria-label')).toBe(false)
+    unmount(component)
+    render(Key, { label: 'Display mode', children: snippet('<span>DISP</span>') })
+    expect(button().getAttribute('aria-label')).toBe('Display mode')
+  })
+
   test('no LED unless led is given', () => {
     render(Key, { lit: true })
     expect(button().querySelector('.led')).toBeNull()

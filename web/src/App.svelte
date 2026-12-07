@@ -4,7 +4,7 @@
   // from 900 px wide. MUSIC and QUEUE open the group the display shows.
   import { onDestroy, tick } from 'svelte'
   import Key from './kit/Key.svelte'
-  import { shownGroup } from './lib/focus.js'
+  import { shownFocus } from './lib/focus.js'
   import { focus } from './lib/focus.svelte.js'
   import { createLive } from './lib/live.svelte.js'
   import { parseRoute } from './lib/route.js'
@@ -30,8 +30,9 @@
   const KEYS = { pick: 'music', queue: 'queue', settings: 'setup' }
   const selected = $derived(KEYS[route.name] ?? 'rooms')
 
-  const shown = $derived(
-    shownGroup({
+  // The group the display shows, and whether it is pinned there (by the page or a touch).
+  const showing = $derived(
+    shownFocus({
       groups: live.state?.groups,
       routeCoord: route.coord ?? null,
       touched: focus.touched,
@@ -39,6 +40,7 @@
       isTV: focus.isTV,
     }),
   )
+  const shown = $derived(showing.coord)
 
   let main
 
@@ -58,7 +60,7 @@
 <svelte:window onhashchange={navigate} />
 
 <div class="shell">
-  <Display {live} {shown} />
+  <Display {live} {shown} pinned={showing.pinned} />
 
   <main bind:this={main}>
     <!-- Keyed: another group's page is a new page, read afresh (e.g. its queue). -->

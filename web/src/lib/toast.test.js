@@ -83,12 +83,44 @@ describe('the queue', () => {
     ])
   })
 
-  test('each message starts a new one: the same text twice shows twice', () => {
+  test('the same message as the one shown is dropped', () => {
     toast.show('again')
     const first = toast.message
     toast.show('again')
+    expect(toast.message).toBe(first)
+    vi.advanceTimersByTime(4000)
+    expect(toast.text).toBe('')
+  })
+
+  test('the same message as the last one waiting is dropped', () => {
+    toast.show('shown')
+    toast.show('again')
+    toast.show('again')
     vi.advanceTimersByTime(4000)
     expect(toast.text).toBe('again')
+    vi.advanceTimersByTime(4000)
+    expect(toast.text).toBe('')
+  })
+
+  test('the same text again after another, or as another kind, is kept', () => {
+    toast.show('one')
+    toast.show('two')
+    vi.advanceTimersByTime(4000) // 'two' is shown
+    toast.show('one')
+    toast.show('one', 'error')
+    const seen = [toast.text]
+    for (let i = 0; i < 2; i++) {
+      vi.advanceTimersByTime(4000)
+      seen.push(`${toast.text}:${toast.kind}`)
+    }
+    expect(seen).toEqual(['two', 'one:notice', 'one:error'])
+  })
+
+  test('each message shown is a new one', () => {
+    toast.show('one')
+    const first = toast.message
+    vi.advanceTimersByTime(4000)
+    toast.show('one')
     expect(toast.message).not.toBe(first)
   })
 })

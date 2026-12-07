@@ -40,6 +40,7 @@ export function createPainter(canvas, { color = '#ffb22e', well = '#050302' } = 
   let cols = 0
   let pitch = 0 // device px a dot
   let cssPitch = 0
+  let ratio = 0 // the device pixel ratio sized for
   let base = null // the dark dots
   let sprites = []
   let shown = null // the levels painted last; null: paint the next buffer whatever it holds
@@ -96,10 +97,15 @@ export function createPainter(canvas, { color = '#ffb22e', well = '#050302' } = 
     get pitch() {
       return cssPitch
     },
-    /** Size the canvas for a display `cssWidth` CSS px wide, at `dpr` device px a CSS px. */
+    /**
+     * Size the canvas for a display `cssWidth` CSS px wide, at `dpr` device px a CSS px. The same
+     * columns, pitch and pixel ratio as now change nothing (sizing clears the canvas).
+     */
     resize(cssWidth, dpr = 1) {
-      cols = dotCols(cssWidth)
       const w = Math.max(1, Math.round(cssWidth * dpr))
+      if (dotCols(cssWidth) === cols && w === canvas.width && dpr === ratio) return
+      ratio = dpr
+      cols = dotCols(cssWidth)
       pitch = w / cols
       cssPitch = cssWidth / cols
       const h = Math.round(pitch * DOT_ROWS)

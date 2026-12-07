@@ -7,6 +7,7 @@ import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
 import { MODE_KEY, display } from '../lib/display.svelte.js'
 import { loadArt } from '../lib/dots/art.js'
+import { focus } from '../lib/focus.svelte.js'
 import * as frames from '../lib/dots/frames.js'
 import { toast } from '../lib/toast.svelte.js'
 import Display from './Display.svelte'
@@ -74,9 +75,9 @@ const steps = (n, ms = 50) => {
   for (let i = 0; i < n; i++) step(ms)
 }
 
-function render({ state = home(), shown = null } = {}) {
-  live = fakeLive(state)
-  props = reactive({ live, shown })
+function render({ state = home(), shown = null, pinned = false, sentAt = null } = {}) {
+  live = fakeLive(state, { sentAt })
+  props = reactive({ live, shown, pinned })
   component = mount(Display, { target, props })
   flushSync()
 }
@@ -84,6 +85,7 @@ function render({ state = home(), shown = null } = {}) {
 const keyNamed = (name) =>
   [...target.querySelectorAll('button')].find((b) => b.textContent.trim() === name)
 const statusRegion = () => target.querySelector('[role=status][aria-live=polite]')
+const mirror = () => target.querySelector('.mirror')
 const alertRegion = () => target.querySelector('[role=alert]')
 const root = () => target.querySelector('.display')
 const lastCall = (fn) => fn.mock.calls[fn.mock.calls.length - 1]
@@ -125,6 +127,8 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
   delete document.hidden
+  focus.isTV = false
+  document.documentElement.style.removeProperty('--display-height')
 })
 
 describe('in jsdom (no 2D context)', () => {
@@ -285,6 +289,35 @@ describe('spectrum', () => {
   })
 })
 
+describe('spectrum, more', () => {
+  test('another group on the same track URI drops the bars too', () => {
+    display.cycle()
+    const state = playingHome()
+    state.groups[0] = { ...state.groups[1], coordinator_uuid: 'PAT', room_uuids: ['PAT'] }
+    render({ state, shown: 'LR' })
+    steps(3)
+    props.shown = 'PAT'
+    flushSync()
+    step()
+    expect(lastCall(frames.spectrumFrame)[3]).toBe(null)
+  })
+
+  test('reduced motion: the still bars are worked out once, not every frame', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addListener() {}, removeListener() {} }))
+    display.cycle()
+    render({ state: playingHome(), shown: 'LR' })
+    step()
+    const once = frames.spectrumFrame.mock.calls.length
+    expect(once).toBeGreaterThan(0)
+    steps(10)
+    expect(frames.spectrumFrame.mock.calls.length).toBe(once)
+    live.set(playingHome({ bpm: 90 })) // another tempo: worked out again
+    flushSync()
+    step()
+    expect(frames.spectrumFrame.mock.calls.length).toBeGreaterThan(once)
+  })
+})
+
 describe('frame rate', () => {
   test('at most 20 frames a second on a 60 Hz screen', () => {
     render()
@@ -302,6 +335,16 @@ describe('frame rate', () => {
     steps(144, 1000 / 144)
     expect(frames.reelsFrame.mock.calls.length).toBeLessThanOrEqual(20)
     expect(frames.reelsFrame.mock.calls.length).toBeGreaterThanOrEqual(19)
+  })
+
+  test('10 frames a second on the TV', () => {
+    focus.isTV = true
+    render()
+    vi.setSystemTime(T0 - (T0 % 540000))
+    frames.reelsFrame.mockClear()
+    steps(60, 1000 / 60)
+    expect(frames.reelsFrame.mock.calls.length).toBeLessThanOrEqual(10)
+    expect(frames.reelsFrame.mock.calls.length).toBeGreaterThanOrEqual(9)
   })
 
   test('stops while the page is hidden, and resumes when it is back (Review Focus 4)', () => {
@@ -323,6 +366,24 @@ describe('frame rate', () => {
     expect(queued.size).toBe(0)
   })
 
+  test('a change to reduced motion while open is followed', () => {
+    let changed
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addListener: (listener) => (changed = listener),
+      removeListener() {},
+    }))
+    render({ state: playingHome(), shown: 'LR' })
+    steps(3)
+    expect(lastCall(frames.nowPlayingFrame)[2]).toBeGreaterThan(0)
+    changed({ matches: true })
+    steps(2)
+    expect(lastCall(frames.nowPlayingFrame)[2]).toBe(0)
+    changed({ matches: false })
+    steps(2)
+    expect(lastCall(frames.nowPlayingFrame)[2]).toBeGreaterThan(0)
+  })
+
   test('reduced motion: still frames (time stands at 0)', () => {
     vi.stubGlobal('matchMedia', (query) => ({
       matches: query.includes('reduce'),
@@ -335,42 +396,158 @@ describe('frame rate', () => {
   })
 })
 
-describe('the live regions', () => {
-  test('say what the shown group plays', () => {
+describe('sizing', () => {
+  test('sized at once, then a burst of resizes settles for 100 ms; scroll padding follows', () => {
+    let width = 360
+    let height = 150
+    let resized
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback) {
+          resized = callback
+        }
+        observe() {}
+        disconnect() {}
+      },
+    )
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(() => width)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => height)
+    render()
+    const canvas = target.querySelector('canvas')
+    const padding = () => document.documentElement.style.getPropertyValue('--display-height')
+    expect(canvas.width).toBe(360)
+    expect(padding()).toBe('150px')
+    width = 1280
+    height = 210
+    resized([])
+    vi.advanceTimersByTime(60)
+    resized([])
+    expect(padding()).toBe('210px') // measured at once
+    vi.advanceTimersByTime(99)
+    expect(canvas.width).toBe(360) // still settling
+    vi.advanceTimersByTime(1)
+    expect(canvas.width).toBe(1280)
+    unmount(component)
+    component = null
+    expect(padding()).toBe('')
+  })
+})
+
+describe('the mirror: what the dots show, always there as text (not live)', () => {
+  test('the group: now playing', () => {
     render({ state: playingHome(), shown: 'LR' })
-    expect(statusRegion().textContent).toBe(
+    expect(mirror().textContent).toBe(
       'Now playing: Example Song by Demo Artist in Living Room + Den + Kitchen',
     )
-    expect(alertRegion().textContent).toBe('')
+    expect(mirror().getAttribute('role')).toBe(null)
+    expect(mirror().hasAttribute('aria-live')).toBe(false)
   })
 
-  test('a paused group, and a station with no song title', () => {
+  test('a paused group, a station with no song title, a group playing nothing', () => {
     const radio = track({ station: 'Example FM' })
     render({ state: playingHome({ transport: 'PAUSED_PLAYBACK', track: radio }), shown: 'LR' })
-    expect(statusRegion().textContent).toBe('Paused: Example FM in Living Room + Den + Kitchen')
+    expect(mirror().textContent).toBe('Paused: Example FM in Living Room + Den + Kitchen')
+    props.shown = 'PAT'
+    flushSync()
+    expect(mirror().textContent).toBe('Nothing playing in Patio')
   })
 
-  test('nothing shown, nothing said', () => {
+  test('a message, a form, a readout and context lines', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    display.setContext(['SOURCE: SPOTIFY', 'TO ▶ KITCHEN'])
+    flushSync()
+    expect(mirror().textContent).toBe('SOURCE: SPOTIFY. TO ▶ KITCHEN')
+    display.showValue({ label: 'DEN · BASS', value: 2, min: -10, max: 10, text: '+2' })
+    flushSync()
+    expect(mirror().textContent).toBe('DEN · BASS: +2')
+    toast.report(new ApiError(503, 'unreachable', 'Patio'))
+    flushSync()
+    expect(mirror().textContent).toBe("Patio isn't responding")
+    display.openForm({ title: 'RENAME PATIO', value: 'Patio' })
+    flushSync()
+    expect(mirror().textContent).toBe('RENAME PATIO')
+  })
+
+  test('nothing shown: empty', () => {
     render({ state: playingHome() })
+    expect(mirror().textContent).toBe('')
+  })
+})
+
+describe('the status region: news only', () => {
+  const pinnedLR = () => render({ state: playingHome(), shown: 'LR', pinned: true })
+  const newSong = (extra = {}) =>
+    playingHome({ track: { ...SONG, uri: 'x-sonos-spotify:new', title: 'New Song' }, ...extra })
+
+  test('says nothing of what is already playing when the page opens', () => {
+    pinnedLR()
     expect(statusRegion().textContent).toBe('')
   })
 
-  test('a notice is said politely, then now playing again', () => {
-    render({ state: playingHome(), shown: 'LR' })
+  test('a notice is said; its expiry says nothing more', () => {
+    pinnedLR()
     toast.show("Added to Patio's queue")
     flushSync()
     expect(statusRegion().textContent).toBe("Added to Patio's queue")
+    const said = statusRegion().firstElementChild
     vi.advanceTimersByTime(4000)
     flushSync()
-    expect(statusRegion().textContent).toMatch(/^Now playing: /)
+    expect(statusRegion().textContent).toBe("Added to Patio's queue")
+    expect(statusRegion().firstElementChild).toBe(said) // untouched: nothing new to announce
   })
 
-  test('an error is an alert', () => {
-    render({ state: playingHome(), shown: 'LR' })
+  test('a track change on a group shown by the route or a touch is said', () => {
+    pinnedLR()
+    live.set(newSong())
+    flushSync()
+    expect(statusRegion().textContent).toBe(
+      'Now playing: New Song by Demo Artist in Living Room + Den + Kitchen',
+    )
+  })
+
+  test('so is a transport change', () => {
+    pinnedLR()
+    live.set(playingHome({ transport: 'PAUSED_PLAYBACK' }))
+    flushSync()
+    expect(statusRegion().textContent).toMatch(/^Paused: Example Song/)
+  })
+
+  test('a rotation tick to another group says nothing', () => {
+    const both = playingHome()
+    both.groups[0] = { ...both.groups[0], transport: 'PLAYING', track: track({ title: 'Other' }) }
+    render({ state: both, shown: 'LR' })
+    props.shown = 'PAT' // its turn
+    flushSync()
+    props.shown = 'LR'
+    flushSync()
+    expect(statusRegion().textContent).toBe('')
+    expect(mirror().textContent).toMatch(/^Now playing: Example Song/)
+  })
+
+  test('a track change on a group shown by its turn in the rotation says nothing', () => {
+    render({ state: playingHome(), shown: 'LR', pinned: false })
+    live.set(newSong())
+    flushSync()
+    expect(statusRegion().textContent).toBe('')
+  })
+
+  test('a group becoming pinned is not news; its next change is', () => {
+    render({ state: playingHome(), shown: 'LR', pinned: false })
+    props.pinned = true
+    flushSync()
+    expect(statusRegion().textContent).toBe('')
+    live.set(newSong())
+    flushSync()
+    expect(statusRegion().textContent).toMatch(/^Now playing: New Song/)
+  })
+
+  test('an error is an alert, not a status', () => {
+    pinnedLR()
     toast.report(new ApiError(503, 'unreachable', 'Patio'))
     flushSync()
     expect(alertRegion().textContent).toBe("Patio isn't responding")
-    expect(statusRegion().textContent).toMatch(/^Now playing: /)
+    expect(statusRegion().textContent).toBe('')
   })
 
   test('reconnecting says so', () => {
@@ -394,6 +571,32 @@ describe('DISP and taps on the screen', () => {
     flushSync()
     expect(root().dataset.mode).toBe('now')
     expect(localStorage.getItem(MODE_KEY)).toBe('now')
+  })
+
+  test('DISP and TAP have spoken names', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    expect(keyNamed('Disp').getAttribute('aria-label')).toBe('Display mode')
+    expect(keyNamed('Tap').getAttribute('aria-label')).toBe('Tap tempo')
+  })
+
+  test('a tap on the screen off the group (idle, notice, readout, context) does nothing', () => {
+    render({ state: playingHome() })
+    const screen = target.querySelector('.screen')
+    screen.click() // idle
+    props.shown = 'LR'
+    toast.show('Saved')
+    flushSync()
+    screen.click()
+    toast.clear()
+    display.showValue({ label: 'TAP TEMPO', text: '120' })
+    flushSync()
+    screen.click()
+    display.reset()
+    display.setContext(['SOURCE: SPOTIFY'])
+    flushSync()
+    screen.click()
+    expect(display.mode).toBe('now')
+    expect(toast.text).toBe('')
   })
 
   test('a tap on the screen cycles too', () => {
@@ -435,6 +638,30 @@ describe('TAP', () => {
     expect(api.tapBeat).toHaveBeenCalledWith('LR', 120, 11.5)
     flushSync()
     expect(display.value).toMatchObject({ label: 'TAP TEMPO', text: '120' })
+  })
+
+  test("the beat position counts the age of the hub's reading (sentAt)", () => {
+    // position_s 10 read at hub time 1000, sent at 1002: 12 s at receipt, 13.5 s 1.5 s later.
+    render({ state: playingHome(), shown: 'LR', sentAt: 1002 })
+    for (let i = 0; i < 4; i++) {
+      if (i) vi.advanceTimersByTime(500)
+      keyNamed('Tap').click()
+    }
+    expect(api.tapBeat).toHaveBeenCalledWith('LR', 120, 13.5)
+  })
+
+  test("a tap's time is its event's, not when its handler ran", () => {
+    render({ state: playingHome(), shown: 'LR' })
+    const tap = keyNamed('Tap')
+    const now = Date.now()
+    for (let i = 0; i < 4; i++) {
+      const event = new MouseEvent('click', { bubbles: true })
+      // 500 ms apart by the events, though no time passes for the handler.
+      const at = now - 1500 + 500 * i
+      Object.defineProperty(event, 'timeStamp', { value: at - performance.timeOrigin })
+      tap.dispatchEvent(event)
+    }
+    expect(api.tapBeat).toHaveBeenCalledWith('LR', 120, 10)
   })
 
   test('three taps send nothing', () => {
@@ -517,6 +744,26 @@ describe('a form in the display', () => {
     expect(onSave).toHaveBeenLastCalledWith('Garden')
     keyNamed('Save').click()
     expect(onSave).toHaveBeenCalledTimes(2)
+  })
+
+  test('Enter and Escape while an IME is composing are left to the IME', () => {
+    const onSave = vi.fn()
+    const onCancel = vi.fn()
+    render()
+    display.openForm({ title: 'RENAME PATIO', value: 'Patio', onSave, onCancel })
+    flushSync()
+    for (const name of ['Enter', 'Escape']) {
+      entry().dispatchEvent(
+        new KeyboardEvent('keydown', { key: name, isComposing: true, bubbles: true }),
+      )
+      const legacy = new KeyboardEvent('keydown', { key: name, bubbles: true })
+      Object.defineProperty(legacy, 'keyCode', { value: 229 })
+      entry().dispatchEvent(legacy)
+    }
+    flushSync()
+    expect(onSave).not.toHaveBeenCalled()
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(display.form).not.toBe(null)
   })
 
   test('CANCEL and Escape close it and tell onCancel; focus goes back', () => {

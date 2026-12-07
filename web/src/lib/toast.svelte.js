@@ -4,7 +4,8 @@
  * gone: "Patio isn't responding" is still news. `toast.report` and `toast.show` can be passed
  * around as callbacks.
  *
- * They queue in order, at most 5 waiting (a sixth drops the oldest waiting).
+ * They queue in order, at most 5 waiting (a sixth drops the oldest waiting); one the same as the
+ * message shown or the last one waiting is dropped.
  * - A notice holds max(4 s, 3 s for each 60 characters begun), then the next one shows.
  * - An error holds until dismissed (a tap on the display, or DISP), or for the same time when
  *   others are waiting; one that has held its time gives way at once to a newer message.
@@ -35,8 +36,14 @@ function heldItsTime() {
   if (current.kind !== 'error' || waiting.length) next()
 }
 
-/** Queue `text` as a message; `kind` 'notice' (the default) or 'error'. */
+const same = (a, text, kind) => a?.text === text && a.kind === kind
+
+/**
+ * Queue `text` as a message; `kind` 'notice' (the default) or 'error'. The same message as the
+ * one shown, or as the last one waiting, is dropped: a repeated failure is said once.
+ */
 function show(text, kind = 'notice') {
+  if (same(current, text, kind) || same(waiting[waiting.length - 1], text, kind)) return
   waiting.push({ text, kind })
   if (waiting.length > MAX_WAITING) waiting.shift()
   if (!current || held) next()

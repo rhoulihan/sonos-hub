@@ -66,3 +66,16 @@ function middle(values) {
   const m = Math.floor(s.length / 2)
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
 }
+
+/** How near now an event's time must be to be believed. */
+const NEAR_MS = 10000
+
+/**
+ * When a tap happened (epoch ms): timeOrigin + the event's timeStamp, the moment of the touch
+ * even if the page was busy before its handler ran; else nowMs, when that sum is no time within
+ * 10 s of now (no stamp, no origin, or a stamp on another clock).
+ */
+export function tapTimeMs(timeStamp, timeOrigin, nowMs) {
+  const at = timeOrigin + timeStamp
+  return Number.isFinite(at) && Math.abs(at - nowMs) <= NEAR_MS ? at : nowMs
+}

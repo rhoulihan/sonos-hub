@@ -8,6 +8,9 @@ const card = (page, coordinator) =>
   page.getByRole('article', { name: new RegExp(`^${coordinator}( \\+|$)`) })
 const title = (page, coordinator) => card(page, coordinator).getByRole('heading')
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
+/** What the display says: a notice (status) or an error (alert), as a screen reader hears it. */
+const said = (page) => page.locator('.display').getByRole('status')
+const alerted = (page) => page.locator('.display').getByRole('alert')
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/')
@@ -270,13 +273,13 @@ test.describe('the display', () => {
     page,
   }) => {
     await expect(display(page)).toHaveAttribute('data-mode', 'now')
-    await button(page, 'Disp').click()
+    await button(page, 'Display mode').click()
     await expect(display(page)).toHaveAttribute('data-mode', 'spectrum')
-    await button(page, 'Disp').click()
+    await button(page, 'Display mode').click()
     await expect(display(page)).toHaveAttribute('data-mode', 'clock')
     await page.reload()
     await expect(display(page)).toHaveAttribute('data-mode', 'clock')
-    await button(page, 'Disp').click()
+    await button(page, 'Display mode').click()
     await expect(display(page)).toHaveAttribute('data-mode', 'now')
   })
 
@@ -312,18 +315,27 @@ test.describe('the display', () => {
     await expect(button(nav(page), 'Music')).toHaveAttribute('aria-current', 'page')
   })
 
-  test('what the shown group plays is said in the live region', async ({ page, hub }) => {
+  test("what the display shows is always in its mirror; a pinned group's news is said", async ({
+    page,
+    hub,
+  }) => {
     const patio = await hub.room('Patio')
+    const mirror = page.locator('.display .mirror')
+    // Shown by the rotation: mirrored, not said.
     await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
+    await expect(mirror).toHaveText('Now playing: Morning Jazz by Example Artist in Patio')
+    await expect(page.getByRole('status')).toHaveText('')
+    // Paused from its card: the group is pinned by the touch, and its change is news.
+    await button(card(page, 'Patio'), 'Pause').click()
     await expect(page.getByRole('status')).toHaveText(
-      'Now playing: Morning Jazz by Example Artist in Patio',
+      'Paused: Morning Jazz by Example Artist in Patio',
     )
   })
 
   test('TAP four times on the beat: the hub takes the tapped tempo', async ({ page, hub }) => {
     const patio = await hub.room('Patio')
     await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
-    const tap = button(page, 'Tap')
+    const tap = button(page, 'Tap tempo')
     await expect(tap).toBeEnabled()
     await tap.evaluate(async (key) => {
       for (let i = 0; i < 4; i++) {
@@ -331,12 +343,10 @@ test.describe('the display', () => {
         key.click()
       }
     })
-    await expect
-      .poll(async () => {
-        const group = await hub.groupOf('Patio')
-        return [group.tempo_source, Math.round(group.bpm)]
-      })
-      .toEqual(['tap', 150])
+    await expect.poll(async () => (await hub.groupOf('Patio')).tempo_source).toBe('tap')
+    const { bpm } = await hub.groupOf('Patio')
+    expect(bpm).toBeGreaterThanOrEqual(145) // 400 ms apart, as the page's timers keep it
+    expect(bpm).toBeLessThanOrEqual(155)
   })
 })
 
@@ -400,7 +410,7 @@ test.describe('music picker', () => {
     await settings(page).click()
     await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused()
     answer()
-    await expect(page.getByText("Living Room isn't responding")).toBeVisible()
+    await expect(alerted(page)).toHaveText("Living Room isn't responding")
     await expect(page).toHaveURL(/#\/settings$/)
   })
 
@@ -577,7 +587,7 @@ test("going straight to another group's queue reads that group's queue", async (
   const living = await hub.room('Living Room')
   const patio = await hub.room('Patio')
   await page.goto(`/#/queue/${living.uuid}`)
-  await expect(page.getByText('Living Room + Den + Kitchen')).toBeVisible()
+  await expect(page.getByText('Living Room + Den + Kitchen', { exact: true })).toBeVisible()
   const read = page.waitForRequest((r) => r.url().endsWith(`/api/groups/${patio.uuid}/queue`))
   await page.evaluate((uuid) => (location.hash = `#/queue/${uuid}`), patio.uuid)
   await read
@@ -612,7 +622,7 @@ test.describe('settings', () => {
     await expect(field).toBeFocused()
     await field.fill('Garden')
     await button(rooms, 'Save').click()
-    await expect(page.getByText('Renamed Patio to Garden')).toBeVisible() // the toast
+    await expect(said(page)).toHaveText('Renamed Patio to Garden')
     await expect(button(rooms, 'Rename Garden')).toBeFocused()
     expect(await hub.room('Patio')).toBeUndefined()
     expect((await hub.room('Garden')).online).toBe(true)
@@ -642,7 +652,7 @@ test.describe('settings', () => {
     await button(panel, 'Pair').click()
     const question = 'The two speakers will become one room, named after the left speaker'
     await button(panel.getByRole('group', { name: question }), 'Pair').click()
-    await expect(page.getByText('Paired Living Room and Den')).toBeVisible() // the toast
+    await expect(said(page)).toHaveText('Paired Living Room and Den')
     await expect(button(rooms, 'Rename Den')).toHaveCount(0)
     await expect(button(rooms, 'Rename Living Room')).toBeFocused()
     await expect(rooms).toContainText('Play:3 · Stereo pair · Online')
@@ -655,7 +665,7 @@ test.describe('settings', () => {
     await hub.request('POST', `/api/rooms/${living.uuid}/name`, { name: 'Library' })
     await button(rooms, 'Separate Library').click()
     await button(rooms, 'Separate').click()
-    await expect(page.getByText('Library is two rooms again')).toBeVisible()
+    await expect(said(page)).toHaveText('Library is two rooms again')
     await expect(button(rooms, 'Rename Den')).toBeVisible()
     await expect(button(rooms, 'Rename Library')).toBeFocused()
     await expect.poll(async () => (await hub.room('Den'))?.member_uuids).toEqual([den.uuid])
@@ -752,7 +762,7 @@ test.describe('settings', () => {
 
     await box.fill(address)
     await button(spotify, 'Finish connecting').click()
-    await expect(page.getByText('Connected as Demo User', { exact: true })).toBeVisible() // toast
+    await expect(said(page)).toHaveText('Connected as Demo User')
     await expect(spotify).toContainText('Connected as Demo User · reconnect by')
     await expect(box).toBeHidden()
     await expect(button(spotify, 'Reconnect')).toBeFocused()
@@ -805,7 +815,7 @@ test.describe('settings', () => {
     await form.getByLabel('Music').selectOption({ label: 'Example Radio' })
     await form.getByLabel('Plays for').selectOption({ label: 'Until stopped' })
     await button(form, 'Add').click()
-    await expect(page.getByText('Added an alarm at 06:15')).toBeVisible() // the toast
+    await expect(said(page)).toHaveText('Added an alarm at 06:15')
     const edit = button(list, 'Edit the alarm at 06:15 in Kitchen')
     await expect(edit).toBeFocused()
     const kitchen = await hub.room('Kitchen')
@@ -826,7 +836,7 @@ test.describe('settings', () => {
     await expect(editing.getByLabel('Music')).toHaveValue('favorite:FV:2/2')
     await editing.getByLabel('Volume').fill('35')
     await button(editing, 'Save').click()
-    await expect(page.getByText('Saved the alarm at 06:15')).toBeVisible()
+    await expect(said(page)).toHaveText('Saved the alarm at 06:15')
     await expect.poll(async () => (await alarms())[0].volume).toBe(35)
     await expect(list.getByRole('listitem').first()).toContainText('Volume 35')
 

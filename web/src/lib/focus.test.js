@@ -1,5 +1,5 @@
-import { afterEach, expect, test, vi } from 'vitest'
-import { ROTATE_MS, TOUCH_HOLDS_MS, shownGroup } from './focus.js'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { ROTATE_MS, TOUCH_HOLDS_MS, shownFocus, shownGroup } from './focus.js'
 import { focus } from './focus.svelte.js'
 
 const group = (coordinator_uuid, transport = 'STOPPED') => ({ coordinator_uuid, transport })
@@ -55,6 +55,40 @@ test('the rotation steps through the playing groups by coordinator, 20 s each', 
   expect(shown({ nowMs: 20000 })).toBe('PAT')
   expect(shown({ nowMs: 40000 })).toBe('LR')
   expect(shown({ nowMs: 20000 * 7 + 5 })).toBe('PAT')
+})
+
+describe('shownFocus: the group and why it is shown', () => {
+  const why = (over = {}) =>
+    shownFocus({ groups: GROUPS, routeCoord: null, touched: null, nowMs: 0, isTV: false, ...over })
+
+  test('pinned by the route', () => {
+    expect(why({ routeCoord: 'KIT' })).toEqual({ coord: 'KIT', pinned: true })
+  })
+
+  test('pinned by a recent touch', () => {
+    expect(why({ touched: { coord: 'KIT', at: 0 }, nowMs: 10 })).toEqual({
+      coord: 'KIT',
+      pinned: true,
+    })
+  })
+
+  test("not pinned when it is the rotation's turn, the TV's touch ignored or not", () => {
+    expect(why({ nowMs: 20000 })).toEqual({ coord: 'PAT', pinned: false })
+    expect(why({ touched: { coord: 'KIT', at: 0 }, nowMs: 10, isTV: true })).toEqual({
+      coord: 'LR',
+      pinned: false,
+    })
+  })
+
+  test('nothing shown', () => {
+    expect(why({ groups: [] })).toEqual({ coord: null, pinned: false })
+  })
+
+  test('shownGroup is its coord', () => {
+    for (const over of [{ routeCoord: 'KIT' }, { nowMs: 20000 }, { groups: [] }]) {
+      expect(shown(over)).toBe(why(over).coord)
+    }
+  })
 })
 
 afterEach(() => {

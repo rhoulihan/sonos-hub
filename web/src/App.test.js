@@ -147,6 +147,21 @@ describe('the selector keys', () => {
     expect(key('Music').disabled).toBe(true)
   })
 
+  test("the display says a track change on the page's group, not on one rotating by", () => {
+    const status = () => target.querySelector('.display [role=status]').textContent.trim()
+    const playing = (title) =>
+      home({ living: { transport: 'PLAYING', track: { ...home().groups[1].track, title } } })
+    render('#/', playing('Example Song')) // shown by the rotation
+    send(playing('Next Song'))
+    expect(status()).toBe('')
+    unmount(component)
+    component = null
+    sockets = []
+    render('#/queue/LR', playing('Example Song')) // shown by the page
+    send(playing('Next Song'))
+    expect(status()).toBe('Now playing: Next Song in Living Room + Den + Kitchen')
+  })
+
   test('ROOMS and SETUP go to their pages', () => {
     render('#/settings')
     key('Rooms').click()

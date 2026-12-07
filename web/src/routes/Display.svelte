@@ -5,18 +5,20 @@
   // (lib/focus.js) as now playing, spectrum bars or a clock (display.mode, DISP), or else the idle
   // screens: reels, clock and roll call, 3 minutes each.
   //
-  // The canvas is decoration (aria-hidden): a visually hidden live region says the message, or
-  // what the group plays; an error goes to a role="alert" region. The canvas repaints at most
+  // The canvas is decoration (aria-hidden). What it shows is always also in a visually hidden
+  // mirror (not live). The role="status" region says only news: a notice, or a change of track or
+  // transport on a group shown because of the page or a recent touch (`pinned`), never one shown
+  // by its turn in the rotation. Errors go to a role="alert" region. The canvas repaints at most
   // 20 times a second (10 on the TV), only when its dots change, never while the page is hidden,
   // and with still frames under prefers-reduced-motion.
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import Key from '../kit/Key.svelte'
   import Panel from '../kit/Panel.svelte'
   import Rack from '../kit/Rack.svelte'
   import { tapBeat } from '../lib/api.js'
   import { display, layer as layerOf } from '../lib/display.svelte.js'
   import { createArtCache, loadArt } from '../lib/dots/art.js'
-  import { tapTempo, trackPosition } from '../lib/dots/beat.js'
+  import { tapTempo, tapTimeMs, trackPosition } from '../lib/dots/beat.js'
   import {
     clear,
     createBuffer,
@@ -40,7 +42,7 @@
   import { groupCard, roomsByName } from '../lib/groups.js'
   import { toast } from '../lib/toast.svelte.js'
 
-  let { live, shown = null } = $props()
+  let { live, shown = null, pinned = false } = $props()
 
   /** Each idle screen holds 3 minutes. */
   const IDLE_MS = 180000
@@ -68,10 +70,51 @@
     roomsByName(live.state).map((room) => ({ name: room.name, status: statusOf(room) })),
   )
 
-  // The live regions: what the dots say, as text.
+  // What the dots say, as text.
   const playing = $derived(playingText(group, track, rooms))
-  const status = $derived(toast.kind === 'notice' ? toast.text : playing)
+  const mirror = $derived(mirrorText(showing))
   const alert = $derived(toast.kind === 'error' ? toast.text : '')
+
+  /** The layer showing, in words. */
+  function mirrorText(layer) {
+    if (layer === 'form') return display.form.title ?? ''
+    if (layer === 'message') return toast.text
+    if (layer === 'value') {
+      const { label, text } = display.value
+      return [label, text].filter((part) => part != null && part !== '').join(': ')
+    }
+    if (layer === 'context') return display.context.filter(Boolean).join('. ')
+    if (layer === 'group') return playing || `Nothing playing in ${rooms.join(' + ')}`
+    return ''
+  }
+
+  // The status region's news: each item said is a new node, so the same words can be said again.
+  let said = $state({ text: '', n: 0 })
+  function say(text) {
+    if (text) said = { text, n: said.n + 1 }
+  }
+
+  // A notice, as it shows.
+  $effect(() => {
+    const message = toast.message
+    if (message?.kind === 'notice') untrack(() => say(message.text))
+  })
+
+  // A pinned group's new track or transport. Its first sight is no news (a page opening, a turn
+  // in the rotation, a touch), nor is any change while the rotation shows it.
+  const heardKey = $derived(
+    group ? [track?.uri, track?.title, track?.artist, track?.station, SAYS[group.transport]] : null,
+  )
+  let heard = null // {coord, key}: the group shown and what it played when last looked at
+  $effect(() => {
+    const now = { coord: shown, key: heardKey?.join('\n') ?? null }
+    const news = pinned
+    untrack(() => {
+      const changed = heard?.coord === now.coord && heard.key !== now.key
+      heard = now
+      if (changed && news) say(playing)
+    })
+  })
 
   /** "Now playing: <title> by <artist> in <rooms>" (or Paused, Stopped); '' for no track. */
   function playingText(group, track, rooms) {
@@ -99,7 +142,8 @@
   let last = -Infinity // when the last frame was drawn (rAF ms)
   let reduced = false
   let spectrum = null // spectrumFrame's state, carried frame to frame
-  let spectrumTrack // the track URI the bars follow
+  let spectrumFor // the group and track the bars follow
+  let still = null // {key, data, state}: still bars (reduced motion), worked out once
   const art = createArtCache({ load: (url) => loadArt(url) })
 
   /** One frame of the layer showing at rAF time `ms`, into `buf`. */
@@ -134,9 +178,9 @@
 
   function groupFrame(t, now) {
     const positionS = trackPosition(group, live.sentAt, live.receivedAtMs, now)
-    if (track?.uri !== spectrumTrack) {
-      spectrumTrack = track?.uri
-      spectrum = null // a new track: the bars drop and start again
+    if (`${shown}\n${track?.uri}` !== spectrumFor) {
+      spectrumFor = `${shown}\n${track?.uri}`
+      spectrum = null // another group or track: the bars drop and start again
     }
     if (display.mode === 'spectrum') {
       const s = {
@@ -168,11 +212,20 @@
     }
   }
 
-  /** Bars standing still just after a beat (reduced motion): a few steps from dark. */
+  /**
+   * Bars standing still just after a beat (reduced motion): a few steps from dark, worked out
+   * once for each tempo, phase, width, transport and volume, then copied.
+   */
   function stillSpectrum(s) {
-    const still = { ...s, positionS: (s.phaseS ?? 0) + 0.1 }
+    const key = [buf.cols, s.bpm, s.phaseS, s.playing, s.volume].join()
+    if (still?.key === key) {
+      buf.data.set(still.data)
+      return still.state
+    }
+    const at = { ...s, positionS: (s.phaseS ?? 0) + 0.1 }
     let state = null
-    for (let i = 0; i <= 8; i++) state = spectrumFrame(buf, still, i * 0.25, state)
+    for (let i = 0; i <= 8; i++) state = spectrumFrame(buf, at, i * 0.25, state)
+    still = { key, data: buf.data.slice(), state }
     return state
   }
 
@@ -208,23 +261,37 @@
 
   const visibilityChanged = () => (document.hidden ? stop() : start())
 
-  let fitted = '' // the width and pixel ratio the canvas was sized for
+  let root
+  let sized = false
+  let settling = 0
 
-  /**
-   * Size the canvas to the display's width: 32 dots tall, 128 or more wide. Its new height
-   * resizes the screen too, which calls this again: the same width is left alone.
-   */
+  /** Size the canvas to the display's width: 32 dots tall, 128 or more wide. */
   function fit() {
     const width = screen.clientWidth
-    const dpr = window.devicePixelRatio || 1
-    if (!width || `${width}x${dpr}` === fitted) return // not laid out (jsdom), or no change
-    fitted = `${width}x${dpr}`
-    painter.resize(width, dpr)
+    if (!width) return // not laid out (jsdom)
+    painter.resize(width, window.devicePixelRatio || 1) // the same size changes nothing
+    sized = true
     pitch = painter.pitch
     if (buf.cols !== painter.cols) {
       buf = createBuffer(painter.cols, DOT_ROWS)
       spectrum = null
     }
+  }
+
+  /** The page scrolls focus clear of the pinned display: --display-height, for app.css. */
+  function measure() {
+    document.documentElement.style.setProperty('--display-height', `${root.offsetHeight}px`)
+  }
+
+  /** A resize: measured at once; the canvas sized at once the first time, else once it settles. */
+  function resized() {
+    measure()
+    if (!sized) {
+      fit()
+      return
+    }
+    clearTimeout(settling)
+    settling = setTimeout(fit, 100)
   }
 
   onMount(() => {
@@ -238,19 +305,22 @@
     const motionChanged = (event) => (reduced = event.matches)
     motion?.addListener?.(motionChanged) // addEventListener on a MediaQueryList is Chrome 76+
     fit()
+    measure()
     let observer = null
     if (typeof ResizeObserver === 'function') {
-      observer = new ResizeObserver(fit)
-      observer.observe(screen)
+      observer = new ResizeObserver(resized)
+      observer.observe(root)
     } else {
-      window.addEventListener('resize', fit)
+      window.addEventListener('resize', resized)
     }
     document.addEventListener('visibilitychange', visibilityChanged)
     start()
     return () => {
       stop()
+      clearTimeout(settling)
       observer?.disconnect()
-      window.removeEventListener('resize', fit)
+      window.removeEventListener('resize', resized)
+      document.documentElement.style.removeProperty('--display-height')
       document.removeEventListener('visibilitychange', visibilityChanged)
       motion?.removeListener?.(motionChanged)
     }
@@ -264,18 +334,20 @@
     else display.cycle()
   }
 
+  /** A tap on the screen: to the form's field; away with an error; else on a group, DISP. */
   function tapScreen() {
     if (display.form) input?.focus()
-    else next()
+    else if (toast.kind === 'error') toast.dismiss()
+    else if (showing === 'group') display.cycle()
   }
 
-  let taps = [] // Date.now() of each TAP for this group's track
+  let taps = [] // when each TAP for this group's track was (epoch ms)
   let tapsFor = null
   const TAP_WINDOW_MS = 6000
 
-  function tap() {
+  function tap(event) {
     const coord = shown
-    const now = Date.now()
+    const now = tapTimeMs(event?.timeStamp, globalThis.performance?.timeOrigin, Date.now())
     const key = `${coord}\n${track?.uri}`
     if (tapsFor !== key) taps = []
     tapsFor = key
@@ -315,6 +387,7 @@
   })
 
   function formKey(event) {
+    if (event.isComposing || event.keyCode === 229) return // the IME's: it is composing
     if (event.key === 'Enter') {
       event.preventDefault()
       display.saveForm(input.value)
@@ -325,7 +398,7 @@
   }
 </script>
 
-<div class="display" data-layer={showing} data-mode={display.mode}>
+<div class="display" bind:this={root} data-layer={showing} data-mode={display.mode}>
   {#if live.reconnecting}
     <div class="banner" role="status">Reconnecting…</div>
   {/if}
@@ -335,6 +408,7 @@
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="screen" bind:this={screen} onclick={tapScreen}>
         <canvas class="dots" bind:this={canvas} aria-hidden="true"></canvas>
+        <div class="spoken mirror">{mirror}</div>
         {#if display.form}
           {#key display.form}
             <input
@@ -363,12 +437,18 @@
           Save
         </Key>
       {:else}
-        <Key title="Display: {MODE_NAMES[display.mode]}" onclick={next}>Disp</Key>
-        <Key title="Tap along to the beat" disabled={!canTap} onclick={tap}>Tap</Key>
+        <Key label="Display mode" title="Display: {MODE_NAMES[display.mode]}" onclick={next}>
+          Disp
+        </Key>
+        <Key label="Tap tempo" title="Tap along to the beat" disabled={!canTap} onclick={tap}>
+          Tap
+        </Key>
       {/if}
     </div>
   </Rack>
-  <div class="spoken" role="status" aria-live="polite">{status}</div>
+  <div class="spoken" role="status" aria-live="polite">
+    {#key said.n}<span>{said.text}</span>{/key}
+  </div>
   <div class="spoken" role="alert">{alert}</div>
 </div>
 
