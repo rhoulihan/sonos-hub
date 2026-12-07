@@ -1,0 +1,64 @@
+/** Where a track is now, and where its beat is: the timing the spectrum bars lock to. */
+
+/**
+ * A group's track position in seconds now, or null when the hub sent none.
+ * - While PLAYING it runs on from position_s: by the age of the reading when the hub sent it
+ *   (sentAt − position_at, both hub epoch seconds; a missing sentAt counts as age 0), then by the
+ *   time since this screen received it (nowMs − receivedAtMs, this screen's clock).
+ * - Otherwise it stays at position_s.
+ * - It is clamped to 0..duration_s. A missing duration, or 0 (as streams report), is no limit.
+ */
+export function trackPosition(group, sentAt, receivedAtMs, nowMs) {
+  if (group?.position_s == null) return null
+  let position = group.position_s
+  if (group.transport === 'PLAYING') {
+    const readAt = group.position_at
+    if (readAt != null) position += (sentAt ?? readAt) - readAt
+    position += (nowMs - receivedAtMs) / 1000
+  }
+  const end = group.duration_s > 0 ? group.duration_s : Infinity
+  return Math.min(Math.max(position, 0), end)
+}
+
+/**
+ * The beat's strength (0–1) at positionS: 1 on each beat, decaying as exp(−6 × the fraction of
+ * the beat gone). Beats fall at phaseS (default 0) plus whole beats of 60 / bpm seconds, either
+ * way. 0 without a tempo or a position.
+ */
+export function beatPulse(bpm, phaseS, positionS) {
+  if (!(bpm > 0) || positionS == null) return 0
+  const beats = ((positionS - (phaseS ?? 0)) * bpm) / 60
+  const frac = ((beats % 1) + 1) % 1
+  return Math.exp(-6 * frac)
+}
+
+/** How far back taps count, and how many it takes. */
+const TAP_WINDOW_MS = 6000
+const MIN_TAPS = 4
+
+/**
+ * The tempo of a run of taps (ms timestamps), or null:
+ * - only the taps within 6 s of the newest count, and it takes at least 4;
+ * - the median interval sets the tempo, and any interval more than 20 % off it spoils the run;
+ * - bpm = 60000 / median, valid from 40 to 250.
+ * lastTapMs is the newest tap, the moment a beat fell.
+ */
+export function tapTempo(tapsMs) {
+  if (!Array.isArray(tapsMs) || tapsMs.length < MIN_TAPS) return null
+  const sorted = [...tapsMs].sort((a, b) => a - b)
+  const lastTapMs = sorted[sorted.length - 1]
+  const recent = sorted.filter((t) => lastTapMs - t <= TAP_WINDOW_MS)
+  if (recent.length < MIN_TAPS) return null
+  const intervals = recent.slice(1).map((t, i) => t - recent[i])
+  const median = middle(intervals)
+  if (!(median > 0) || intervals.some((d) => Math.abs(d - median) > 0.2 * median)) return null
+  const bpm = 60000 / median
+  return bpm >= 40 && bpm <= 250 ? { bpm, lastTapMs } : null
+}
+
+/** The median of a non-empty list of numbers. */
+function middle(values) {
+  const s = [...values].sort((a, b) => a - b)
+  const m = Math.floor(s.length / 2)
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
+}
