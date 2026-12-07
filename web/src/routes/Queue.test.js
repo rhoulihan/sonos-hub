@@ -1,7 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fakeLive } from '../../test/fake-live.svelte.js'
-import { deferred, home } from '../../test/home.js'
+import { deferred, home, track } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
@@ -268,5 +268,51 @@ describe('clear', () => {
     expect(rows()).toEqual([])
     expect(target.textContent).toContain('The queue is empty')
     expect(document.activeElement).toBe(target.querySelector('h1'))
+  })
+})
+
+describe('a change made elsewhere', () => {
+  const playing = (title, uri) => home({ patio: { transport: 'PLAYING', track: track({ title, uri }) } })
+
+  test("the queue is read again when the group's track changes", async () => {
+    await render('PAT', playing('Track A', 'x-file:a'))
+    expect(api.getQueue).toHaveBeenCalledTimes(1)
+    api.getQueue.mockResolvedValue([B(0), C(1)]) // the Sonos app changed the queue and played on
+    live.set(playing('Track B', 'x-file:b'))
+    await settle()
+    expect(api.getQueue).toHaveBeenCalledTimes(2)
+    expect(rows().length).toBe(2)
+    expect(rows()[0].textContent).toContain('Track B')
+  })
+
+  test('the same track with another title (a stream) is a change too', async () => {
+    await render('PAT', playing('Song 1', 'x-rincon-mp3radio://example.com/s'))
+    live.set(playing('Song 2', 'x-rincon-mp3radio://example.com/s'))
+    await settle()
+    expect(api.getQueue).toHaveBeenCalledTimes(2)
+  })
+
+  test('other changes, or another group playing, do not read it again', async () => {
+    await render('PAT', playing('Track A', 'x-file:a'))
+    const state = playing('Track A', 'x-file:a')
+    state.rooms.PAT.volume = 55
+    state.groups[1].track = track({ title: 'Elsewhere', uri: 'x-file:e' }) // Living Room's group
+    live.set(state)
+    await settle()
+    expect(api.getQueue).toHaveBeenCalledTimes(1)
+  })
+
+  test('an older read that answers last does not replace a newer one', async () => {
+    const older = deferred()
+    await render('PAT', playing('Track A', 'x-file:a'))
+    api.getQueue.mockReturnValueOnce(older.promise).mockResolvedValueOnce([C(0)])
+    live.set(playing('Track B', 'x-file:b'))
+    await settle()
+    live.set(playing('Track C', 'x-file:c'))
+    await settle()
+    older.resolve([A(0), B(1), C(2)])
+    await settle()
+    expect(rows().length).toBe(1)
+    expect(rows()[0].textContent).toContain('Track C')
   })
 })

@@ -1,7 +1,7 @@
 import { flushSync } from 'svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { watch } from '../../test/watch.svelte.js'
-import { createLive } from './live.svelte.js'
+import { createLive as create } from './live.svelte.js'
 
 let socks
 
@@ -18,14 +18,31 @@ class WS {
 
 const message = (sock, msg) => sock.onmessage({ data: JSON.stringify(msg) })
 
+// Every store a test makes is closed after it: each listens on the one jsdom document.
+let lives = []
+function createLive(options) {
+  const live = create(options)
+  lives.push(live)
+  return live
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   socks = []
 })
 
 afterEach(() => {
+  for (const live of lives) live.close()
+  lives = []
   vi.useRealTimers()
+  delete document.visibilityState // back to jsdom's own
 })
+
+/** The page goes to the background or comes back, as a phone's screen does. */
+function setVisibility(value) {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
 
 test('connects to the url, starting disconnected with no state', () => {
   const live = createLive({ url: 'ws://x/ws', WebSocketImpl: WS })
@@ -175,5 +192,64 @@ test('a socket that cannot be built is retried like a closed one', () => {
   expect(socks.length).toBe(0)
   expect(live.reconnecting).toBe(true)
   vi.advanceTimersByTime(1000)
+  expect(socks.length).toBe(1)
+})
+
+test('any message is a sign of life; 45 s of silence and the socket is replaced at once', () => {
+  const live = createLive({ url: 'ws://x/ws', WebSocketImpl: WS })
+  socks[0].onopen()
+  message(socks[0], { type: 'state', state: { rooms: { a: 1 }, groups: [] } })
+  vi.advanceTimersByTime(44_000)
+  message(socks[0], { type: 'ping' })
+  vi.advanceTimersByTime(44_000)
+  expect(socks.length).toBe(1)
+
+  vi.advanceTimersByTime(1_000) // 45 s since the ping: the connection is dead, not the house
+  expect(socks[0].closed).toBe(true)
+  expect(socks.length).toBe(2)
+  expect(live.connected).toBe(false)
+  expect(live.reconnecting).toBe(true)
+  expect(live.state.rooms.a).toBe(1) // kept until the new socket's snapshot
+
+  socks[0].onclose?.() // the dead socket's close, arriving late, starts nothing
+  vi.advanceTimersByTime(10_000)
+  expect(socks.length).toBe(2)
+  socks[1].onopen()
+  expect(live.reconnecting).toBe(false)
+})
+
+test('a ping leaves the state alone', () => {
+  const live = createLive({ url: 'ws://x/ws', WebSocketImpl: WS })
+  message(socks[0], { type: 'state', state: { rooms: { a: 1 }, groups: [] } })
+  message(socks[0], { type: 'ping' })
+  expect(live.state.rooms).toEqual({ a: 1 })
+})
+
+test('back on the page with no socket open: reconnects at once, not at the next retry', () => {
+  createLive({ url: 'ws://x/ws', WebSocketImpl: WS, backoff: [10_000] })
+  socks[0].onopen()
+  setVisibility('hidden')
+  socks[0].onclose() // dropped while the phone slept
+  expect(socks.length).toBe(1)
+  setVisibility('visible')
+  expect(socks.length).toBe(2)
+  vi.advanceTimersByTime(10_000)
+  expect(socks.length).toBe(2) // the pending retry was cancelled
+})
+
+test('back on the page with the socket open: it is kept', () => {
+  createLive({ url: 'ws://x/ws', WebSocketImpl: WS })
+  socks[0].onopen()
+  setVisibility('hidden')
+  setVisibility('visible')
+  expect(socks.length).toBe(1)
+  expect(socks[0].closed).toBe(false)
+})
+
+test('after close(), coming back to the page and silence do nothing', () => {
+  const live = createLive({ url: 'ws://x/ws', WebSocketImpl: WS })
+  live.close()
+  setVisibility('visible')
+  vi.advanceTimersByTime(120_000)
   expect(socks.length).toBe(1)
 })

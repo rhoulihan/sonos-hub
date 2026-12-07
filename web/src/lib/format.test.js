@@ -49,6 +49,11 @@ describe('errorText', () => {
   test('the hub could not be reached', () =>
     expect(errorText(new ApiError(0, 'network'))).toBe("Can't reach the hub"))
 
+  test("a reply the hub couldn't read names the room", () =>
+    expect(errorText(new ApiError(502, 'speaker_error', 'Patio'))).toBe(
+      "Patio sent a reply the hub couldn't read",
+    ))
+
   test('a command the source cannot do', () =>
     expect(errorText(new ApiError(409, 'not_supported'))).toBe(
       "That isn't supported for this source",

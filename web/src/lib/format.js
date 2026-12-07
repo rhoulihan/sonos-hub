@@ -19,6 +19,9 @@ const CONFLICTS = new Map([
 export function errorText(error) {
   if (!(error instanceof ApiError)) return 'Something went wrong'
   if (error.status === 503) return `${error.room ?? 'A speaker'} isn't responding`
+  if (error.status === 502 && error.error === 'speaker_error') {
+    return `${error.room ?? 'A speaker'} sent a reply the hub couldn't read`
+  }
   if (error.status === 0) return "Can't reach the hub"
   return (error.status === 409 && CONFLICTS.get(error.error)) || 'Something went wrong'
 }

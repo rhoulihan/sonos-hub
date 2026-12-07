@@ -1,7 +1,8 @@
 <script>
   // The queue of the group `coord` leads: play from a track, move it, remove it, or clear it all.
-  // The queue is not in the live state, so it is read again after every change. Changes go one
-  // at a time, since each may shift the indexes the next one names.
+  // The queue is not in the live state, so it is read again after every change, and whenever the
+  // group's track changes (the Sonos app, or the queue playing on, may have changed it). Changes
+  // go one at a time, since each may shift the indexes the next one names.
   import { onMount, tick } from 'svelte'
   import * as api from '../lib/api.js'
   import { errorText, plural } from '../lib/format.js'
@@ -21,18 +22,36 @@
   let heading
   let list = $state() // the <ol>
   const mounted = trackMounted()
+  let reads = 0 // so only the latest read's answer is shown
 
   async function load() {
+    const read = ++reads
     try {
-      items = await api.getQueue(coord)
+      const answer = await api.getQueue(coord)
+      if (read !== reads) return
+      items = answer
       failed = ''
     } catch (error) {
+      if (read !== reads) return
       items = null
       failed = errorText(error)
     }
   }
 
   onMount(load)
+
+  // The track the group plays, as a key: its uri and title (a stream's title changes, its uri not).
+  const playing = $derived.by(() => {
+    const track = live.state?.groups.find((g) => g.coordinator_uuid === coord)?.track
+    return JSON.stringify([track?.uri ?? null, track?.title ?? null])
+  })
+  let lastPlaying = null
+  $effect(() => {
+    const now = playing
+    // Not on the first run (onMount reads it), nor during a change (which reads it after).
+    if (lastPlaying !== null && now !== lastPlaying && !busy) load()
+    lastPlaying = now
+  })
 
   /**
    * Make a change, read the queue again, then run `refocus` once it is drawn. A change that ends

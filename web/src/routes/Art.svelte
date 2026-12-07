@@ -1,15 +1,17 @@
 <script>
-  // Cover art or a station logo, filling its box (which must be position: relative and sized),
-  // or a glyph in its place when there is none or it fails to load. `glyph`: 'note' or 'radio'.
+  // Cover art or a station logo, filling its box (which must be position: relative and sized).
+  // A glyph shows in its place until the image has loaded, and stays when there is none or it
+  // fails to load, or never does (a speaker's /getaa can hang): never a blank box.
+  // `glyph`: 'note' or 'radio'.
   let { src, glyph = 'note' } = $props()
 
-  let broken = $state(null)
+  let broken = $state(null) // the last src that failed
+  let loaded = $state(null) // the last src that loaded
   const shown = $derived(src && src !== broken ? src : null)
+  const ready = $derived(Boolean(shown) && shown === loaded)
 </script>
 
-{#if shown}
-  <img class="art" src={shown} alt="" onerror={() => (broken = shown)} />
-{:else}
+{#if !ready}
   <!-- A span, so the art may sit inside a button. -->
   <span class="art blank" aria-hidden="true">
     <svg class="glyph" viewBox="0 0 24 24">
@@ -26,6 +28,17 @@
     </svg>
   </span>
 {/if}
+{#if shown}
+  <!-- Over the glyph, and hidden until it has loaded. -->
+  <img
+    class="art"
+    class:loading={!ready}
+    src={shown}
+    alt=""
+    onload={() => (loaded = shown)}
+    onerror={() => (broken = shown)}
+  />
+{/if}
 
 <style>
   .art {
@@ -37,6 +50,10 @@
     border-radius: 8px;
     background: var(--placeholder);
     object-fit: cover;
+  }
+
+  .art.loading {
+    visibility: hidden;
   }
 
   .art.blank {

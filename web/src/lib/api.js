@@ -3,9 +3,10 @@
 /**
  * A request the hub refused, or one that never reached it.
  * `status` is the HTTP status (0 when the hub could not be reached), `error` the hub's code
- * (`unreachable`, `unknown_room`, `unknown_item`, `not_supported`, `discover_in_progress`;
- * `http_error` when the reply has none, as for a 422; `network` for status 0), and `room` the
- * name of the speaker that did not answer (503), else null. `detail` is the reply's `detail`, if
+ * (`unreachable`, `speaker_error`, `unknown_room`, `unknown_item`, `not_supported`,
+ * `discover_in_progress`; `http_error` when the reply has none, as for a 422; `network` for
+ * status 0), and `room` the name of the speaker that did not answer (503) or whose reply the hub
+ * couldn't read (502), else null. `detail` is the reply's `detail`, if
  * any: on a 422, FastAPI's list of the request fields it refused (`{loc: ['body', 'url'], ...}`).
  */
 export class ApiError extends Error {
