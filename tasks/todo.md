@@ -19,7 +19,7 @@ Spec: docs/superpowers/specs/2026-12-06-sonos-hub-design.md
 ## Later plans
 - [ ] Plan 2 — reboot resume + scheduler
 - [x] Plan 3 — Spotify, rename, room settings, play modes, stereo pairs, alarms (merged 2026-12-07)
-- [ ] Rack UI — docs/superpowers/plans/2026-12-07-rack-ui.md (next)
+- [ ] Rack UI — docs/superpowers/plans/2026-12-07-rack-ui.md (built + reviewed 2026-12-07; owner checks pending)
 - [ ] Plan 4 — PC agent + channels (starts with the video-sync driver experiment: do browsers delay video for a high-latency audio device? + driver-signing cost)
 - [ ] Plan 5 — Samsung TV dashboard
 
@@ -49,3 +49,13 @@ Spec: docs/superpowers/specs/2026-12-06-sonos-hub-design.md
 - [ ] LimitedWarnings never forgets a (room, kind)
 - [x] Plan 5: Chrome 69 may load the modern bundle (Svelte runtime uses globalThis) — use modernPolyfills or renderModernChunks:false; verify on the real TV — verified on the real TV 2026-12-07
 - [ ] Polish backlog from task reviews (version duplication, test-file splits, small tap targets on inline links, etc.)
+
+## Rack UI follow-ups (deferred by the reviews; none blocking)
+- [ ] TAP with TEMPO LOOKUP off overwrites a cached, agreeing Deezer bpm (read the row regardless of the setting; keep an agreeing tap in memory only)
+- [ ] Short stalls (< 3 s) keep a slightly wrong beat lock; landscape max-height rule may unpin the display while typing on old Android/Firefox
+- [ ] README: browsers fetch list art directly (not through the hub) — tighten "nothing else leaves your home"
+- [ ] Art pass-through: single-flight / negative cache; tempo_cache never pruned
+- [ ] RoomNames `saving` gate vs busy after Cancel + reopen; SettingSlider keydown ends the detent mid-drag; SpotifyConnect stale-problem pattern
+- [ ] Code health: optimistic latest-wins helper ×3, keep()/CSS duplication, literal colours → app.css vars, Display.svelte size, closed sheets mounting member controls
+- [ ] Polish: knob margins at 320 px, scroll-padding-bottom for the fixed nav, "Lit rooms play together" wording, message hold by page count, status region keeps last notice text, idle mirror empty
+- [ ] Docs/tests: architecture figure (sender, SQLite box, padding), FAKE placeholder cover for dithered-art screenshots, idle-clock screenshot assertion, 44 px loop over DISP/TAP/selector keys, flaky test_only_the_hub_reconcile_probes_a_down_speaker
