@@ -3,6 +3,8 @@
   // corner, lit by `lit`. `pressed` (when given) is its aria-pressed, for keys that toggle.
   // No outer margin: the container spaces keys (a grid with `gap` is Chrome 69 safe). In a grid
   // cell or a flex column it stretches; otherwise it is as wide as its label.
+  // The button stays a block: Chrome before 83 can't make a <button> a flex container. A button
+  // centres its content anyway; the inner .legend lines up an icon and text inside it.
   // `led`: 'amber' | 'green' | 'red' | null; `size`: 'md' | 'sm'.
   import Led from './Led.svelte'
 
@@ -27,7 +29,7 @@
   {onclick}
   {title}
 >
-  {@render children?.()}
+  <span class="legend">{@render children?.()}</span>
   {#if led}
     <span class="lamp"><Led color={led} on={lit} /></span>
   {/if}
@@ -37,9 +39,7 @@
   /* The face is --panel-1 under a top sheen; the black drop under it is the key's travel. */
   .key {
     position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+    display: inline-block;
     min-width: 44px;
     min-height: 44px;
     padding: 0 12px;
@@ -56,6 +56,7 @@
     font-weight: 700;
     letter-spacing: 0.12em;
     line-height: 1.1;
+    text-align: center;
     text-transform: uppercase;
     vertical-align: middle;
     cursor: pointer;
@@ -81,6 +82,12 @@
     opacity: 0.4;
     cursor: default;
     transform: none;
+  }
+
+  .legend {
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .lamp {

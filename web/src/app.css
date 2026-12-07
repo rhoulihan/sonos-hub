@@ -126,6 +126,13 @@
   --led-red: #ff3b2f;
   --tape: #efe6c8;
   --tape-ink: #2a2418;
+  /* Control hardware: the metal of fader caps and toggle levers (a grey knob cap is --metal-lo),
+     and the coloured knob caps. */
+  --metal-lo: #8c8f95;
+  --metal: #c9ccd1;
+  --metal-hi: #eef0f3;
+  --cap-blue: #2b5d9e;
+  --cap-green: #2f8a4a;
 
   font-family:
     system-ui,

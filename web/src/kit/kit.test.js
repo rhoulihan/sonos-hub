@@ -1,10 +1,14 @@
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import Fader from './Fader.svelte'
 import Key from './Key.svelte'
+import Knob from './Knob.svelte'
 import Led from './Led.svelte'
+import LedLadder from './LedLadder.svelte'
 import Panel from './Panel.svelte'
 import Rack from './Rack.svelte'
 import TapeLabel from './TapeLabel.svelte'
+import Toggle from './Toggle.svelte'
 
 let target
 let component
@@ -35,6 +39,14 @@ describe('Key', () => {
     expect(button().classList.contains('key')).toBe(true)
     expect(button().type).toBe('button')
     expect(button().textContent.trim()).toBe('MUTE')
+  })
+
+  test('the label sits in an inner legend (it centres; Chrome < 83 cannot flex a button)', () => {
+    render(Key, { led: 'amber', children: snippet('<span>MUTE</span>') })
+    const legend = button().querySelector('.legend')
+    expect(legend.parentElement).toBe(button())
+    expect(legend.textContent).toBe('MUTE')
+    expect(legend.querySelector('.led')).toBeNull()
   })
 
   test('aria-pressed only when pressed is given', () => {
@@ -139,5 +151,323 @@ describe('TapeLabel', () => {
   test('shows its text', () => {
     render(TapeLabel, { text: 'CH 1 · Kitchen · Den' })
     expect(target.querySelector('.tape').textContent).toBe('CH 1 · Kitchen · Den')
+  })
+})
+
+describe('Fader', () => {
+  const range = () => target.querySelector('input')
+
+  /** Sets the range to `v` and fires the events a drag or a key press would. */
+  function slide(v, ...types) {
+    range().value = String(v)
+    for (const type of types) range().dispatchEvent(new Event(type, { bubbles: true }))
+  }
+
+  test('a native range with the given aria-label, 0 to 100 in steps of 1 by default', () => {
+    render(Fader, { value: 40, label: 'Volume' })
+    expect(range().matches('input[type=range]')).toBe(true)
+    expect(range().getAttribute('aria-label')).toBe('Volume')
+    expect([range().min, range().max, range().step, range().value]).toEqual(['0', '100', '1', '40'])
+    expect(range().classList.contains('fader')).toBe(true)
+  })
+
+  test('min, max, step and a value below 0', () => {
+    render(Fader, { value: -6, min: -10, max: 10, step: 2, label: 'Level' })
+    const attrs = [range().min, range().max, range().step, range().value]
+    expect(attrs).toEqual(['-10', '10', '2', '-6'])
+  })
+
+  test('oninput gets each value as a number', () => {
+    const oninput = vi.fn()
+    render(Fader, { value: 40, label: 'Volume', oninput })
+    slide(41, 'input')
+    slide(45, 'input')
+    expect(oninput.mock.calls).toEqual([[41], [45]])
+  })
+
+  test('onchange once when a drag ends, whichever end event comes first', () => {
+    const onchange = vi.fn()
+    render(Fader, { value: 40, label: 'Volume', onchange })
+    slide(50, 'input', 'change', 'pointerup')
+    expect(onchange.mock.calls).toEqual([[50]])
+    slide(60, 'input', 'pointerup', 'change')
+    expect(onchange.mock.calls).toEqual([[50], [60]])
+  })
+
+  test('onchange even when a drag ends where it began (no native change)', () => {
+    const onchange = vi.fn()
+    render(Fader, { value: 40, label: 'Volume', onchange })
+    slide(45, 'input')
+    slide(40, 'input', 'pointerup')
+    expect(onchange.mock.calls).toEqual([[40]])
+  })
+
+  test('no onchange for a touch that moved nothing', () => {
+    const onchange = vi.fn()
+    render(Fader, { value: 40, label: 'Volume', onchange })
+    slide(40, 'pointerup', 'blur')
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  test('disabled', () => {
+    render(Fader, { value: 40, label: 'Volume', disabled: true })
+    expect(range().disabled).toBe(true)
+  })
+})
+
+describe('Knob', () => {
+  const knob = () => target.querySelector('[role=slider]')
+  const now = () => knob().getAttribute('aria-valuenow')
+  const key = (k, type = 'keydown') =>
+    knob().dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true }))
+  const pointer = (type, clientY) =>
+    knob().dispatchEvent(new PointerEvent(type, { clientY, pointerId: 1, bubbles: true }))
+
+  const bass = (props = {}) =>
+    render(Knob, { value: 3, min: -10, max: 10, label: 'Bass', ...props })
+
+  test('a focusable slider with its range, value and label', () => {
+    bass()
+    expect(knob().getAttribute('tabindex')).toBe('0')
+    expect(knob().getAttribute('aria-label')).toBe('Bass')
+    expect(knob().getAttribute('aria-valuemin')).toBe('-10')
+    expect(knob().getAttribute('aria-valuemax')).toBe('10')
+    expect(now()).toBe('3')
+    expect(knob().getAttribute('aria-valuetext')).toBe('3')
+    expect(knob().hasAttribute('aria-disabled')).toBe(false)
+  })
+
+  test('aria-valuetext and the readout use format', () => {
+    const format = (v) => (v === 0 ? 'C' : v < 0 ? `L ${-v}` : `R ${v}`)
+    render(Knob, { value: -40, min: -100, max: 100, label: 'Balance', format })
+    expect(knob().getAttribute('aria-valuetext')).toBe('L 40')
+    expect(target.querySelector('.readout').textContent).toBe('L 40')
+    key('End')
+    flushSync()
+    expect(knob().getAttribute('aria-valuetext')).toBe('R 100')
+  })
+
+  test('ArrowUp from 3 gives 4, and says so through oninput', () => {
+    const oninput = vi.fn()
+    bass({ oninput })
+    key('ArrowUp')
+    flushSync()
+    expect(now()).toBe('4')
+    expect(oninput.mock.calls).toEqual([[4]])
+  })
+
+  test('End gives max, Home gives min', () => {
+    bass()
+    key('End')
+    flushSync()
+    expect(now()).toBe('10')
+    key('Home')
+    flushSync()
+    expect(now()).toBe('-10')
+  })
+
+  test('clamped at the ends: no oninput when nothing moves', () => {
+    const oninput = vi.fn()
+    bass({ value: 10, oninput })
+    key('ArrowUp')
+    key('PageUp')
+    flushSync()
+    expect(now()).toBe('10')
+    expect(oninput).not.toHaveBeenCalled()
+  })
+
+  test('its keys do not scroll the page; others pass through', () => {
+    bass()
+    expect(key('ArrowDown')).toBe(false)
+    expect(key('Tab')).toBe(true)
+  })
+
+  test('onchange on keyup after a change, not before and not without one', () => {
+    const onchange = vi.fn()
+    bass({ onchange })
+    key('ArrowUp')
+    key('ArrowUp')
+    expect(onchange).not.toHaveBeenCalled()
+    key('ArrowUp', 'keyup')
+    expect(onchange.mock.calls).toEqual([[5]])
+    key('Tab', 'keyup')
+    key('ArrowUp', 'keyup')
+    expect(onchange).toHaveBeenCalledOnce()
+  })
+
+  test('a vertical drag turns it; onchange on pointerup', () => {
+    const oninput = vi.fn()
+    const onchange = vi.fn()
+    bass({ value: 0, oninput, onchange })
+    pointer('pointerdown', 100)
+    pointer('pointermove', 70)
+    flushSync()
+    expect(now()).toBe('5')
+    pointer('pointermove', 113)
+    flushSync()
+    expect(now()).toBe('-2')
+    expect(oninput.mock.calls).toEqual([[5], [-2]])
+    expect(onchange).not.toHaveBeenCalled()
+    pointer('pointerup', 113)
+    expect(onchange.mock.calls).toEqual([[-2]])
+    pointer('pointermove', 0)
+    flushSync()
+    expect(now()).toBe('-2')
+  })
+
+  test('only the main mouse button drags', () => {
+    bass({ value: 0 })
+    knob().dispatchEvent(
+      new PointerEvent('pointerdown', { clientY: 100, pointerId: 1, button: 2, bubbles: true }),
+    )
+    pointer('pointermove', 40)
+    flushSync()
+    expect(now()).toBe('0')
+  })
+
+  test('a cancelled drag ends it too', () => {
+    const onchange = vi.fn()
+    bass({ value: 0, onchange })
+    pointer('pointerdown', 100)
+    pointer('pointermove', 94)
+    pointer('pointercancel', 94)
+    expect(onchange.mock.calls).toEqual([[1]])
+  })
+
+  test('disabled: out of the tab order, keys and drags do nothing', () => {
+    const oninput = vi.fn()
+    bass({ disabled: true, oninput })
+    expect(knob().getAttribute('tabindex')).toBe('-1')
+    expect(knob().getAttribute('aria-disabled')).toBe('true')
+    key('ArrowUp')
+    pointer('pointerdown', 100)
+    pointer('pointermove', 40)
+    flushSync()
+    expect(now()).toBe('3')
+    expect(oninput).not.toHaveBeenCalled()
+  })
+
+  test('the pointer turns from -135 to +135 degrees', () => {
+    const turn = () => target.querySelector('.pointer').getAttribute('transform')
+    bass({ value: -10 })
+    expect(turn()).toBe('rotate(-135 32 32)')
+    key('End')
+    flushSync()
+    expect(turn()).toBe('rotate(135 32 32)')
+    key('Home')
+    for (let i = 0; i < 5; i++) key('PageUp')
+    flushSync()
+    expect(now()).toBe('0')
+    expect(turn()).toBe('rotate(0 32 32)')
+  })
+
+  test('eleven ticks, three of them major; the cap takes its colour', () => {
+    bass({ cap: 'blue' })
+    expect(target.querySelectorAll('.tick')).toHaveLength(11)
+    expect(target.querySelectorAll('.tick.major')).toHaveLength(3)
+    expect(target.querySelector('.cap').classList.contains('blue')).toBe(true)
+    expect(target.querySelector('svg').getAttribute('aria-hidden')).toBe('true')
+  })
+
+  test('its label is printed under it', () => {
+    bass()
+    expect(target.querySelector('.name').textContent).toBe('Bass')
+  })
+})
+
+describe('Toggle', () => {
+  const button = () => target.querySelector('button')
+  const lever = () => target.querySelector('.lever')
+
+  test('a switch with its label below', () => {
+    render(Toggle, { label: 'Loudness' })
+    expect(button().getAttribute('role')).toBe('switch')
+    expect(button().type).toBe('button')
+    expect(button().getAttribute('aria-checked')).toBe('false')
+    expect(target.querySelector('.name').textContent).toBe('Loudness')
+    expect(target.querySelector('svg').getAttribute('aria-hidden')).toBe('true')
+  })
+
+  test('a click flips aria-checked and calls onchange(true), then onchange(false)', () => {
+    const onchange = vi.fn()
+    render(Toggle, { checked: false, label: 'Loudness', onchange })
+    button().click()
+    flushSync()
+    expect(button().getAttribute('aria-checked')).toBe('true')
+    expect(onchange.mock.calls).toEqual([[true]])
+    button().click()
+    flushSync()
+    expect(button().getAttribute('aria-checked')).toBe('false')
+    expect(onchange.mock.calls).toEqual([[true], [false]])
+  })
+
+  test('the lever is up and ON lit when on, down and dark when off', () => {
+    render(Toggle, { checked: true, label: 'Light' })
+    expect(lever().getAttribute('y2')).toBe('14')
+    expect(target.querySelector('.word').classList.contains('lit')).toBe(true)
+    unmount(component)
+    render(Toggle, { checked: false, label: 'Light' })
+    expect(lever().getAttribute('y2')).toBe('54')
+    expect(target.querySelector('.word').classList.contains('lit')).toBe(false)
+  })
+
+  test('disabled blocks the flip', () => {
+    const onchange = vi.fn()
+    render(Toggle, { checked: false, label: 'Lock', onchange, disabled: true })
+    expect(button().disabled).toBe(true)
+    button().click()
+    flushSync()
+    expect(button().getAttribute('aria-checked')).toBe('false')
+    expect(onchange).not.toHaveBeenCalled()
+  })
+})
+
+describe('LedLadder', () => {
+  const segs = () => [...target.querySelectorAll('.seg')]
+  const lit = () => target.querySelectorAll('.seg.on').length
+
+  test('decorative, twelve segments', () => {
+    render(LedLadder, { value: 50 })
+    expect(target.querySelector('.ladder').getAttribute('aria-hidden')).toBe('true')
+    expect(segs()).toHaveLength(12)
+  })
+
+  test.each([
+    [0, 0],
+    [50, 6],
+    [100, 12],
+  ])('at %i lights %i segments', (value, count) => {
+    render(LedLadder, { value })
+    expect(lit()).toBe(count)
+  })
+
+  test('lit from the bottom: rounds to the nearest segment', () => {
+    render(LedLadder, { value: 30 })
+    expect(segs().map((s) => s.classList.contains('on'))).toEqual([
+      ...Array(4).fill(true),
+      ...Array(8).fill(false),
+    ])
+  })
+
+  test('green for 1-8, amber for 9-10, red for 11-12', () => {
+    render(LedLadder, { value: 0 })
+    const colour = (s) => ['green', 'amber', 'red'].filter((c) => s.classList.contains(c))
+    expect(segs().map(colour)).toEqual([
+      ...Array(8).fill(['green']),
+      ...Array(2).fill(['amber']),
+      ...Array(2).fill(['red']),
+    ])
+  })
+
+  test('segments, and values out of range light none or all', () => {
+    render(LedLadder, { value: 150, segments: 20 })
+    expect(segs()).toHaveLength(20)
+    expect(lit()).toBe(20)
+    unmount(component)
+    render(LedLadder, { value: -5 })
+    expect(lit()).toBe(0)
+    unmount(component)
+    render(LedLadder, { value: null })
+    expect(lit()).toBe(0)
   })
 })
