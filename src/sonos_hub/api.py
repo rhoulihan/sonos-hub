@@ -3,6 +3,7 @@ import contextlib
 import logging
 import os
 import re
+import sqlite3
 import threading
 import time
 import unicodedata
@@ -237,15 +238,26 @@ class SpotifyPasteBody(_Body):
 _KEPT_PLAY = re.compile(r"spotify:(playlist|album|track):[0-9A-Za-z]+")
 
 
+# A Spotify tile's title and subtitle, kept with a play: trimmed, 200 characters at most.
+TileTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+TileSubtitle = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+
+
 class SpotifyPlayBody(_Body):
     """A Spotify URI to play, or "liked" for Liked Songs. The tile's title, subtitle and art,
-    if sent, are kept with the play for Recent."""
+    if sent, are kept with the play for Recent: the title and subtitle trimmed, a blank title
+    refused and a blank subtitle none."""
 
     uri: str = Field(min_length=1, max_length=200)
     mode: PlayMode = "replace"
-    title: str | None = Field(default=None, min_length=1, max_length=200)
-    subtitle: str | None = Field(default=None, max_length=200)
+    title: TileTitle | None = None
+    subtitle: TileSubtitle | None = None
     art_url: str | None = Field(default=None, max_length=1000)  # an <img src> in the UI
+
+    @field_validator("subtitle")
+    @classmethod
+    def _blank_is_none(cls, subtitle: str | None) -> str | None:
+        return subtitle or None
 
     @field_validator("art_url")
     @classmethod
@@ -860,7 +872,11 @@ def create_app(
 
     @app.post("/api/spotify/complete")
     def spotify_complete(body: SpotifyPasteBody) -> dict[str, str]:
-        return {"display_name": auth.complete(body.pasted)}
+        """Finish a sign-in, and forget what the hub played: it may be another account's, as
+        after a Reconnect, or after Spotify ended the last sign-in. A failed one forgets nothing."""
+        display_name = auth.complete(body.pasted)
+        store.forget_spotify_history()
+        return {"display_name": display_name}
 
     @app.post("/api/spotify/logout", status_code=204)
     def spotify_logout() -> None:
@@ -903,7 +919,10 @@ def create_app(
         else:
             await source_command(gateway.play_spotify, coord, [body.uri], body.mode)
         if (played := body.played()) is not None:
-            await run_in_threadpool(store.remember_spotify_play, played, time.time())
+            try:
+                await run_in_threadpool(store.remember_spotify_play, played, time.time())
+            except sqlite3.Error as e:  # the music has started: only Recent misses it
+                _LOG.warning("couldn't keep a Spotify play for Recent: %s", type(e).__name__)
 
     async def play_liked(coord: str, mode: PlayMode) -> None:
         """Liked Songs, for play_spotify: done once the first add has been made (`replace`) or

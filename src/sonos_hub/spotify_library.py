@@ -77,6 +77,17 @@ class SpotifyReader(Protocol):
     def search(self, q: str) -> dict[str, list[SpotifyItem]]: ...
 
 
+class _OembedNotNow(Exception):
+    """oEmbed couldn't answer just now: the playlist is left out of Recent, and not kept."""
+
+
+class _OembedReach:
+    """Within one recent(): whether open.spotify.com is still worth asking."""
+
+    def __init__(self) -> None:
+        self.reachable = True
+
+
 class SpotifyLibrary:
     """Read-only calls to the Web API as the signed-in owner.
 
@@ -113,6 +124,7 @@ class SpotifyLibrary:
         self._forget_old_contexts()
         contexts: dict[str, SpotifyItem | None] = {}
         plays: list[RecentPlay] = []
+        oembed = _OembedReach()
         for play in _items(body):
             played_at = _played_at(play.get("played_at"))
             if played_at is None:
@@ -121,7 +133,7 @@ class SpotifyLibrary:
             uri = context.get("uri") if isinstance(context, dict) else None
             if isinstance(uri, str):
                 if uri not in contexts:
-                    contexts[uri] = self._context(context.get("type"), uri)
+                    contexts[uri] = self._context(context.get("type"), uri, oembed)
                 item = contexts[uri]
             else:
                 item = _track(play.get("track"))
@@ -175,9 +187,10 @@ class SpotifyLibrary:
             "next_offset": offset + PAGE if body.get("next") else None,
         }
 
-    def _context(self, kind: Any, uri: str) -> SpotifyItem | None:
+    def _context(self, kind: Any, uri: str, oembed: _OembedReach) -> SpotifyItem | None:
         """The item for a recently played context: Liked Songs, or a playlist or album with its
-        name and art read from Spotify (and kept for an hour); None for anything else."""
+        name and art read from Spotify (and kept for an hour); None for anything else. A playlist
+        Spotify won't describe is asked of oEmbed, while `oembed` is reachable."""
         if kind == "collection" and uri.endswith(":collection"):
             return LIKED_SONGS
         match = _CONTEXT.fullmatch(uri)
@@ -193,35 +206,51 @@ class SpotifyLibrary:
         try:
             if kind == "playlist":
                 body = self._find("/playlists/{id}", id_, {"fields": PLAYLIST_FIELDS})
-                item = _playlist(body, uri=key) or self._oembed(key, id_)
+                item = _playlist(body, uri=key) or self._oembed(key, id_, oembed)
             else:
                 item = _album(self._find("/albums/{id}", id_), uri=key)
         except SpotifyError as e:
             if type(e) is not SpotifyError:  # busy, refusing the hub, signed out: all fail
                 raise
             return None  # an odd reply about this one (already logged): left out, not kept
+        except _OembedNotNow:
+            return None  # left out, not kept: oEmbed is asked again next time
         with self._contexts_lock:
             self._contexts[key] = (now, item)
         return item
 
-    def _oembed(self, uri: str, id_: str) -> SpotifyItem | None:
+    def _oembed(self, uri: str, id_: str, reach: _OembedReach) -> SpotifyItem | None:
         """Playlist `id_` (as `uri`) by its title and thumbnail from Spotify's public oEmbed,
-        which is asked without the sign-in; no owner. None if oEmbed can't name it, logged
-        without the id: never raised, since Recent lists the rest anyway."""
+        which is asked without the sign-in; no owner. Logged without the id, and never raised
+        as a SpotifyError, since Recent lists the rest anyway:
+
+        None when oEmbed says it can't name the playlist (404, or a reply with no title), which
+        is kept like any answer; _OembedNotNow when it couldn't answer just now (no connection,
+        a timeout, a rate limit, a failure, a reply that can't be read), which isn't. Once it
+        can't be reached, `reach` says so and the rest of the call doesn't ask again: each try
+        would wait out the whole timeout."""
+        if not reach.reachable:
+            raise _OembedNotNow
         page = f"https://open.spotify.com/playlist/{id_}"
         try:
             reply = self._http.get(OEMBED_URL, params={"url": page})
         except httpx.HTTPError as e:
+            reach.reachable = False
             _LOG.warning("oembed playlist: couldn't reach Spotify: %s", type(e).__name__)
-            return None
+            raise _OembedNotNow from e
         if reply.status_code != 200:
             _LOG.warning("oembed playlist: Spotify answered %d", reply.status_code)
-            return None
+            if reply.status_code == 404:
+                return None
+            raise _OembedNotNow
         try:
             body = reply.json()
         except ValueError:
             body = None
-        title = body.get("title") if isinstance(body, dict) else None
+        if not isinstance(body, dict):
+            _LOG.warning("oembed playlist: Spotify's reply couldn't be read")
+            raise _OembedNotNow
+        title = body.get("title")
         if not (isinstance(title, str) and title):
             _LOG.warning("oembed playlist: Spotify's reply has no title")
             return None

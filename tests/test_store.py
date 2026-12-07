@@ -208,7 +208,7 @@ def test_a_version_3_database_gains_the_spotify_history_and_keeps_its_rows(tmp_p
         assert store.spotify_history() == []
         store.remember_spotify_play(_played(1), 100.0)
         assert store.spotify_history() == [RecentPlay(100.0, _played(1))]
-    assert _user_version(path) == 4
+    assert _user_version(path) == SCHEMA_VERSION
 
 
 def test_a_migration_that_fails_is_undone_whole(tmp_path):

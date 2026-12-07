@@ -254,6 +254,17 @@ describe('route helpers', () => {
       expect(body.subtitle).toBe('a'.repeat(200))
     })
 
+    test('a title or subtitle is trimmed, and a blank one is null', async () => {
+      expect(await sent({ title: '  Example Mix ', subtitle: ' Demo User ' })).toMatchObject({
+        title: 'Example Mix',
+        subtitle: 'Demo User',
+      })
+      expect(await sent({ title: ' \t ', subtitle: '   ' })).toMatchObject({
+        title: null,
+        subtitle: null,
+      })
+    })
+
     test('an empty or missing title or subtitle is null', async () => {
       expect(await sent({ title: '', subtitle: '' })).toMatchObject({ title: null, subtitle: null })
       expect(await sent({})).toMatchObject({ title: null, subtitle: null, art_url: null })

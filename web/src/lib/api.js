@@ -171,12 +171,13 @@ export const playSpotify = (coord, item, mode) =>
     art_url: art(item.art_url),
   })
 
-// What the hub keeps with a play: text of 1-200 characters, and art at an https:// URL of 1000 at
-// most. Longer text is cut and other art left out, so a play never fails over what Recent shows.
+// What the hub keeps with a play: text of 1-200 characters once trimmed, and art at an https://
+// URL of 1000 at most. Text is trimmed and cut, and other art left out, so a play never fails over
+// what Recent shows.
 
-/** `text` cut to 200 characters (not UTF-16 units: an emoji is one); null if there is none. */
+/** `text` trimmed and cut to 200 characters (not UTF-16 units: an emoji is one); null if blank. */
 function clip(text) {
-  const chars = Array.from(text ?? '')
+  const chars = Array.from((text ?? '').trim())
   return chars.length ? chars.slice(0, 200).join('') : null
 }
 

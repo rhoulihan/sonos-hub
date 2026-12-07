@@ -9,6 +9,7 @@ import base64
 import hashlib
 import json
 import logging
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -269,6 +270,51 @@ def test_logout_when_signed_out_is_204_too(api):
     assert api.post("/api/spotify/logout").status_code == 204
 
 
+def _keep_a_play(store) -> None:
+    store.remember_spotify_play(SpotifyItem(MIX, "playlist", "Example Mix", None, None), 1.0)
+
+
+def test_a_new_sign_in_forgets_what_the_hub_played(signed_in, spotify, store):
+    # Reconnect, perhaps as another account, without disconnecting first.
+    _keep_a_play(store)
+    r = signed_in.post("/api/spotify/complete", json={"pasted": _callback(signed_in, spotify)})
+    assert r.status_code == 200
+    assert store.spotify_history() == []
+
+
+def test_signing_in_after_spotify_ended_the_sign_in_forgets_what_the_hub_played(
+    signed_in, spotify, store
+):
+    _keep_a_play(store)
+    store.clear_spotify_auth()  # as a refused refresh leaves it
+    r = signed_in.post("/api/spotify/complete", json={"pasted": _callback(signed_in, spotify)})
+    assert r.status_code == 200
+    assert store.spotify_history() == []
+
+
+@pytest.mark.parametrize(
+    "pasted",
+    [
+        "http://127.0.0.1:8888/callback?code=AQ-other&state=not-a-sign-in-in-progress",
+        "http://127.0.0.1:8888/callback?error=access_denied&state=x",
+        "not the address",
+    ],
+    ids=["unknown-state", "denied", "malformed"],
+)
+def test_a_failed_sign_in_keeps_what_the_hub_played(signed_in, store, pasted):
+    _keep_a_play(store)
+    r = signed_in.post("/api/spotify/complete", json={"pasted": pasted})
+    assert r.status_code == 422
+    assert len(store.spotify_history()) == 1
+
+
+def test_a_code_spotify_refuses_keeps_what_the_hub_played(signed_in, spotify, store):
+    _keep_a_play(store)
+    pasted = _callback(signed_in, spotify, code="AQ-code-spotify-refuses")
+    assert signed_in.post("/api/spotify/complete", json={"pasted": pasted}).status_code == 422
+    assert len(store.spotify_history()) == 1
+
+
 def test_logout_forgets_what_the_hub_played(signed_in, ids, store):
     # Another account may sign in next: its Recent mustn't show this one's plays.
     play = {"uri": OTHER_MIX, "title": "Example Mix Two"}
@@ -521,6 +567,8 @@ def test_a_uri_the_speaker_refuses_is_409(signed_in, ids, fake):
         {"uri": MIX, "mode": None},
         {"uri": "x" * 201},
         {"uri": MIX, "title": ""},
+        {"uri": MIX, "title": "   "},
+        {"uri": MIX, "title": " \t\n "},
         {"uri": MIX, "title": "x" * 201},
         {"uri": MIX, "title": 5},
         {"uri": MIX, "title": "Example Mix", "subtitle": "x" * 201},
@@ -534,6 +582,23 @@ def test_play_spotify_body_is_checked(signed_in, ids, fake, store, body):
     assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=body).status_code == 422
     assert fake.calls == []
     assert store.spotify_history() == []
+
+
+@pytest.mark.parametrize(
+    ("title", "subtitle", "kept"),
+    [
+        ("  Example Mix  ", " Demo User ", ("Example Mix", "Demo User")),
+        ("Example Mix", "   ", ("Example Mix", None)),
+        ("Example Mix", "", ("Example Mix", None)),
+        (" " + "t" * 200 + " ", None, ("t" * 200, None)),
+    ],
+    ids=["padded", "blank-subtitle", "empty-subtitle", "200-once-stripped"],
+)
+def test_play_spotify_strips_the_title_and_subtitle(signed_in, ids, store, title, subtitle, kept):
+    body = {"uri": MIX, "title": title, "subtitle": subtitle}
+    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=body).status_code == 204
+    (play,) = store.spotify_history()
+    assert (play.item.title, play.item.subtitle) == kept
 
 
 def test_play_spotify_takes_a_title_subtitle_and_art_at_their_longest(signed_in, ids, store):
@@ -631,21 +696,59 @@ def test_a_play_without_a_title_isnt_kept(signed_in, ids, store):
     assert store.spotify_history() == []
 
 
-def test_a_play_that_fails_isnt_kept(signed_in, ids, fake, spotify, store):
-    play = {"uri": MIX, "title": "Example Mix"}
-    assert signed_in.post("/api/groups/RINCON_NOPE/spotify", json=play).status_code == 404
+def _refuse_mix(fake, spotify, ids) -> None:
     fake.spotify_refused.add(MIX)
-    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=play).status_code == 409
-    episode = {"uri": "spotify:episode:EXAMPLEEPISODE", "title": "Example Episode"}
-    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=episode).status_code == 409
+
+
+def _no_liked_songs(fake, spotify, ids) -> None:
     spotify.answers["/me/tracks"] = _fixture("saved_tracks") | {"items": [], "total": 0}
-    liked = {"uri": "liked", "title": "Play Liked Songs"}
-    assert signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=liked).status_code == 409
+
+
+def _patio_offline(fake, spotify, ids) -> None:
     fake.offline.add(ids["Patio"])
-    other = {"uri": OTHER_MIX, "title": "Example Mix Two"}
-    r = signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=other)
-    assert r.status_code == 503
+
+
+@pytest.mark.parametrize(
+    ("change", "room", "play", "status"),
+    [
+        pytest.param(None, "RINCON_NOPE", {"uri": MIX, "title": "Mix"}, 404, id="unknown-room"),
+        pytest.param(_refuse_mix, "Patio", {"uri": MIX, "title": "Mix"}, 409, id="refused"),
+        pytest.param(
+            None,
+            "Patio",
+            {"uri": "spotify:episode:EXAMPLEEPISODE", "title": "Example Episode"},
+            409,
+            id="not-for-sharelink",
+        ),
+        pytest.param(_no_liked_songs, "Patio", {"uri": "liked"}, 409, id="no-liked-songs"),
+        pytest.param(_patio_offline, "Patio", {"uri": MIX, "title": "Mix"}, 503, id="offline"),
+    ],
+)
+def test_a_play_that_fails_isnt_kept(
+    signed_in, ids, fake, spotify, store, change, room, play, status
+):
+    if change is not None:
+        change(fake, spotify, ids)
+    r = signed_in.post(f"/api/groups/{ids.get(room, room)}/spotify", json=play)
+    assert r.status_code == status
     assert store.spotify_history() == []
+
+
+def test_a_play_the_hub_cant_keep_still_plays_and_is_204(
+    signed_in, ids, fake, store, monkeypatch, caplog
+):
+    # The music has started: a full disk or a locked database costs Recent only.
+    def failing(item, played_at):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "remember_spotify_play", failing)
+    play = {"uri": MIX, "title": "Example Title"}
+    with caplog.at_level(logging.WARNING, logger="sonos_hub.api"):
+        r = signed_in.post(f"/api/groups/{ids['Patio']}/spotify", json=play)
+    assert (r.status_code, r.content) == (204, b"")
+    assert fake.calls == [("play_spotify", ids["Patio"], [MIX], "replace")]
+    assert "couldn't keep a Spotify play for Recent" in caplog.text
+    assert "examplemix" not in caplog.text and "Example Title" not in caplog.text
 
 
 def test_liked_songs_signed_out_arent_kept(api, ids, store):
@@ -1260,6 +1363,17 @@ def test_fake_hub_forgets_what_it_played_at_logout(fake_hub, ids):
     assert fake_hub.post(f"/api/groups/{ids['Patio']}/spotify", json=play).status_code == 204
     assert _recent(fake_hub)[0] == album
     assert fake_hub.post("/api/spotify/logout").status_code == 204
+    url = fake_hub.post("/api/spotify/login").json()["url"]
+    assert fake_hub.post("/api/spotify/complete", json={"pasted": url}).status_code == 200
+    assert _recent(fake_hub)[0]["title"] == "Example Mix"
+
+
+def test_fake_hub_forgets_what_it_played_at_reconnect(fake_hub, ids):
+    album = _recent(fake_hub)[2]
+    play = {k: album[k] for k in ("uri", "title", "subtitle", "art_url")}
+    assert fake_hub.post(f"/api/groups/{ids['Patio']}/spotify", json=play).status_code == 204
+    assert fake_hub.post("/api/spotify/complete", json={"pasted": "too short"}).status_code == 422
+    assert _recent(fake_hub)[0] == album  # a failed sign-in keeps it
     url = fake_hub.post("/api/spotify/login").json()["url"]
     assert fake_hub.post("/api/spotify/complete", json={"pasted": url}).status_code == 200
     assert _recent(fake_hub)[0]["title"] == "Example Mix"

@@ -418,8 +418,13 @@ def test_an_oembed_name_is_kept_for_an_hour_like_any_context(library, api, clock
     assert len(api.oembeds) == 2
 
 
-def test_oembed_failing_is_kept_for_an_hour_too(library, api, clock):
-    api.oembed[MADE_ID] = _status(500)
+@pytest.mark.parametrize(
+    "answer",
+    [_status(404), MADE_OEMBED | {"title": ""}, {"thumbnail_url": MADE_ART}],
+    ids=["404", "empty-title", "no-title"],
+)
+def test_oembed_saying_it_has_no_name_is_kept_for_an_hour(library, api, clock, answer):
+    api.oembed[MADE_ID] = answer
     library.recent()
     api.oembed[MADE_ID] = MADE_OEMBED
     clock.now += 3599
@@ -427,6 +432,69 @@ def test_oembed_failing_is_kept_for_an_hour_too(library, api, clock):
     assert len(api.oembeds) == 1
     clock.now += 1
     assert MADE in _uris(library.recent())
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _unreachable,
+        _status(429, **{"Retry-After": "1"}),
+        _status(500),
+        _status(503),
+        httpx.Response(200, text="<html>Example error page</html>"),
+        httpx.Response(200, json=["not", "an", "object"]),
+    ],
+    ids=["unreachable", "429", "500", "503", "not-json", "not-an-object"],
+)
+def test_oembed_failing_just_now_is_asked_again_next_time(library, api, answer):
+    api.oembed[MADE_ID] = answer
+    assert MADE not in _uris(library.recent())
+    api.oembed[MADE_ID] = MADE_OEMBED
+    assert MADE in _uris(library.recent())  # no hour's wait
+    assert len(api.oembeds) == 2
+
+
+def _with_made_playlists(api: FakeApi, *ids: str) -> None:
+    """Recently played, with a play of each Spotify-made playlist of `ids` added at the end."""
+    body = _fixture("recently_played")
+    play = body["items"][-1]
+    for n, id_ in enumerate(ids):
+        context = {"type": "playlist", "uri": f"spotify:playlist:{id_}"}
+        body["items"].append(play | {"context": context, "played_at": f"2026-12-06T0{n}:15:00Z"})
+    api.answers["/me/player/recently-played"] = body
+
+
+def test_oembed_out_of_reach_is_given_up_on_for_the_rest_of_the_call(library, api, caplog):
+    # Each try would wait out the whole timeout: one is enough to know.
+    _with_made_playlists(api, "examplemade00000000003", "examplemade00000000004")
+    api.oembed[MADE_ID] = _unreachable
+    with caplog.at_level(logging.WARNING, logger="sonos_hub.spotify_library"):
+        plays = library.recent()
+    assert _uris(plays) == [MIX, "liked", _track_uri(4), ALBUM, _track_uri(8)]
+    assert len(api.oembeds) == 1
+    assert "examplemade" not in caplog.text
+    # Not kept: the next call asks about each again.
+    api.oembed[MADE_ID] = MADE_OEMBED
+    api.oembed["examplemade00000000003"] = MADE_OEMBED | {"title": "Example Daily Mix"}
+    api.oembed["examplemade00000000004"] = MADE_OEMBED | {"title": "Example Radio Two"}
+    titles = [p.item.title for p in library.recent()]
+    assert {"Example Radio", "Example Daily Mix", "Example Radio Two"} <= set(titles)
+    assert len(api.oembeds) == 4
+
+
+def test_oembed_failing_otherwise_doesnt_stop_it_being_asked_about_the_next(library, api):
+    _with_made_playlists(api, "examplemade00000000003")
+    api.oembed[MADE_ID] = _status(503)
+    api.oembed["examplemade00000000003"] = MADE_OEMBED | {"title": "Example Daily Mix"}
+    assert "Example Daily Mix" in [p.item.title for p in library.recent()]
+    assert len(api.oembeds) == 2
+
+
+def test_a_playlist_spotify_describes_without_a_name_is_named_by_oembed(library, api):
+    api.answers["/playlists/examplemix000000000001"] = _fixture("playlist") | {"name": None}
+    api.oembed["examplemix000000000001"] = MADE_OEMBED | {"title": "Example Mix"}
+    (mix,) = [p.item for p in library.recent() if p.item.uri == MIX]
+    assert mix == SpotifyItem(MIX, "playlist", "Example Mix", None, MADE_ART)
 
 
 def test_recent_keeps_names_and_art_for_an_hour(library, api, clock):
