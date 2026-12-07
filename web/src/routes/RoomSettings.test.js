@@ -480,6 +480,33 @@ describe('changing them', () => {
     expect(sent().map(([, changes]) => changes.balance)).toEqual([0, 6, 1])
   })
 
+  test('a press whose pointerup is lost leaves no detent: keys step past the centre', async () => {
+    render()
+    await open(PATIO)
+    const balance = control('Balance')
+    const down = { clientY: 100, pointerId: 1, bubbles: true }
+    balance.dispatchEvent(new PointerEvent('pointerdown', down))
+    flushSync() // its pointerup never comes here (lost)
+    press(balance, 'ArrowUp')
+    expect(valueOf(balance)).toBe('1')
+    press(balance, 'ArrowUp')
+    expect(valueOf(balance)).toBe('2')
+  })
+
+  test('a turn that ends on blur (no pointerup) leaves no detent behind either', async () => {
+    render()
+    await open(PATIO)
+    const balance = control('Balance')
+    grab(balance)
+    turn(6)
+    balance.dispatchEvent(new FocusEvent('blur'))
+    flushSync()
+    held = null
+    balance.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    flushSync()
+    expect(valueOf(balance)).toBe('5')
+  })
+
   test('RESET sets bass, treble and balance to flat in one request', async () => {
     speakers.PAT = { ...speakers.PAT, bass: 3, treble: -2, balance: 20 }
     render()

@@ -214,7 +214,7 @@ describe('connect', () => {
     expect(box().value).toBe('')
   })
 
-  test('Finish twice quickly sends the paste once', async () => {
+  test('Finish twice quickly sends the paste once: the form is busy meanwhile', async () => {
     const completing = deferred()
     api.spotifyComplete.mockReturnValue(completing.promise)
     await render()
@@ -223,6 +223,8 @@ describe('connect', () => {
     type(box(), PASTED)
     click(save())
     expect(text()).toContain('Connecting…')
+    expect(display.busy).toBe(true)
+    expect(save().getAttribute('aria-disabled')).toBe('true')
     click(save())
     screen.enter()
     completing.resolve({ display_name: 'Demo User' })
@@ -240,6 +242,7 @@ describe('connect', () => {
     expect(document.activeElement).toBe(box())
     expect(box().value).toBe(PASTED) // kept, to fix
     expect(text()).not.toContain('Connecting…')
+    expect(display.busy).toBe(false) // settled: SAVE again
 
     await pasteAndFinish(PASTED)
     expect(api.spotifyComplete).toHaveBeenCalledTimes(2)

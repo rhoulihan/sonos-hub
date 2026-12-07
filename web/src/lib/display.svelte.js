@@ -44,6 +44,7 @@ let valueTimer
 let form = $state.raw(null)
 let refusal = $state.raw(null) // {form, text}: why the open form's save was refused
 let focusRequest = $state(0)
+let busyForm = $state.raw(null) // the form whose save is under way
 let mode = $state(storedMode())
 
 export const display = {
@@ -95,6 +96,7 @@ export const display = {
     }
     form = opened
     refusal = null
+    busyForm = null
     return () => {
       if (form === opened) closed()
     }
@@ -138,8 +140,22 @@ export const display = {
   get focusRequest() {
     return focusRequest
   },
-  /** SAVE (Display.svelte): hand the field's value to onSave. */
+  /**
+   * `target`'s save is under way (`on`), or has settled: while it is, and `target` is the form
+   * open, SAVE does nothing and the display shows it busy (Display.svelte). It ends with the
+   * form, too: closed, or another opened in its place.
+   */
+  setBusy(target, on) {
+    if (on && target && target === form) busyForm = target
+    else if (!on && busyForm === target) busyForm = null
+  },
+  /** Whether the open form's save is under way. */
+  get busy() {
+    return form !== null && busyForm === form
+  },
+  /** SAVE (Display.svelte): hand the field's value to onSave, unless a save is under way. */
   saveForm(text) {
+    if (display.busy) return
     form?.onSave?.(text)
   },
   /** CANCEL (Display.svelte). */
@@ -171,6 +187,7 @@ export const display = {
     form = null
     refusal = null
     focusRequest = 0
+    busyForm = null
     mode = 'now'
   },
 }
@@ -179,5 +196,6 @@ export const display = {
 function closed() {
   form = null
   refusal = null
+  busyForm = null
   toast.uncover()
 }

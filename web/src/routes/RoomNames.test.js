@@ -211,19 +211,25 @@ describe('renaming, in the display', () => {
     expect(document.activeElement).toBe(labelled('Rename Den'))
   })
 
-  test('busy until the hub answers: another Save sends nothing more', async () => {
+  test('busy until answered: SAVE off, the title "…"; another SAVE sends nothing', async () => {
     const reply = deferred()
     api.renameRoom.mockReturnValue(reply.promise)
     render()
     click(labelled('Rename Patio'))
     await settle()
     type('Garden')
+    expect(screen.key('Save').getAttribute('aria-disabled')).toBe('false')
     click(screen.key('Save'))
+    expect(display.busy).toBe(true)
+    expect(screen.key('Save').getAttribute('aria-disabled')).toBe('true')
+    expect(document.querySelector('.display .mirror').textContent).toBe('RENAME PATIO…')
     click(screen.key('Save'))
+    screen.enter()
     expect(api.renameRoom).toHaveBeenCalledOnce()
     reply.resolve(null)
     await settle()
     expect(field()).toBeNull()
+    expect(display.busy).toBe(false)
   })
 
   test('Cancel or Escape closes the form, sends nothing and puts focus back', async () => {
@@ -330,6 +336,17 @@ describe('a name another room has', () => {
     expect(field()).toBeNull()
   })
 
+  test('SAVE again on the same name: focus goes back to the question', async () => {
+    render()
+    await rename('Patio', 'Kitchen')
+    expect(document.activeElement).toBe(button('Cancel'))
+    screen.key('Save').focus()
+    click(screen.key('Save'))
+    await settle()
+    expect(target.querySelectorAll('[role="group"]')).toHaveLength(1)
+    expect(document.activeElement).toBe(button('Cancel'))
+  })
+
   test('whatever its case', async () => {
     render()
     await rename('Patio', 'living room')
@@ -372,6 +389,22 @@ describe('when the hub says no, the form stays and says why', () => {
     expect(field().value).toBe('Garden')
     expect(field().getAttribute('aria-invalid')).toBe('true')
     expect(document.activeElement).toBe(field())
+    expect(display.busy).toBe(false) // settled: SAVE again
+    expect(screen.key('Save').getAttribute('aria-disabled')).toBe('false')
+  })
+
+  test('its message dismissed by a tap: the same words later are not its to dismiss', async () => {
+    api.renameRoom.mockRejectedValue(new ApiError(503, 'unreachable', 'Patio'))
+    render()
+    await rename('Patio', 'Garden')
+    document.querySelector('.display .screen').click() // a tap on the dots
+    flushSync()
+    expect(toast()).toBe('')
+    appToast.report(new ApiError(503, 'unreachable', 'Patio')) // e.g. a volume change elsewhere
+    flushSync()
+    click(screen.key('Cancel'))
+    await settle()
+    expect(toast()).toBe("Patio isn't responding")
   })
 
   test('a room gone offline, its form open (Review Focus 5): it stays; Save says why', async () => {

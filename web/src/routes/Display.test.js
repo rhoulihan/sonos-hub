@@ -847,6 +847,28 @@ describe('a form in the display', () => {
     expect(entry().getAttribute('enterkeyhint')).toBe('done')
   })
 
+  test('a busy form (its save under way): its title ends …, SAVE is off; Enter too', () => {
+    const onSave = vi.fn()
+    render()
+    display.openForm({ title: 'RENAME PATIO', value: 'Garden', onSave })
+    flushSync()
+    display.setBusy(display.form, true)
+    flushSync()
+    step()
+    expect(lastCall(frames.formFrame)[1].title).toBe('RENAME PATIO…')
+    expect(mirror().textContent).toBe('RENAME PATIO…')
+    expect(keyNamed('Save').getAttribute('aria-disabled')).toBe('true')
+    keyNamed('Save').click()
+    const entry = target.querySelector('input.entry')
+    entry.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(onSave).not.toHaveBeenCalled()
+    display.setBusy(display.form, false)
+    flushSync()
+    step()
+    expect(lastCall(frames.formFrame)[1].title).toBe('RENAME PATIO')
+    expect(keyNamed('Save').getAttribute('aria-disabled')).toBe('false')
+  })
+
   test('a form opens with its value selected: typing replaces it', () => {
     render()
     display.openForm({ title: 'RENAME PATIO', value: 'Patio', onSave() {} })

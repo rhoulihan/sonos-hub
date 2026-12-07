@@ -10,7 +10,8 @@
   // unless the user has moved on meanwhile: opened another sheet or panel, or moved focus anywhere.
   //
   // The new name is typed into the display: a RENAME <ROOM> form (lib/display.svelte.js) with
-  // the name in it, selected. SAVE checks it, and a name another room has is asked about in the
+  // the name in it, selected. While a save is under way the form shows it busy (SAVE off, the
+  // title line "RENAME PATIO…"). SAVE checks it, and a name another room has is asked about in the
   // page, in the room's row (not window.confirm(), which TV browsers handle poorly; Confirm can't
   // ask here, since the question comes from SAVE, and only when the name is taken): CANCEL puts
   // focus back in the form, RENAME ANYWAY sends it. A save that fails (the room has gone offline,
@@ -113,6 +114,12 @@
     if (editing && display.form !== renameForm) untrack(stop)
   })
 
+  // Its refusal cleared while its form is still open (typed in, or its message dismissed by a
+  // tap on the dots): that message is no longer its own to dismiss.
+  $effect(() => {
+    if (renameForm && display.form === renameForm && !display.refusal) untrack(() => (problem = ''))
+  })
+
   onDestroy(() => stop())
 
   let movedOnAt = 0 // counts moves on, so a separation's reply can tell one came meanwhile
@@ -208,7 +215,15 @@
       return
     }
     taken = rooms.find((other) => other.uuid !== room.uuid && same(other.name, name)) ?? null
-    if (!taken) send(room, name)
+    if (taken) ask()
+    else send(room, name)
+  }
+
+  /** The question about a name another room has takes focus: as it shows, and on each SAVE of
+   * that name again (the same question, still showing). */
+  async function ask() {
+    await tick()
+    if (mounted()) askCancel?.focus()
   }
 
   async function send(room, name) {
@@ -216,6 +231,7 @@
     saving = true
     const form = renameForm
     const open = () => mounted() && form !== null && display.form === form
+    display.setBusy(form, true) // SAVE off, the title line "RENAME PATIO…", until it settles
     try {
       await api.renameRoom(room.uuid, name)
       toast.show(`Renamed ${room.name} to ${name}`)
@@ -237,6 +253,7 @@
       else toast.report(error)
     } finally {
       saving = false
+      display.setBusy(form, false)
     }
   }
 
@@ -257,7 +274,15 @@
     if (event.key === 'Escape') back()
   }
 
-  const takeFocus = (node) => node.focus() // an attachment: it runs as the element is drawn
+  let askCancel = null // the question's Cancel, while it is drawn
+  /** An attachment: the question's Cancel takes focus as it is drawn, and is kept. */
+  const keepAsk = (node) => {
+    askCancel = node
+    node.focus()
+    return () => {
+      if (askCancel === node) askCancel = null
+    }
+  }
 
   async function openPairing(room) {
     stop()
@@ -397,7 +422,7 @@
                   <div class="ask-row">
                     <span class="question">{question}</span>
                     <span class="choices">
-                      <Key {@attach takeFocus} onclick={back} onkeydown={escape}>Cancel</Key>
+                      <Key {@attach keepAsk} onclick={back} onkeydown={escape}>Cancel</Key>
                       <Key
                         led="red"
                         lit

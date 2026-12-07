@@ -54,19 +54,25 @@
     display.showValue({ label: readout, value: next, min, max, text: text(next) })
   }
 
+  /** A turn has ended (let go, blurred, a key let up): no finger holds it now either. */
   function end() {
     turning = false
+    pointer = false
   }
 </script>
 
 {#if kind === 'knob'}
-  <!-- The knob's own value is ours (bound): a detent puts it back to 0 under the finger. -->
+  <!-- The knob's own value is ours (bound): a detent puts it back to 0 under the finger. A key
+       is no finger: pressed (seen before the knob turns), it ends any press whose release was
+       lost. -->
   <span
     class="knob-box"
     role="none"
     onpointerdown={() => (pointer = true)}
     onpointerup={() => (pointer = false)}
     onpointercancel={() => (pointer = false)}
+    onlostpointercapture={() => (pointer = false)}
+    onkeydowncapture={() => (pointer = false)}
   >
     <Knob
       bind:value={() => shown, (v) => (local = v)}

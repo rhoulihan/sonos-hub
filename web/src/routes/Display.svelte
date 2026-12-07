@@ -11,7 +11,8 @@
   // text, and its focus when it had it. The field is marked invalid only for the form's own
   // refused save (display.refuse), until it is typed in or that message is dismissed. A notice (a
   // search result queued) holds its usual time. The page can ask for focus back in the field
-  // (display.focusForm).
+  // (display.focusForm). While its save is under way (display.setBusy) the title line ends '…'
+  // and SAVE is off (aria-disabled: it keeps focus).
   //
   // The canvas is decoration (aria-hidden). What it shows is always also in a visually hidden
   // mirror (not live). The role="status" region says only news: a notice, or a change of track or
@@ -79,6 +80,10 @@
       display.refusal?.form === display.form &&
       display.refusal.text === formMessage.text,
   )
+  // The form's title line; '…' after it while its save is under way (display.setBusy).
+  const formTitle = $derived(
+    display.form ? `${display.form.title ?? ''}${display.busy ? '…' : ''}` : '',
+  )
   // A search's SAVE searches at once: it reads ENTER.
   const saveLabel = $derived(display.form?.kind === 'search' ? 'Enter' : 'Save')
   const rollCall = $derived(
@@ -92,7 +97,7 @@
 
   /** The layer showing, in words. */
   function mirrorText(layer) {
-    if (layer === 'form') return formMessage?.text ?? display.form.title ?? ''
+    if (layer === 'form') return formMessage?.text ?? formTitle
     if (layer === 'message') return toast.text
     if (layer === 'value') {
       const { label, text } = display.value
@@ -183,9 +188,10 @@
 
   /** The form's title (or a message), a rule, and its keys' labels; the <input> sits between. */
   function formScreen(now, t) {
-    const { title, onSave } = display.form
+    const { onSave } = display.form
     const message = formMessage && { text: formMessage.text, kind: formMessage.kind }
     const age = message ? Math.max(0, (now - formMessage.at) / 1000) : 0
+    const title = formTitle
     formFrame(buf, { title, save: onSave ? saveLabel : null, message, age, flash: !reduced }, t)
   }
 
@@ -484,7 +490,13 @@
     <div class="keys">
       {#if display.form}
         <Key onclick={() => display.cancelForm()}>Cancel</Key>
-        <Key disabled={!display.form.onSave} onclick={() => display.saveForm(input.value)}>
+        <!-- aria-disabled while a save is under way: a focused key that turns disabled loses
+             focus. -->
+        <Key
+          disabled={!display.form.onSave}
+          aria-disabled={display.busy}
+          onclick={() => display.saveForm(input.value)}
+        >
           {saveLabel}
         </Key>
       {:else}

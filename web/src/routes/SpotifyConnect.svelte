@@ -131,6 +131,8 @@
     if (finishing) return
     finishing = true
     const mine = attempt
+    const form = pasteForm
+    display.setBusy(form, true) // SAVE off, the title line "PASTE ADDRESS…", until it settles
     try {
       const { display_name } = await api.spotifyComplete(pasted.trim())
       // Said even for a dropped sign-in: the hub is signed in all the same.
@@ -151,6 +153,7 @@
       display.refuse(error)
     } finally {
       if (mine === attempt) finishing = false
+      display.setBusy(form, false)
     }
   }
 

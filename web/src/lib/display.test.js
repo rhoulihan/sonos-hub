@@ -173,6 +173,36 @@ describe('a form over messages', () => {
     expect(toast.text).toBe('Saved')
   })
 
+  test('setBusy: the open form is busy (its save under way); SAVE does nothing meanwhile', () => {
+    const onSave = vi.fn()
+    display.openForm({ title: 'RENAME PATIO', onSave })
+    const form = display.form
+    expect(display.busy).toBe(false)
+    display.setBusy(form, true)
+    expect(display.busy).toBe(true)
+    display.saveForm('Garden')
+    expect(onSave).not.toHaveBeenCalled()
+    display.setBusy(form, false)
+    expect(display.busy).toBe(false)
+    display.saveForm('Garden')
+    expect(onSave).toHaveBeenCalledWith('Garden')
+  })
+
+  test('busy ends with its form, closed or replaced; a form no longer open is never busy', () => {
+    const close = display.openForm({ title: 'RENAME PATIO', onSave() {} })
+    const first = display.form
+    display.setBusy(first, true)
+    close()
+    expect(display.busy).toBe(false)
+    display.openForm({ title: 'RENAME PATIO', onSave() {} })
+    expect(display.busy).toBe(false) // not the earlier form's
+    display.setBusy(display.form, true)
+    display.openForm({ title: 'PASTE ADDRESS', onSave() {} })
+    expect(display.busy).toBe(false)
+    display.setBusy(first, true) // a form no longer open
+    expect(display.busy).toBe(false)
+  })
+
   test('focusForm asks for the open form’s field to take focus; no form, nothing', () => {
     expect(display.focusRequest).toBe(0)
     display.focusForm()
