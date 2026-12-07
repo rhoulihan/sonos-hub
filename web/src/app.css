@@ -123,6 +123,11 @@
   --panel-1: #232427;
   --well: #050302;
   --amber: #ffb22e;
+  /* Lit amber on the panel (the Queue's playing row): a wash fading to the right, and the glow
+     around lit text. */
+  --amber-wash: rgba(255, 178, 46, 0.16);
+  --amber-wash-end: rgba(255, 178, 46, 0.03);
+  --amber-glow: rgba(255, 178, 46, 0.5);
   --led-green: #4dff6a;
   --led-red: #ff3b2f;
   --tape: #efe6c8;

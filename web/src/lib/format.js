@@ -55,6 +55,20 @@ export function errorText(error) {
 /** A sleep timer's time left, in whole minutes rounded up: sleepLeft(1741) is "30 min". */
 export const sleepLeft = (seconds) => `${Math.ceil(seconds / 60)} min`
 
+const pad2 = (n) => String(n).padStart(2, '0')
+
+/** A track's length as m:ss, in whole seconds: mss(192) is "3:12"; an hour stays in minutes. */
+export function mss(seconds) {
+  const s = Math.floor(seconds)
+  return `${Math.floor(s / 60)}:${pad2(s % 60)}`
+}
+
+/** A longer time as h:mm:ss, in whole seconds: hmmss(5530) is "1:32:10", hmmss(524) "0:08:44". */
+export function hmmss(seconds) {
+  const s = Math.floor(seconds)
+  return `${Math.floor(s / 3600)}:${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}`
+}
+
 /** A count and its noun: plural(1, 'speaker') is "1 speaker", plural(4, 'speaker') "4 speakers". */
 export const plural = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
 

@@ -18,14 +18,14 @@ const STATIONS = ['Example FM', 'Example Jazz', 'Example Classical', 'Example Ne
 // The FAKE hub's queues start empty and the public API cannot fill one, so the first GET of the
 // queue is answered here. Public-domain pieces, no real recordings.
 const QUEUE = [
-  ['Clair de lune', 'Claude Debussy'],
-  ['Gymnopédie 1', 'Erik Satie'],
-  ['Canon in D', 'Johann Pachelbel'],
-  ['The Swan', 'Saint-Saëns'],
-  ['Spring', 'Antonio Vivaldi'],
-  ['Für Elise', 'Beethoven'],
-  ['Nocturne Op. 9', 'Frédéric Chopin'],
-].map(([title, artist], index) => ({ index, title, artist, art_url: null }))
+  ['Clair de lune', 'Claude Debussy', 300],
+  ['Gymnopédie 1', 'Erik Satie', 195],
+  ['Canon in D', 'Johann Pachelbel', 342],
+  ['The Swan', 'Saint-Saëns', 186],
+  ['Spring', 'Antonio Vivaldi', 208],
+  ['Für Elise', 'Beethoven', 175],
+  ['Nocturne Op. 9', 'Frédéric Chopin', 271],
+].map(([title, artist, duration_s], index) => ({ index, title, artist, art_url: null, duration_s }))
 
 // The page's clock, fixed: with the FAKE hub's fixed Spotify sign-in, Settings reads the same
 // "reconnect by" day, never "Reconnect soon", on whatever day the shots are taken.

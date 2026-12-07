@@ -626,9 +626,11 @@ test.describe('queue', () => {
     await card(page, 'Patio').getByRole('link', { name: 'Queue' }).click()
     const list = page.getByRole('list', { name: 'Queue' })
     await expect(list.getByRole('listitem')).toHaveCount(3)
-    await expect(list.getByRole('listitem').first()).toContainText('1')
+    await expect(list.getByRole('listitem').first()).toContainText('01')
     await expect(list.getByRole('listitem').first()).toContainText('Track A')
     await expect(list.getByRole('listitem').first()).toContainText('Artist A')
+    await expect(button(list, 'Move Track A up')).toHaveCount(0) // until EDIT
+    await button(page, 'Edit queue').click()
     await expect(button(list, 'Move Track A up')).toBeDisabled()
     await expect(button(list, 'Move Track C down')).toBeDisabled()
 
