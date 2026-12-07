@@ -6,8 +6,9 @@ import { defineConfig } from 'vite'
 const hub = 'http://localhost:8080'
 
 export default defineConfig({
-  // Chrome 69 is the Samsung Tizen TV browser: it gets the legacy (nomodule) bundle.
-  plugins: [svelte(), legacy({ targets: ['chrome >= 69'] })],
+  // Chrome 69 is the Samsung Tizen TV browser. It runs ES modules, so a modern bundle would win
+  // and fail on newer syntax; renderModernChunks: false gives every browser the legacy bundle.
+  plugins: [svelte(), legacy({ targets: ['chrome >= 69'], renderModernChunks: false })],
   server: {
     proxy: {
       '/api': hub,

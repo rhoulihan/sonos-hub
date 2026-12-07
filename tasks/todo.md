@@ -47,5 +47,5 @@ Spec: docs/superpowers/specs/2026-12-06-sonos-hub-design.md
 - [ ] "Forget speaker" in Settings (retired speakers stay as offline cards)
 - [ ] Optimistic play/pause/mute can flicker for one frame if the 204 beats the WebSocket push
 - [ ] LimitedWarnings never forgets a (room, kind)
-- [ ] Plan 5: Chrome 69 may load the modern bundle (Svelte runtime uses globalThis) — use modernPolyfills or renderModernChunks:false; verify on the real TV
+- [x] Plan 5: Chrome 69 may load the modern bundle (Svelte runtime uses globalThis) — use modernPolyfills or renderModernChunks:false; verify on the real TV
 - [ ] Polish backlog from task reviews (version duplication, test-file splits, small tap targets on inline links, etc.)
