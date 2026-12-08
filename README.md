@@ -129,7 +129,7 @@ hub's messages, and short entries such as a room's new name. Nothing lives only 
 reader can read what it shows, and the page always has the full title too.
 
 <p align="center">
-  <img src="docs/images/display-now-playing.png" alt="The display, now playing: a note in dots, LIVING ROOM + DEN + KITCHEN, MORNING JAZZ · EXAMPLE ARTIST, 1:23 of 3:35 over a progress bar, and its key row under it: ROOMS, MUSIC, QUEUE and SETUP at the left, DISP and TAP at the right" width="720">
+  <img src="docs/images/display-now-playing.png" alt="The display, now playing: the cover art in amber dots, LIVING ROOM + DEN + KITCHEN, MORNING JAZZ · EXAMPLE ARTIST, 1:23 of 3:35 over a progress bar, and its key row under it: ROOMS, MUSIC, QUEUE and SETUP at the left, DISP and TAP at the right" width="720">
 </p>
 
 **Modes.** While it shows a group, **DISP** (or a tap on the dots) cycles three modes, and each
@@ -540,7 +540,7 @@ Built on [SoCo](https://github.com/SoCo/SoCo), [FastAPI](https://fastapi.tiangol
 `web/public/fonts`). Most of the key symbols (ICON KEYS) are adapted from
 [Lucide](https://lucide.dev) icons (ISC License), some of them derived from
 [Feather](https://feathericons.com) (MIT License); see `web/src/kit/icons.js` and
-`web/src/kit/icons.LICENSE`. Not affiliated with or endorsed by Sonos, Inc. or Deezer; "Sonos" is
+`web/public/licenses/lucide-LICENSE.txt` (served with the app). Not affiliated with or endorsed by Sonos, Inc. or Deezer; "Sonos" is
 a trademark of Sonos, Inc.
 
 [MIT](LICENSE)

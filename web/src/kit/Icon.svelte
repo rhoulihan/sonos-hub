@@ -1,6 +1,6 @@
 <script>
   // A key's symbol (ICON KEYS): `name`, one of icons.js, as a 24 px line drawing in the text's
-  // colour. Decoration only: the key says its words (Key's aria-label). 'busy' turns, as the
+  // colour. Decoration only: the key's words name it (visually hidden text, or its label). 'busy' turns, as the
   // spinners do (slowly under reduced motion).
   import { ICONS } from './icons.js'
 

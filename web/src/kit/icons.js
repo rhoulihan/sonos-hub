@@ -6,7 +6,8 @@
  *
  * Most are adapted from Lucide's icons (https://lucide.dev, ISC License), whose set includes icons
  * derived from Feather (https://feathericons.com, MIT License): ADAPTED names the icon each comes
- * from. Lucide's licence, with Feather's notice, is in icons.LICENSE beside this file. The rest,
+ * from. Lucide's licence, with Feather's notice, is in web/public/licenses/lucide-LICENSE.txt
+ * (served with the app as /licenses/lucide-LICENSE.txt). The rest,
  * DRAWN, were drawn for this app.
  */
 
