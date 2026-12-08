@@ -1,26 +1,19 @@
 <script>
-  // A list that could not be read: why, and a button to read it again.
+  // A list that could not be read: why, on a panel, and a key to read it again.
+  import Key from '../kit/Key.svelte'
+  import Panel from '../kit/Panel.svelte'
+
   let { text, onretry } = $props()
 </script>
 
-<p class="note">
-  {text}.
-  <button class="retry" type="button" onclick={onretry}>Try again</button>
-</p>
+<Panel>
+  <p class="note">{text}. <Key icon="retry" onclick={onretry}>Try again</Key></p>
+</Panel>
 
 <style>
   .note {
+    margin: 0 0 8px;
+    padding: 8px 10px;
     color: var(--muted);
-  }
-
-  .retry {
-    min-height: 44px;
-    margin-left: 4px;
-    padding: 0 16px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: transparent;
-    color: var(--text);
-    cursor: pointer;
   }
 </style>

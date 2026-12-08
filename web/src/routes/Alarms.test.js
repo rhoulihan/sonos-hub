@@ -69,10 +69,14 @@ const rows = () => [...target.querySelectorAll('.alarms > li')]
 const button = (label) =>
   [...target.querySelectorAll('button')].find((b) => text(b) === label)
 const labelled = (label) => target.querySelector(`[aria-label="${label}"]`)
+/** The control a <label> with this text names, or the one with this aria-label (a fader, a
+ * switch). */
 const field = (label) => {
   const tag = [...target.querySelectorAll('label')].find((l) => text(l) === label)
-  return target.querySelector(`#${tag.htmlFor}`)
+  return tag ? target.querySelector(`#${tag.htmlFor}`) : labelled(label)
 }
+/** Whether a switch is on. */
+const checked = (element) => element.getAttribute('aria-checked') === 'true'
 const form = () => target.querySelector('form')
 const day = (name) => form().querySelector(`[data-day="${name}"]`)
 const options = (select) => [...select.options].map((o) => [o.value, text(o)])
@@ -179,8 +183,8 @@ describe('on and off', () => {
     const reply = deferred()
     api.setAlarmEnabled.mockReturnValue(reply.promise)
     await render()
-    expect(on('07:00', 'Living Room').checked).toBe(true)
-    expect(on('08:30', 'Patio').checked).toBe(false)
+    expect(checked(on('07:00', 'Living Room'))).toBe(true)
+    expect(checked(on('08:30', 'Patio'))).toBe(false)
     click(on('07:00', 'Living Room'))
     expect(api.setAlarmEnabled).toHaveBeenCalledWith(1, false)
     expect(api.updateAlarm).not.toHaveBeenCalled()
@@ -188,7 +192,7 @@ describe('on and off', () => {
     reply.resolve(null)
     await settle()
     expect(on('07:00', 'Living Room').disabled).toBe(false)
-    expect(on('07:00', 'Living Room').checked).toBe(false)
+    expect(checked(on('07:00', 'Living Room'))).toBe(false)
   })
 
   test('a change the hub refuses: back as it was, and a toast says why', async () => {
@@ -196,7 +200,7 @@ describe('on and off', () => {
     await render()
     click(on('08:30', 'Patio'))
     await settle()
-    expect(on('08:30', 'Patio').checked).toBe(false)
+    expect(checked(on('08:30', 'Patio'))).toBe(false)
     expect(toast()).toBe("Den isn't responding")
   })
 
@@ -227,7 +231,7 @@ describe('adding', () => {
     expect(field('Music').value).toBe('chime')
     expect(field('Volume').value).toBe('20')
     expect(field('Plays for').value).toBe('01:00')
-    expect(field('Include grouped rooms').checked).toBe(false)
+    expect(checked(field('Include grouped rooms'))).toBe(false)
     expect(button('Add alarm')).toBeUndefined() // the form is open
   })
 
@@ -276,6 +280,17 @@ describe('adding', () => {
     expect(form()).toBeNull()
     expect(rows()).toHaveLength(3)
     expect(document.activeElement).toBe(labelled('Edit the alarm at 06:15 in Patio'))
+  })
+
+  test('each day a key with an LED, lit and latched down while the alarm goes off on it', async () => {
+    await render()
+    click(button('Add alarm'))
+    await settle()
+    click(button('Weekends'))
+    const lit = (d) => day(d).querySelector('.led').classList.contains('on')
+    expect(day('SA').classList.contains('key')).toBe(true)
+    expect([lit('SA'), lit('SU'), lit('MO')]).toEqual([true, true, false])
+    expect(day('MO').getAttribute('aria-pressed')).toBe('false')
   })
 
   test('the day shortcuts, and no day at all: it goes off once', async () => {

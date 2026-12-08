@@ -1,5 +1,6 @@
 import ipaddress
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -11,6 +12,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="SONOS_HUB_", env_file=".env", extra="ignore")
 
     port: int = 8080
+    # The address the hub listens on: every one (0.0.0.0), or 127.0.0.1 behind Caddy (README:
+    # "HTTPS with Caddy + Cloudflare DNS"), which is then the only way in.
+    bind: str = "0.0.0.0"
     subnet: str = "192.168.1.0/24"
     db_path: str = "/data/hub.db"
     fake: bool = False
@@ -22,6 +26,9 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     # The Client ID of the owner's Spotify developer app (PKCE: no secret). Empty: Spotify is off.
     spotify_client_id: str = ""
+    # The hub's secure address, e.g. https://sonos.home.example.com, when Caddy serves it: where
+    # Settings' INSTALL sends a browser that opened the hub over plain http. None: there is none.
+    secure_url: str | None = None
 
     @field_validator("log_level")
     @classmethod
@@ -37,6 +44,43 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return tuple(name.strip().lower() for name in value.split(",") if name.strip())
         return value
+
+    @field_validator("bind")
+    @classmethod
+    def _ip_address(cls, value: str) -> str:
+        address = value.strip()
+        try:
+            ipaddress.ip_address(address)
+        except ValueError as e:
+            raise ValueError(
+                f"must be an IP address like 0.0.0.0 or 127.0.0.1, got {value!r}"
+            ) from e
+        return address
+
+    @field_validator("secure_url")
+    @classmethod
+    def _https_origin(cls, value: str | None) -> str | None:
+        """An https:// scheme, host and port at most (lowercased, no trailing slash); empty is
+        None."""
+        if value is None or not value.strip():
+            return None
+        problem = f"must be an https:// address like https://sonos.home.example.com, got {value!r}"
+        try:
+            url = urlsplit(value.strip())
+            port = url.port  # a port that is not a number raises
+        except ValueError as e:
+            raise ValueError(problem) from e
+        if (
+            url.scheme.lower() != "https"
+            or not url.hostname
+            or url.username is not None
+            or url.path not in ("", "/")
+            or url.query
+            or url.fragment
+        ):
+            raise ValueError(problem)
+        host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname  # IPv6
+        return f"https://{host}" + (f":{port}" if port is not None else "")
 
     @field_validator("subnet")
     @classmethod

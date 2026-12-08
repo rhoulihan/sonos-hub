@@ -55,6 +55,14 @@ def spotify_live() -> None:
 
 
 @pytest.fixture
+def tempo_live() -> None:
+    """Skips unless SONOS_HUB_TEMPO_LIVE is 1, which allows one real Deezer lookup of a well-known
+    song: its artist and title are all that is sent."""
+    if live_env("SONOS_HUB_TEMPO_LIVE") != "1":
+        pytest.skip("SONOS_HUB_TEMPO_LIVE is not 1")
+
+
+@pytest.fixture
 def found(live_subnet) -> list[SpeakerInfo]:
     """The speakers a Discover finds on the live subnet."""
     return discover(live_subnet)

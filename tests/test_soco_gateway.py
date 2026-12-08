@@ -1337,6 +1337,32 @@ def test_each_play_mode_reads_as_its_shuffle_and_repeat(network, mode, shuffle, 
     assert (group.shuffle, group.repeat) == (shuffle, repeat)
 
 
+def test_a_group_reads_its_position_length_and_queue_place_when_its_track_is_read(network):
+    gateway = _gateway(network)
+    patio = network[IP[PATIO]]
+    patio.transport = "PLAYING"
+    patio.track = NO_TRACK | {
+        "position": "0:01:02",
+        "duration": "0:02:41",
+        "playlist_position": "3",
+    }
+    patio.media = {"uri": f"x-rincon-queue:{PATIO}#0", "channel": ""}
+    before = time.time()
+    group = gateway.snapshot().groups[1]
+    after = time.time()
+    assert (group.position_s, group.duration_s, group.queue_position) == (62, 161, 3)
+    assert group.position_at is not None and before <= group.position_at <= after
+
+
+def test_a_group_whose_track_cant_be_read_has_no_position(network):
+    gateway = _gateway(network)
+    network[IP[PATIO]].refuse["GetPositionInfo"] = SoCoException("unparseable reply")
+    group = gateway.snapshot().groups[1]
+    assert (group.position_s, group.duration_s, group.position_at, group.queue_position) == (
+        None,
+    ) * 4
+
+
 @pytest.mark.parametrize(
     ("left", "seconds"), [("00:30:00", 1800), ("1:30:00", 5400), ("0:00:07", 7), ("", None)]
 )

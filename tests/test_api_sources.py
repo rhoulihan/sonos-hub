@@ -201,10 +201,10 @@ def test_play_station_shows_its_name(client, ids):
 def test_queue_items(client, ids, fake):
     patio = ids["Patio"]
     art = "http://192.168.1.24:1400/getaa?s=1&u=a"
-    fake.queues[patio] = [QueueItem(0, "A", "Artist", art), QueueItem(1, "B", None, None)]
+    fake.queues[patio] = [QueueItem(0, "A", "Artist", art, 161), QueueItem(1, "B", None, None)]
     assert client.get(f"/api/groups/{patio}/queue").json() == [
-        {"index": 0, "title": "A", "artist": "Artist", "art_url": art},
-        {"index": 1, "title": "B", "artist": None, "art_url": None},
+        {"index": 0, "title": "A", "artist": "Artist", "art_url": art, "duration_s": 161},
+        {"index": 1, "title": "B", "artist": None, "art_url": None, "duration_s": None},
     ]
 
 

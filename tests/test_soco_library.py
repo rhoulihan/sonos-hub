@@ -81,10 +81,16 @@ FAVORITES_DIDL = DIDL.format(
 )
 
 
+# Queue entries' lengths, by title, as their resource's duration; a title not here has none.
+DURATIONS = {"L": "0:02:41", "Z": "0:00:00"}
+
+
 def _track(n: int, title: str) -> str:
+    duration = f' duration="{DURATIONS[title]}"' if title in DURATIONS else ""
     return (
         f'<item id="Q:0/{n}" parentID="Q:0" restricted="true">'
-        f'<res protocolInfo="x-file-cifs:*:audio/mpeg:*">x-file-cifs://nas.example/{title}.mp3</res>'
+        f'<res protocolInfo="x-file-cifs:*:audio/mpeg:*"{duration}>'
+        f"x-file-cifs://nas.example/{title}.mp3</res>"
         f"<upnp:albumArtURI>/getaa?s=1&amp;u={title}</upnp:albumArtURI>"
         f"<dc:title>{title}</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class>"
         f"<dc:creator>Artist {title}</dc:creator></item>"
@@ -368,6 +374,11 @@ def test_queue_items_with_absolute_art():
         QueueItem(0, "A", "Artist A", f"{BASE_URL}/getaa?s=1&u=A"),
         QueueItem(1, "B", "Artist B", f"{BASE_URL}/getaa?s=1&u=B"),
     ]
+
+
+def test_queue_items_have_their_length_when_the_speaker_gives_one():
+    items = soco_library.queue(Coordinator(queue="LAZ"))
+    assert [(q.title, q.duration_s) for q in items] == [("L", 161), ("A", None), ("Z", None)]
 
 
 def test_empty_queue():

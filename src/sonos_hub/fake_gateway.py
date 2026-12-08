@@ -6,8 +6,10 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
+from sonos_hub import fake_art
 from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.gateway import (
     NotSupported,
@@ -55,10 +57,12 @@ _HOME = [
     ("RINCON_000E58A1B2C501400", "Kitchen", "Play:5", "192.168.1.23"),
     ("RINCON_000E58A1B2C601400", "Patio", "Connect:Amp", "192.168.1.24"),
 ]
+# The favorites, and what a Spotify play shows, have placeholder covers the FAKE hub draws.
 _FAVORITES = [
-    Favorite("FV:2/1", "Morning Jazz", None),
-    Favorite("FV:2/2", "Example Radio", None),
+    Favorite("FV:2/1", "Morning Jazz", fake_art.url("sunrise")),
+    Favorite("FV:2/2", "Example Radio", fake_art.url("radio")),
 ]
+_SPOTIFY_ART = fake_art.url("record")
 # The speakers whose device description lists AudioIn, as a Play:5's and a Connect:Amp's do: they
 # have a line-in socket. Every room starts with these settings.
 _LINE_IN_SPEAKERS = {"RINCON_000E58A1B2C501400", "RINCON_000E58A1B2C601400"}
@@ -79,6 +83,13 @@ _ALARMS = [
     ),
     Alarm(2, _HOME[3][0], "08:30", WEEK[5:], False, 15, False, AlarmSource("chime"), "00:30"),
 ]
+
+
+# The length of a track the fake plays that has none of its own: anything but a stream.
+PLACEHOLDER_LENGTH_S = 215
+# The artist of a favorite or Spotify item the fake plays, which carries none of its own: a song
+# with a title, an artist and a URI has a tempo to look up and a beat to tap.
+PLACEHOLDER_ARTIST = "Example Artist"
 
 
 def _clamp(volume: int) -> int:
@@ -103,6 +114,10 @@ class _Group:
     repeat: Repeat = "off"
     crossfade: bool = False
     sleep_ends: float | None = None  # when its sleep timer runs out, by the fake's clock
+    duration_s: int | None = None  # the track's length; None for a stream
+    position: float | None = None  # seconds into the track at `since`; None: nothing started
+    since: float = 0.0  # when `position` was taken, by the fake's clock
+    course: int = 0  # counts changes to how the position runs, so an end no longer due is known
 
 
 class FakeGateway:
@@ -116,7 +131,9 @@ class FakeGateway:
 
     play_spotify queues one entry per URI, titled from `spotify_titles` (filled by FAKE mode's
     Spotify library), else by the URI itself. URIs in `spotify_refused` are refused as a speaker
-    would: one alone is NotSupported, one of several is skipped.
+    would: one alone is NotSupported, one of several is skipped. A favorite or Spotify play has
+    PLACEHOLDER_ARTIST for its artist, and a URI, so it has a tempo and can be tapped, and a
+    placeholder cover (fake_art).
 
     Each room's settings are kept in `settings`; Kitchen (a Play:5) and Patio (a Connect:Amp)
     have a line-in. Its autoplay is read and set only while the hub offers it, as the speakers'.
@@ -124,6 +141,13 @@ class FakeGateway:
     Each group has its play modes, all off at first. A stream (radio) has no shuffle or repeat. A
     sleep timer runs by `clock`; once it has run out, the group is paused and the listeners told,
     as a speaker's event would: `wake(delay, call)` has `call()` made when it is due.
+
+    `clock` is the wall clock (epoch seconds): a group's position runs by it while it plays, from
+    0 when something starts or on next and previous, and stands while it doesn't; each reading is
+    stamped with it. A track is PLACEHOLDER_LENGTH_S long, or its queue entry's length, and runs
+    round to its start again, which the listeners are told when it is due (by `wake`), as a
+    speaker's event would; a stream has no length. Spotify entries are queued with the
+    placeholder length.
 
     Two rooms paired become one, the left one: the right one's speaker is kept in `_partners`,
     under the left one's uuid, until the pair is separated, and is no room meanwhile.
@@ -137,7 +161,7 @@ class FakeGateway:
     def __init__(
         self,
         seed: str = "home",
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = time.time,
         wake: Callable[[float, Callable[[], None]], None] = _wake_after,
     ) -> None:
         if seed != "home":
@@ -219,19 +243,19 @@ class FakeGateway:
 
     def play(self, coord: str) -> None:
         with self._mutation("play", coord, rooms=(coord,)):
-            self._group_of(coord).transport = "PLAYING"
+            self._set_transport(self._group_of(coord), "PLAYING", self._clock())
 
     def pause(self, coord: str) -> None:
         with self._mutation("pause", coord, rooms=(coord,)):
-            self._group_of(coord).transport = "PAUSED_PLAYBACK"
+            self._set_transport(self._group_of(coord), "PAUSED_PLAYBACK", self._clock())
 
     def next(self, coord: str) -> None:
         with self._mutation("next", coord, rooms=(coord,)):
-            pass
+            self._from_the_top(self._group_of(coord))
 
     def previous(self, coord: str) -> None:
         with self._mutation("previous", coord, rooms=(coord,)):
-            pass
+            self._from_the_top(self._group_of(coord))
 
     def set_volume(self, uuid: str, volume: int) -> None:
         with self._mutation("set_volume", uuid, volume, rooms=(uuid,)):
@@ -360,7 +384,13 @@ class FakeGateway:
             fav = next((f for f in self._favorites if f.id == favorite_id), None)
             if fav is None:
                 raise UnknownItem(favorite_id)
-            self._start(leader, Track(title=fav.title, art_url=fav.art_url))
+            track = Track(
+                title=fav.title,
+                artist=PLACEHOLDER_ARTIST,
+                art_url=fav.art_url,
+                uri=f"x-fake-favorite:{fav.id}",
+            )
+            self._start(leader, track)
 
     def play_uri(self, coord: str, uri: str, title: str, radio: bool) -> None:
         with self._mutation("play_uri", coord, uri, title, radio):
@@ -372,7 +402,7 @@ class FakeGateway:
             leader = self._leader(coord)
             item = self._queue_items(leader, index)[index]
             track = Track(title=item.title, artist=item.artist, art_url=item.art_url)
-            self._start(leader, track, queue_index=index)
+            self._start(leader, track, queue_index=index, duration_s=item.duration_s)
 
     def remove_from_queue(self, coord: str, index: int) -> None:
         with self._mutation("remove_from_queue", coord, index):
@@ -407,16 +437,28 @@ class FakeGateway:
         with self._mutation("play_spotify", coord, list(uris), mode):
             check_spotify(uris, mode)
             leader = self._leader(coord)
+            added = [uri for uri in uris if uri not in self.spotify_refused]
             items = [
-                QueueItem(0, self.spotify_titles.get(uri, uri), None, None)
-                for uri in uris
-                if uri not in self.spotify_refused
+                QueueItem(
+                    0,
+                    self.spotify_titles.get(uri, uri),
+                    PLACEHOLDER_ARTIST,
+                    _SPOTIFY_ART,
+                    PLACEHOLDER_LENGTH_S,
+                )
+                for uri in added
             ]
             if not items:
                 raise NotSupported("the fake speaker added none of the Spotify items")
             if mode == "replace":
                 self.queues[leader] = items
-                self._start(leader, Track(title=items[0].title), queue_index=0)
+                track = Track(
+                    title=items[0].title,
+                    artist=PLACEHOLDER_ARTIST,
+                    art_url=_SPOTIFY_ART,
+                    uri=added[0],
+                )
+                self._start(leader, track, queue_index=0, duration_s=items[0].duration_s)
             elif mode == "next":
                 playing = self._group_of(leader).queue_index
                 at = 0 if playing is None else playing + 1
@@ -533,9 +575,9 @@ class FakeGateway:
         ran_out = False
         for g in self._groups:
             if g.sleep_ends is not None and g.sleep_ends <= now:
-                g.sleep_ends, ran_out = None, True
                 if g.transport == "PLAYING":
-                    g.transport = "PAUSED_PLAYBACK"
+                    self._set_transport(g, "PAUSED_PLAYBACK", g.sleep_ends)
+                g.sleep_ends, ran_out = None, True
         return ran_out
 
     def _state(self) -> SystemState:
@@ -553,10 +595,57 @@ class FakeGateway:
                 repeat=g.repeat,
                 crossfade=g.crossfade,
                 sleep_remaining_s=None if g.sleep_ends is None else math.ceil(g.sleep_ends - now),
+                **self._timing(g, now),
             )
             for g in self._groups
         )
         return SystemState(rooms=rooms, groups=groups)
+
+    @staticmethod
+    def _position(g: _Group, now: float) -> float | None:
+        """How far into its track group `g` is at `now`; None if it has started nothing."""
+        if g.position is None:
+            return None
+        position = g.position + (now - g.since if g.transport == "PLAYING" else 0)
+        return position % g.duration_s if g.duration_s else position
+
+    def _timing(self, g: _Group, now: float) -> dict[str, Any]:
+        """Group's position_s, position_at, duration_s and queue_position, read at `now`."""
+        position = self._position(g, now)
+        timing = {"queue_position": None if g.queue_index is None else g.queue_index + 1}
+        if position is not None:
+            timing |= {"position_s": int(position), "position_at": now, "duration_s": g.duration_s}
+        return timing
+
+    def _set_transport(self, g: _Group, transport: Transport, at: float) -> None:
+        """Group `g` plays, or stops playing, from `at`: its position so far is kept."""
+        g.position, g.since, g.transport = self._position(g, at), at, transport
+        self._new_course(g)
+
+    def _from_the_top(self, g: _Group) -> None:
+        """Group `g`'s track starts again from its beginning (a stand-in for the next or the
+        previous one), if it has one."""
+        if g.position is not None:
+            g.position, g.since = 0.0, self._clock()
+            self._new_course(g)
+
+    def _new_course(self, g: _Group) -> None:
+        """Group `g`'s position runs another way from now: an end due before is due no more, and
+        while it plays a track, its end is woken for."""
+        g.course += 1
+        if g.transport == "PLAYING" and g.duration_s and g.position is not None:
+            left = g.duration_s - g.position
+            self._wake(left, partial(self._track_end_due, g, g.course))
+
+    def _track_end_due(self, g: _Group, course: int) -> None:
+        """Group `g`'s track is due to run round to its start: tell the listeners, unless it has
+        gone or its position has run another way since."""
+        with self._lock:
+            due = any(x is g for x in self._groups) and g.course == course
+            if due:
+                self._set_transport(g, g.transport, self._clock())  # wakes for the next end
+        if due:
+            self._notify()
 
     def _check(self, *uuids: str) -> None:
         for uuid in uuids:
@@ -596,7 +685,18 @@ class FakeGateway:
             group.coordinator = group.members[0]
             self.queues[group.coordinator] = queue
 
-    def _start(self, coord: str, track: Track, queue_index: int | None = None) -> None:
-        """Play `track`: entry `queue_index` of the group's queue, or (None) another source."""
+    def _start(
+        self,
+        coord: str,
+        track: Track,
+        queue_index: int | None = None,
+        duration_s: int | None = None,
+    ) -> None:
+        """Play `track` from its start: entry `queue_index` of the group's queue, or (None)
+        another source. It is `duration_s` long, else PLACEHOLDER_LENGTH_S; a stream has none."""
         group = self._group_of(coord)
         group.track, group.transport, group.queue_index = track, "PLAYING", queue_index
+        stream = track.station is not None
+        group.duration_s = None if stream else (duration_s or PLACEHOLDER_LENGTH_S)
+        group.position, group.since = 0.0, self._clock()
+        self._new_course(group)

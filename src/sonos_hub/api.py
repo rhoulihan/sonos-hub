@@ -13,6 +13,7 @@ from dataclasses import asdict
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import FastAPI, Path, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -33,7 +34,8 @@ from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from sonos_hub import __version__, discovery
+from sonos_hub import __version__, art_proxy, discovery, tempo
+from sonos_hub.art_proxy import ArtNotAllowed, ArtProxy, ArtUnavailable
 from sonos_hub.config import Settings
 from sonos_hub.discovery import SpeakerInfo
 from sonos_hub.gateway import (
@@ -75,12 +77,30 @@ from sonos_hub.spotify_library import (
 )
 from sonos_hub.state_hub import StateHub
 from sonos_hub.store import Store
+from sonos_hub.tempo import (
+    TEMPO_LOOKUP,
+    DeezerTempo,
+    NoTrack,
+    TempoLookup,
+    TempoService,
+    tempo_lookup_on,
+)
 
 _LOG = logging.getLogger(__name__)
 
 DiscoverSpeakers = Callable[[str], list[SpeakerInfo]]  # subnet -> the speakers found on it
 
 WS_PING_S = 20  # /ws sends {"type": "ping"} after this many seconds without a message
+ART_URL_MAX = 2000  # characters in GET /api/art's `u`
+# GET /api/art's headers: the browser may keep the image as long as the hub does, never runs it
+# as a page of the hub's (an SVG logo opened on its own could otherwise run its scripts), and
+# gives it to the hub's own pages only (another site's <img> of it sends no Origin to check).
+_ART_HEADERS = {
+    "Cache-Control": f"max-age={art_proxy.CACHE_S}",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
 
 
 class _Body(BaseModel):
@@ -228,6 +248,30 @@ class QueueIndexBody(_Body):
 class QueueMoveBody(_Body):
     index: QueueIndex
     new_index: QueueIndex  # where the entry ends up, as in a Python list
+
+
+BEAT_WITHIN_S = 86_400  # a tapped beat further than this from the hub's clock is no tap's
+
+
+class BeatBody(_Body):
+    """A tempo tapped on the TAP key, and when a beat fell, by the hub's clock (Unix seconds: the
+    client counts from the hub's time on the state message it has)."""
+
+    bpm: float = Field(ge=40, le=250, allow_inf_nan=False)
+    beat_epoch: float = Field(allow_inf_nan=False)
+
+    @field_validator("beat_epoch")
+    @classmethod
+    def _about_now(cls, value: float) -> float:
+        if abs(value - time.time()) > BEAT_WITHIN_S:
+            raise PydanticCustomError("beat_epoch", "must be within a day of now")
+        return value
+
+
+class HubSettingsPatch(_Patch):
+    tempo_lookup: bool | None = None  # look up song tempos on Deezer (sends title and artist)
+
+    _no_null = field_validator("tempo_lookup")(_not_null)
 
 
 class SpotifyPasteBody(_Body):
@@ -393,6 +437,11 @@ async def spotify_error(request: Request, exc: Exception) -> JSONResponse:
     raise exc
 
 
+async def no_track(request: Request, exc: Exception) -> JSONResponse:
+    """A tapped beat for a group whose track has no URI: there is no track for it to hold for."""
+    return JSONResponse({"error": "no_track"}, status_code=409)
+
+
 async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     """FastAPI's 422, without each error's `input` and `ctx`: they echo what was sent, and a
     pasted address holds a sign-in code."""
@@ -434,6 +483,8 @@ def create_app(
     discover_speakers: DiscoverSpeakers | None = None,
     spotify_auth: SpotifySignIn | None = None,
     spotify_library: SpotifyReader | None = None,
+    art_http: httpx.Client | None = None,
+    tempo_lookup: TempoLookup | None = None,
 ) -> FastAPI:
     """The hub's API and SPA. `discover_speakers` runs POST /api/discover's search; by default
     sonos_hub.discovery.discover (multicast, then a subnet scan).
@@ -441,6 +492,12 @@ def create_app(
     `spotify_auth` and `spotify_library` are given together or not at all. By default they are
     the real ones, for settings.spotify_client_id, on an HTTP client of their own that is closed
     at shutdown.
+
+    `art_http` is the client GET /api/art fetches with; by default art_proxy.http_client(), closed
+    at shutdown.
+
+    `tempo_lookup` looks songs' tempos up for the TempoService; by default Deezer's, on
+    tempo.http_client(), closed at shutdown.
     """
     if (spotify_auth is None) != (spotify_library is None):
         raise ValueError("give both spotify_auth and spotify_library, or neither")
@@ -450,6 +507,15 @@ def create_app(
         spotify_auth = SpotifyAuth(store, settings.spotify_client_id, spotify_http)
         spotify_library = SpotifyLibrary(spotify_auth, spotify_http)
     auth, library = spotify_auth, spotify_library
+    own_art_http = art_http is None
+    art_client = art_proxy.http_client() if art_http is None else art_http
+    tempo_http = None
+    if tempo_lookup is None:
+        tempo_http = tempo.http_client()
+        tempo_lookup = DeezerTempo(tempo_http).lookup
+    tempos = TempoService(
+        store, tempo_lookup, lambda: tempo_lookup_on(store), lambda: hub().notify()
+    )
     # Liked Songs are queued after their 204, one add at a time, until done, a newer request
     # changes the group's source, queue or rooms, the group changes some other way, or the hub
     # shuts down. Such requests and each add hold the group's lock, so no liked song lands after
@@ -460,7 +526,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        hub = StateHub(gateway, asyncio.get_running_loop())
+        hub = StateHub(gateway, asyncio.get_running_loop(), annotate=tempos.annotate)
         app.state.hub = hub
         try:
             await hub.start()
@@ -470,17 +536,25 @@ def create_app(
             # Each run stops before its next add: this waits for the adds in flight only.
             await asyncio.gather(*background, return_exceptions=True)
             await hub.stop()
+            await run_in_threadpool(tempos.close)
             await run_in_threadpool(gateway.close)
+            if tempo_http is not None:
+                await run_in_threadpool(tempo_http.close)
             if spotify_http is not None:
                 await run_in_threadpool(spotify_http.close)
+            if own_art_http:
+                await run_in_threadpool(art_client.close)
             store.close()
 
     app = FastAPI(title="Sonos Hub", version=__version__, lifespan=lifespan)
-    app.add_middleware(HostOriginGuard, allowed_hosts=settings.allowed_hosts)
+    app.add_middleware(
+        HostOriginGuard, allowed_hosts=settings.allowed_hosts, origin_checked_paths=("/api/art",)
+    )
     app.state.gateway = gateway
     app.state.store = store
     app.state.settings = settings
     app.state.group_requests = requests
+    app.state.tempo = tempos
     app.add_exception_handler(RequestValidationError, validation_error)
     for error in (
         SpeakerUnreachable,
@@ -493,6 +567,7 @@ def create_app(
     ):
         app.add_exception_handler(error, gateway_error)
     app.add_exception_handler(SpotifyError, spotify_error)  # and every kind of it
+    app.add_exception_handler(NoTrack, no_track)
 
     def hub() -> StateHub:
         return app.state.hub
@@ -589,6 +664,30 @@ def create_app(
             hub().unsubscribe(queue)
             push.cancel()
 
+    # -- art -----------------------------------------------------------------
+
+    art = ArtProxy(
+        art_client,
+        lambda: {room.ip for room in hub().state.rooms.values()},
+        lambda: art_proxy.station_hosts(s.logo_url for s in store.stations()),
+    )
+
+    @app.get("/api/art", response_model=None)
+    def art_pass_through(
+        u: Annotated[str, Query(min_length=1, max_length=ART_URL_MAX)],
+    ) -> Response:
+        """The image at `u`, fetched by the hub so the display's canvas may read it (and an https
+        page may show http art): a known speaker's art, Spotify's, or from a saved station logo's
+        host (see art_proxy). 403 art_not_allowed for any other URL; 502 art_unavailable if it
+        can't be had. A plain `def`: the fetch may take TIMEOUT_S, in the threadpool."""
+        try:
+            body, content_type = art.fetch(u)
+        except ArtNotAllowed:
+            return JSONResponse({"error": "art_not_allowed"}, status_code=403)
+        except ArtUnavailable:
+            return JSONResponse({"error": "art_unavailable"}, status_code=502)
+        return Response(body, media_type=content_type, headers=_ART_HEADERS)
+
     # -- discovery ---------------------------------------------------------
 
     def discover_and_load() -> list[SpeakerInfo]:
@@ -651,6 +750,30 @@ def create_app(
     async def set_sleep_timer(coord: str, body: SleepBody) -> None:
         """Start the sleep timer, `minutes` from now in place of any running; null cancels it."""
         await command(gateway.set_sleep_timer, coord, body.minutes)
+
+    # -- song tempo: the TAP key, and the hub's settings ---------------------------------------
+
+    @app.post("/api/groups/{coord}/beat", status_code=204)
+    async def tap_beat(coord: str, body: BeatBody) -> None:
+        """The TAP key's tempo and beat for the group of room `coord`: every screen follows the
+        beat until the track changes, pauses or is sought (TempoService.tap). 409 no_track if the
+        group's track has no URI."""
+        key = await group_key(coord)
+        await run_in_threadpool(tempos.tap, key, body.bpm, body.beat_epoch)
+        await refresh("a tapped beat")
+
+    @app.get("/api/settings")
+    def hub_settings() -> dict[str, Any]:
+        """The hub's own settings: `tempo_lookup`, whether song tempos are looked up on Deezer;
+        and, read only (SONOS_HUB_SECURE_URL), `secure_url`, the hub's https address or null."""
+        return {"tempo_lookup": tempo_lookup_on(store), "secure_url": settings.secure_url}
+
+    @app.patch("/api/settings", status_code=204)
+    async def update_hub_settings(body: HubSettingsPatch) -> None:
+        if body.tempo_lookup is not None:
+            value = "true" if body.tempo_lookup else "false"
+            await run_in_threadpool(store.set_setting, TEMPO_LOOKUP, value)
+        await refresh("a settings change")  # the tempos come or go with the setting
 
     # -- room commands -----------------------------------------------------
 
@@ -1044,11 +1167,14 @@ async def _push(
     websocket: WebSocket, first: dict[str, Any] | None, queue: asyncio.Queue[dict[str, Any]]
 ) -> None:
     """Send `first` (if any), then every message from `queue`, until the client is gone; a ping
-    whenever nothing has been sent for WS_PING_S."""
+    whenever nothing has been sent for WS_PING_S. A state message goes with `now`, the hub's
+    clock as it is sent, so the client can tell how old its reading is (Group.position_at)."""
     with contextlib.suppress(WebSocketDisconnect):
         message = first
         while True:
             if message is not None:
+                if message["type"] == "state":
+                    message = message | {"now": time.time()}  # the queued one is every client's
                 await websocket.send_json(message)
             try:
                 message = await asyncio.wait_for(queue.get(), WS_PING_S)

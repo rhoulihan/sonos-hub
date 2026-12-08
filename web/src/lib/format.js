@@ -1,6 +1,8 @@
 /** Text for the UI: what a group plays, and what went wrong. */
 import { ApiError } from './api.js'
 
+export { hmmss, mss, pad2 } from './time.js'
+
 /** A group's track as a card's two lines: a station's name first, else the title. */
 export function nowPlaying(track) {
   const { station, title, artist, album } = track ?? {}
@@ -13,6 +15,7 @@ export function nowPlaying(track) {
 const CONFLICTS = new Map([
   ['not_supported', "That isn't supported for this source"],
   ['discover_in_progress', 'Discovery is already running'],
+  ['no_track', 'Nothing is playing to tap along to'],
 ])
 
 // Spotify's errors, by error code, whatever the status (spotify_busy is a 503 with no room).
@@ -56,6 +59,10 @@ export const sleepLeft = (seconds) => `${Math.ceil(seconds / 60)} min`
 
 /** A count and its noun: plural(1, 'speaker') is "1 speaker", plural(4, 'speaker') "4 speakers". */
 export const plural = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
+
+/** A count for the display, in capitals: '1 SONG', '4 SONGS'; '50+ SONGS' when more are to come. */
+export const tally = (n, noun, more = false) =>
+  (more ? `${n}+ ${noun}s` : plural(n, noun)).toUpperCase()
 
 /** The request body's fields a 422 says were refused, e.g. ['url']; none for any other error. */
 export function invalidFields(error) {

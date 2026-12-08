@@ -26,14 +26,22 @@ class HostOriginGuard:
     Host: an IP literal (v4 or v6), `localhost` or one of `allowed_hosts`, on any port; else 400
     {"error": "bad_host"}. That stops DNS rebinding: the attacker's name is not the hub's.
 
-    Origin, on WebSocket handshakes and every request but GET and HEAD: when there is one, it must
-    name the same host and port as Host; else 403 {"error": "forbidden_origin"}. Requests without
-    an Origin (curl, scripts) pass. A refused WebSocket is closed with 1008 before it is accepted.
+    Origin, on WebSocket handshakes, every request but GET and HEAD, and every request to one of
+    `origin_checked_paths` (reads that make the hub fetch from the network): when there is one, it
+    must name the same host and port as Host; else 403 {"error": "forbidden_origin"}. Requests
+    without an Origin (curl, scripts) pass. A refused WebSocket is closed with 1008 before it is
+    accepted.
     """
 
-    def __init__(self, app: ASGIApp, allowed_hosts: Iterable[str] = ()) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        allowed_hosts: Iterable[str] = (),
+        origin_checked_paths: Iterable[str] = (),
+    ) -> None:
         self._app = app
         self._names = {"localhost", *(name.lower() for name in allowed_hosts)}
+        self._checked_paths = frozenset(origin_checked_paths)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in ("http", "websocket"):
@@ -54,17 +62,26 @@ class HostOriginGuard:
             await JSONResponse({"error": error}, status_code=status)(scope, receive, send)
 
     def _known(self, hostname: str | None) -> bool:
-        if not hostname:
-            return False
-        try:
-            ipaddress.ip_address(hostname)
-        except ValueError:
-            return hostname in self._names
-        return True
+        return answers_to(hostname, self._names)
 
-    @staticmethod
-    def _checks_origin(scope: Scope) -> bool:
-        return scope["type"] == "websocket" or scope["method"] not in _UNCHECKED_METHODS
+    def _checks_origin(self, scope: Scope) -> bool:
+        return (
+            scope["type"] == "websocket"
+            or scope["method"] not in _UNCHECKED_METHODS
+            or scope["path"] in self._checked_paths
+        )
+
+
+def answers_to(hostname: str | None, names: Iterable[str]) -> bool:
+    """Whether the hub answers to a request for `hostname` (lowercased): an IP literal, or
+    `localhost` or one of `names`."""
+    if not hostname:
+        return False
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        return hostname in {"localhost", *names}
+    return True
 
 
 def _origin(headers: Headers) -> _HostPort | None:

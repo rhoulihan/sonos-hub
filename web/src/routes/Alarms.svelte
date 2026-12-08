@@ -1,9 +1,10 @@
 <script>
   // Settings › Alarms: the household's Sonos alarms. The speakers keep them, and they go off even
   // when the hub is off; the hub keeps no copy, so they are read each time the page opens, and the
-  // Sonos app shows the same ones. Each has a switch (on or off, sent at once, changing nothing
-  // else), Edit, which reads the alarms again and opens the form with it as it is now, and Delete,
-  // once confirmed. Add alarm opens the form for a new one. One set
+  // Sonos app shows the same ones. Each has a bat-handle switch (on or off, sent at once, changing
+  // nothing else), EDIT, which reads the alarms again and opens the form with it as it is now, and
+  // DELETE, once confirmed. ADD ALARM opens the form for a new one: its days are keys with LEDs,
+  // lit on the days it goes off, its volume a fader. One set
   // in the Sonos app in a way the hub can't read is not listed, so it can't be changed here: a
   // note says how many there are.
   //
@@ -13,6 +14,10 @@
   // for ('other') is kept unless other music is chosen. The form is in the page, below the list,
   // as the stations' is; while it is open, Add alarm is not.
   import { onMount, tick } from 'svelte'
+  import Fader from '../kit/Fader.svelte'
+  import Key from '../kit/Key.svelte'
+  import Panel from '../kit/Panel.svelte'
+  import Toggle from '../kit/Toggle.svelte'
   import {
     DAY_NAMES,
     WEEK,
@@ -65,9 +70,23 @@
   let stations = $state(null)
   let choicesFailed = $state('') // why some could not be read
   let heading
-  let addButton = $state()
-  let editButtons = $state({}) // alarm id -> its Edit button
+  let addButton = null // Add alarm, while it is drawn
+  const editButtons = {} // alarm id -> its Edit key
   let fields = $state({}) // field key -> its element
+
+  /** An attachment: `node` is elements[key] while it is drawn. */
+  const keep = (elements, key) => (node) => {
+    elements[key] = node
+    return () => {
+      if (elements[key] === node) delete elements[key]
+    }
+  }
+  const keepAdd = (node) => {
+    addButton = node
+    return () => {
+      if (addButton === node) addButton = null
+    }
+  }
 
   const roomName = (uuid) => live.state?.rooms[uuid]?.name ?? UNKNOWN_ROOM
   const where = (alarm) => `${alarm.start} in ${roomName(alarm.room_uuid)}`
@@ -316,249 +335,234 @@
 {:else if alarms.length === 0}
   {#if !unreadable}<p class="hint">No alarms yet.</p>{/if}
 {:else}
-  <ul class="alarms" aria-labelledby="alarms-heading">
-    {#each alarms as alarm (alarm.id)}
-      <li class="alarm">
-        <span class="alarm-text">
-          <span class="time" class:off={!alarm.enabled}>{alarm.start}</span>
-          <span class="meta">{roomName(alarm.room_uuid)} · {daysText(alarm.days)}</span>
-          <span class="meta">
-            {sourceText(alarm.source)} · Volume {alarm.volume} · {durationText(alarm.duration)}
+  <Panel>
+    <ul class="alarms" aria-labelledby="alarms-heading">
+      {#each alarms as alarm (alarm.id)}
+        <li class="alarm">
+          <span class="alarm-text">
+            <span class="time" class:off={!alarm.enabled}>{alarm.start}</span>
+            <span class="meta">{roomName(alarm.room_uuid)} · {daysText(alarm.days)}</span>
+            <span class="meta">
+              {sourceText(alarm.source)} · Volume {alarm.volume} · {durationText(alarm.duration)}
+            </span>
           </span>
-        </span>
-        <span class="actions">
-          <label class="toggle act">
-            <input
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-label="Alarm at {where(alarm)}"
-              checked={alarm.enabled}
-              disabled={!!pending[alarm.id]}
-              onchange={(event) => turn(alarm, event.currentTarget.checked)}
-            />
-            <span class="toggle-text" aria-hidden="true">{alarm.enabled ? 'On' : 'Off'}</span>
-          </label>
-          <button
-            class="secondary edit act"
-            type="button"
-            aria-label="Edit the alarm at {where(alarm)}"
-            bind:this={editButtons[alarm.id]}
-            onclick={() => open(alarm)}
-          >
-            Edit
-          </button>
-          <span class="delete act">
-            <Confirm
-              label="Delete"
-              name="Delete the alarm at {where(alarm)}"
-              question="Delete the alarm at {where(alarm)}?"
-              action="Delete"
-              onconfirm={() => remove(alarm)}
-            />
+          <span class="actions">
+            <span class="act">
+              <Toggle
+                label="Alarm"
+                aria-label="Alarm at {where(alarm)}"
+                checked={alarm.enabled}
+                disabled={!!pending[alarm.id]}
+                onchange={(on) => turn(alarm, on)}
+              />
+            </span>
+            <span class="act keys">
+              <Key
+                size="sm"
+                label="Edit the alarm at {where(alarm)}"
+                icon="edit"
+                {@attach keep(editButtons, alarm.id)}
+                onclick={() => open(alarm)}>Edit</Key
+              >
+              <span class="delete">
+                <Confirm
+                  label="Delete"
+                  name="Delete the alarm at {where(alarm)}"
+                  question="Delete the alarm at {where(alarm)}?"
+                  action="Delete"
+                  icon="trash"
+                  onconfirm={() => remove(alarm)}
+                />
+              </span>
+            </span>
           </span>
-        </span>
-      </li>
-    {/each}
-  </ul>
+        </li>
+      {/each}
+    </ul>
+  </Panel>
 {/if}
 {#if alarms && unreadable}
   <p class="hint">{plural(unreadable, 'alarm')} set in the Sonos app can't be shown here.</p>
 {/if}
 
 {#if form}
-  <!-- Escape anywhere in it closes it, as Cancel does. -->
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <form
-    class="form"
-    novalidate
-    aria-labelledby="alarm-form-heading"
-    onsubmit={save}
-    onkeydown={escape}
-  >
-    <h3 class="form-heading" id="alarm-form-heading">
-      {editing ? `Edit the alarm at ${editing.start}` : 'New alarm'}
-    </h3>
+  <div class="form-box">
+    <Panel>
+      <!-- Escape anywhere in it closes it, as Cancel does. -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <form
+        class="form"
+        novalidate
+        aria-labelledby="alarm-form-heading"
+        onsubmit={save}
+        onkeydown={escape}
+      >
+        <h3 class="form-heading" id="alarm-form-heading">
+          {editing ? `Edit the alarm at ${editing.start}` : 'New alarm'}
+        </h3>
 
-    <div class="field">
-      <label class="label" for="alarm-start">Time</label>
-      <input
-        class="input"
-        id="alarm-start"
-        type="time"
-        required
-        aria-invalid={invalid.includes('start')}
-        aria-describedby={problem('start') ? 'alarm-start-problem' : undefined}
-        bind:value={form.start}
-        bind:this={fields.start}
-        oninput={() => edited('start')}
-      />
-      {@render hint('start')}
-    </div>
+        <div class="field">
+          <label class="label" for="alarm-start">Time</label>
+          <input
+            class="input"
+            id="alarm-start"
+            type="time"
+            required
+            aria-invalid={invalid.includes('start')}
+            aria-describedby={problem('start') ? 'alarm-start-problem' : undefined}
+            bind:value={form.start}
+            bind:this={fields.start}
+            oninput={() => edited('start')}
+          />
+          {@render hint('start')}
+        </div>
 
-    <fieldset class="days" aria-describedby="alarm-days-when">
-      <legend class="label">Days</legend>
-      <div class="week">
-        {#each WEEK as day (day)}
-          <button
-            class="day"
-            type="button"
-            data-day={day}
-            aria-pressed={form.days.includes(day)}
-            onclick={() => toggleDay(day)}
+        <fieldset class="days" aria-describedby="alarm-days-when">
+          <legend class="label">Days</legend>
+          <!-- Each day a 44 px key with an LED, lit (and latched down) when the alarm goes off
+               on it. -->
+          <div class="week">
+            {#each WEEK as day (day)}
+              {@const on = form.days.includes(day)}
+              <Key led="green" lit={on} pressed={on} data-day={day} onclick={() => toggleDay(day)}>
+                {DAY_NAMES[day]}
+              </Key>
+            {/each}
+          </div>
+          <div class="shortcuts">
+            <Key size="sm" onclick={() => (form.days = [...WEEK])}>Every day</Key>
+            <Key size="sm" onclick={() => (form.days = [...WEEKDAYS])}>Weekdays</Key>
+            <Key size="sm" onclick={() => (form.days = [...WEEKENDS])}>Weekends</Key>
+          </div>
+          <p class="hint when" id="alarm-days-when">{goesOff(form.days)}</p>
+        </fieldset>
+
+        <div class="field">
+          <label class="label" for="alarm-room">Room</label>
+          <select
+            class="input"
+            id="alarm-room"
+            aria-invalid={invalid.includes('room_uuid')}
+            aria-describedby={problem('room_uuid') ? 'alarm-room_uuid-problem' : undefined}
+            bind:value={form.room_uuid}
+            bind:this={fields.room_uuid}
+            onchange={() => edited('room_uuid')}
           >
-            {DAY_NAMES[day]}
-          </button>
-        {/each}
-      </div>
-      <div class="shortcuts">
-        <button
-          class="secondary shortcut"
-          type="button"
-          onclick={() => (form.days = [...WEEK])}
-        >
-          Every day
-        </button>
-        <button
-          class="secondary shortcut"
-          type="button"
-          onclick={() => (form.days = [...WEEKDAYS])}
-        >
-          Weekdays
-        </button>
-        <button
-          class="secondary shortcut"
-          type="button"
-          onclick={() => (form.days = [...WEEKENDS])}
-        >
-          Weekends
-        </button>
-      </div>
-      <p class="hint when" id="alarm-days-when">{goesOff(form.days)}</p>
-    </fieldset>
-
-    <div class="field">
-      <label class="label" for="alarm-room">Room</label>
-      <select
-        class="input"
-        id="alarm-room"
-        aria-invalid={invalid.includes('room_uuid')}
-        aria-describedby={problem('room_uuid') ? 'alarm-room_uuid-problem' : undefined}
-        bind:value={form.room_uuid}
-        bind:this={fields.room_uuid}
-        onchange={() => edited('room_uuid')}
-      >
-        {#each rooms as room (room.uuid)}
-          <option value={room.uuid}>{room.name}</option>
-        {/each}
-        {#if !roomKnown}
-          <option value={form.room_uuid}>{UNKNOWN_ROOM}</option>
-        {/if}
-      </select>
-      {@render hint('room_uuid')}
-    </div>
-
-    <div class="field">
-      <label class="label" for="alarm-source">Music</label>
-      <select
-        class="input"
-        id="alarm-source"
-        aria-invalid={invalid.includes('source')}
-        aria-describedby={problem('source') ? 'alarm-source-problem' : undefined}
-        bind:value={form.source}
-        bind:this={fields.source}
-        onchange={() => edited('source')}
-      >
-        <option value="chime">Sonos Chime</option>
-        <option value="queue">The room's queue</option>
-        {#if editing?.source.kind === 'other'}
-          <option value="other">
-            As set in the Sonos app{editing.source.title ? `: ${editing.source.title}` : ''}
-          </option>
-        {/if}
-        {#if favoriteChoices.length}
-          <optgroup label="Sonos Favorites">
-            {#each favoriteChoices as choice (choice.value)}
-              <option value={choice.value}>{choice.label}</option>
+            {#each rooms as room (room.uuid)}
+              <option value={room.uuid}>{room.name}</option>
             {/each}
-          </optgroup>
-        {/if}
-        {#if stationChoices.length}
-          <optgroup label="Radio stations">
-            {#each stationChoices as choice (choice.value)}
-              <option value={choice.value}>{choice.label}</option>
+            {#if !roomKnown}
+              <option value={form.room_uuid}>{UNKNOWN_ROOM}</option>
+            {/if}
+          </select>
+          {@render hint('room_uuid')}
+        </div>
+
+        <div class="field">
+          <label class="label" for="alarm-source">Music</label>
+          <select
+            class="input"
+            id="alarm-source"
+            aria-invalid={invalid.includes('source')}
+            aria-describedby={problem('source') ? 'alarm-source-problem' : undefined}
+            bind:value={form.source}
+            bind:this={fields.source}
+            onchange={() => edited('source')}
+          >
+            <option value="chime">Sonos Chime</option>
+            <option value="queue">The room's queue</option>
+            {#if editing?.source.kind === 'other'}
+              <option value="other">
+                As set in the Sonos app{editing.source.title ? `: ${editing.source.title}` : ''}
+              </option>
+            {/if}
+            {#if favoriteChoices.length}
+              <optgroup label="Sonos Favorites">
+                {#each favoriteChoices as choice (choice.value)}
+                  <option value={choice.value}>{choice.label}</option>
+                {/each}
+              </optgroup>
+            {/if}
+            {#if stationChoices.length}
+              <optgroup label="Radio stations">
+                {#each stationChoices as choice (choice.value)}
+                  <option value={choice.value}>{choice.label}</option>
+                {/each}
+              </optgroup>
+            {/if}
+          </select>
+          {@render hint('source')}
+          {#if choicesFailed}
+            <LoadError text={choicesFailed} onretry={readChoices} />
+          {:else if !favorites}
+            <p class="hint">Reading the favorites and radio stations…</p>
+          {/if}
+        </div>
+
+        <div class="field">
+          <span class="top" aria-hidden="true">
+            <span class="label">Volume</span>
+            <span class="value">{form.volume}</span>
+          </span>
+          <Fader
+            value={form.volume}
+            min={0}
+            max={100}
+            label="Volume"
+            oninput={(v) => (form.volume = v)}
+          />
+        </div>
+
+        <div class="field">
+          <label class="label" for="alarm-duration">Plays for</label>
+          <select class="input" id="alarm-duration" bind:value={form.duration}>
+            <option value="">Until stopped</option>
+            {#each durations as duration (duration)}
+              <option value={duration}>{durationText(duration)}</option>
             {/each}
-          </optgroup>
-        {/if}
-      </select>
-      {@render hint('source')}
-      {#if choicesFailed}
-        <LoadError text={choicesFailed} onretry={readChoices} />
-      {:else if !favorites}
-        <p class="hint">Reading the favorites and radio stations…</p>
-      {/if}
-    </div>
+          </select>
+        </div>
 
-    <div class="field">
-      <span class="top">
-        <label class="label" for="alarm-volume">Volume</label>
-        <span class="value" aria-hidden="true">{form.volume}</span>
-      </span>
-      <input
-        class="range"
-        id="alarm-volume"
-        type="range"
-        min="0"
-        max="100"
-        bind:value={form.volume}
-      />
-    </div>
+        <div class="toggles">
+          <Toggle
+            label="Grouped"
+            aria-label="Include grouped rooms"
+            bind:checked={form.include_linked}
+          />
+        </div>
 
-    <div class="field">
-      <label class="label" for="alarm-duration">Plays for</label>
-      <select class="input" id="alarm-duration" bind:value={form.duration}>
-        <option value="">Until stopped</option>
-        {#each durations as duration (duration)}
-          <option value={duration}>{durationText(duration)}</option>
-        {/each}
-      </select>
-    </div>
-
-    <label class="row" for="alarm-linked">
-      <span class="row-label">Include grouped rooms</span>
-      <input
-        class="switch"
-        id="alarm-linked"
-        type="checkbox"
-        role="switch"
-        bind:checked={form.include_linked}
-      />
-    </label>
-
-    <div class="buttons">
-      <button class="primary" type="submit">{editing ? 'Save' : 'Add'}</button>
-      <button class="secondary cancel" type="button" onclick={() => close(true)}>Cancel</button>
-    </div>
-  </form>
+        <div class="buttons">
+          <Key type="submit" icon={editing ? 'check' : 'add'}>{editing ? 'Save' : 'Add'}</Key>
+          <Key icon="close" onclick={() => close(true)}>Cancel</Key>
+        </div>
+      </form>
+    </Panel>
+  </div>
 {:else}
-  <button class="primary add" type="button" bind:this={addButton} onclick={() => open(null)}>
-    Add alarm
-  </button>
+  <div class="add">
+    <Key icon="add" {@attach keepAdd} onclick={() => open(null)}>Add alarm</Key>
+  </div>
 {/if}
 
 <style>
+  /* A module's name, silkscreened above it (as Settings' others). */
   .subheading {
-    font-size: 1.25rem;
+    margin: 0 2px 6px;
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
   }
 
   .hint {
-    margin: 8px 0;
+    margin: 0 2px 8px;
     color: var(--muted);
   }
 
   .alarms {
     margin: 0;
-    padding: 0;
+    padding: 0 10px;
     list-style: none;
   }
 
@@ -568,7 +572,13 @@
     flex-wrap: wrap;
     align-items: center;
     padding: 8px 0;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid #000;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+
+  .alarm:last-child {
+    border-bottom: 0;
+    box-shadow: none;
   }
 
   .alarm-text {
@@ -577,15 +587,20 @@
     margin-right: 8px;
   }
 
+  /* The time lit amber while the alarm is on, as a clock radio's. */
   .time {
     display: block;
-    font-size: 1.4rem;
+    color: var(--amber);
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    font-size: 26px;
     font-weight: 600;
-    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.04em;
+    text-shadow: 0 0 6px var(--amber-glow);
   }
 
   .time.off {
     color: var(--muted);
+    text-shadow: none;
   }
 
   .meta {
@@ -608,82 +623,46 @@
   }
 
   .act {
+    display: flex;
     margin-top: 8px;
   }
 
-  .toggle {
-    display: flex;
+  .act.keys {
+    flex-wrap: wrap;
     align-items: center;
-    min-width: 44px;
-    min-height: 44px;
-    padding: 0 8px;
-    cursor: pointer;
-  }
-
-  .toggle-text {
-    width: 2em;
-    margin-left: 8px;
-  }
-
-  .switch {
-    flex: none;
-    width: 22px;
-    height: 22px;
-    margin: 0;
-  }
-
-  .switch:disabled {
-    cursor: progress;
+    justify-content: flex-end;
+    max-width: 100%;
+    margin-left: 6px;
   }
 
   .delete {
     display: flex;
     flex: 0 1 auto;
     max-width: 100%;
-    margin-left: 8px;
+    margin-left: 6px;
   }
 
-  .primary,
-  .secondary {
-    min-height: 44px;
-    padding: 0 18px;
-    border-radius: 10px;
-    font-weight: 600;
-    cursor: pointer;
+  .add {
+    display: flex;
+    margin-top: 12px;
   }
 
-  .primary {
-    border: none;
-    background: var(--accent);
-    color: var(--accent-text);
-  }
-
-  .secondary {
-    border: 1px solid var(--border);
-    background: transparent;
-    color: var(--text);
-    font-weight: 500;
-  }
-
-  .secondary.edit {
-    margin-left: 8px;
-  }
-
-  .primary.add {
-    margin-top: 16px;
+  .form-box {
+    max-width: 480px;
+    margin-top: 12px;
   }
 
   .form {
-    max-width: 480px;
-    margin-top: 16px;
-    padding: 16px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
+    padding: 10px;
   }
 
   .form-heading {
-    font-size: 1.1rem;
+    margin: 0 2px 8px;
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
   }
 
   .field {
@@ -692,9 +671,13 @@
 
   .label {
     display: block;
-    margin-bottom: 4px;
+    margin: 0 2px 4px;
     padding: 0;
-    font-weight: 500;
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
   }
 
   .input {
@@ -702,20 +685,23 @@
     width: 100%;
     min-height: 44px;
     padding: 8px 12px;
-    border: 1px solid var(--muted);
-    border-radius: 10px;
-    background: var(--bg);
+    border: 0;
+    border-radius: 4px;
+    background: var(--well);
+    box-shadow: inset 0 1px 3px #000;
     color: var(--text);
     font: inherit;
     font-size: 16px; /* smaller zooms the page in on iOS */
   }
 
   .input[aria-invalid='true'] {
-    border: 2px solid var(--danger);
+    box-shadow:
+      inset 0 1px 3px #000,
+      0 0 0 2px var(--danger);
   }
 
   .problem {
-    margin: 4px 0 0;
+    margin: 4px 2px 0;
     color: var(--danger);
     font-size: 0.9rem;
   }
@@ -732,29 +718,11 @@
     grid-gap: 4px;
   }
 
-  /* Seven to a row are under 44 px wide below 400 px: four, then three. */
-  @media (max-width: 399px) {
+  /* Seven to a row are under 44 px wide below 440 px: four, then three. */
+  @media (max-width: 439px) {
     .week {
       grid-template-columns: repeat(4, 1fr);
     }
-  }
-
-  .day {
-    min-width: 0;
-    min-height: 44px;
-    padding: 0;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: transparent;
-    color: var(--text);
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .day[aria-pressed='true'] {
-    border-color: var(--accent);
-    background: var(--accent);
-    color: var(--accent-text);
   }
 
   .shortcuts {
@@ -764,12 +732,8 @@
     margin-top: 8px;
   }
 
-  .secondary.shortcut {
-    padding: 0 4px;
-  }
-
   .hint.when {
-    margin: 8px 0 0;
+    margin: 8px 2px 0;
   }
 
   .top {
@@ -779,34 +743,22 @@
 
   .value {
     margin-left: auto;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
+    color: var(--amber);
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    font-size: 13px;
+    font-weight: 600;
   }
 
-  .range {
-    display: block;
-    width: 100%;
-    min-height: 44px;
-    margin: 0;
-  }
-
-  .row {
+  .toggles {
     display: flex;
-    align-items: center;
-    min-height: 52px;
-    cursor: pointer;
-  }
-
-  .row-label {
-    flex: 1;
-    font-weight: 500;
+    margin-bottom: 4px;
   }
 
   .buttons {
-    margin-top: 16px;
-  }
-
-  .secondary.cancel {
-    margin-left: 8px;
+    display: grid;
+    grid-template-columns: auto auto;
+    grid-gap: 8px;
+    justify-content: start;
+    margin-top: 12px;
   }
 </style>

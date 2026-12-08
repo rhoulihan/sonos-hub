@@ -3,11 +3,18 @@ import { test } from './hub.js'
 
 // The FAKE hub's placeholder home: Living Room + Den + Kitchen (led by Living Room), Patio alone.
 
-/** The card of the group led by `coordinator`. */
+/** The channel strip of the group led by `coordinator`: its tape reads "CH <n> · <rooms>". */
 const card = (page, coordinator) =>
-  page.getByRole('article', { name: new RegExp(`^${coordinator}( \\+|$)`) })
+  page.getByRole('article', { name: new RegExp(`^CH \\d+ · ${coordinator}( · |$)`) })
 const title = (page, coordinator) => card(page, coordinator).getByRole('heading')
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
+/** A room's key in a group sheet: pressed while the room is in the group. */
+const inGroup = (sheet, name) => expect(button(sheet, name)).toHaveAttribute('aria-pressed', 'true')
+const notInGroup = (sheet, name) =>
+  expect(button(sheet, name)).toHaveAttribute('aria-pressed', 'false')
+/** What the display says: a notice (status) or an error (alert), as a screen reader hears it. */
+const said = (page) => page.locator('.display').getByRole('status')
+const alerted = (page) => page.locator('.display').getByRole('alert')
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/')
@@ -18,26 +25,27 @@ test.describe('cards', () => {
   test('one card per group, ordered by coordinator room name', async ({ page }) => {
     await expect(page.getByRole('article')).toHaveCount(2)
     await expect(page.getByRole('article').getByRole('heading')).toHaveText([
-      'Living Room + Den + Kitchen',
-      'Patio',
+      'CH 1 · Living Room · Den · Kitchen',
+      'CH 2 · Patio',
     ])
     await expect(card(page, 'Patio')).toContainText('Nothing playing')
   })
 
-  test('one column on a phone, two from 700 px wide', async ({ page }) => {
+  test('strips stacked under 900 px; from 900 px, side by side, 300 px each', async ({ page }) => {
     const boxes = async () => [
       await page.getByRole('article').nth(0).boundingBox(),
       await page.getByRole('article').nth(1).boundingBox(),
     ]
-    await page.setViewportSize({ width: 699, height: 900 })
+    await page.setViewportSize({ width: 899, height: 900 })
     let [first, second] = await boxes()
     expect(second.x).toBe(first.x)
     expect(second.y).toBeGreaterThanOrEqual(first.y + first.height)
 
-    await page.setViewportSize({ width: 700, height: 900 })
+    await page.setViewportSize({ width: 900, height: 900 })
     ;[first, second] = await boxes()
     expect(second.y).toBe(first.y)
-    expect(second.x).toBeGreaterThanOrEqual(first.x + first.width)
+    expect([first.width, second.width]).toEqual([300, 300])
+    expect(second.x).toBeGreaterThan(first.x + first.width) // a margin between them
   })
 
   test('Music and Queue open the group pages', async ({ page, hub }) => {
@@ -51,13 +59,226 @@ test.describe('cards', () => {
   })
 })
 
+test.describe('the console and the phone', () => {
+  const box = (locator) => locator.boundingBox()
+  /** The display's width in dots, from its canvas's shape: it is always 32 dots tall. */
+  const dots = (page) =>
+    page.locator('.display canvas').evaluate((c) => Math.round((32 * c.width) / c.height))
+  /** How far the page is wider than the screen (0: nothing to scroll sideways). */
+  const sideways = (page) =>
+    page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  /**
+   * Whether the display's canvas is sized for its box: it is sized again 100 ms after a resize
+   * settles, and the strips under it move then. (412 and 360 px are both 128 dots wide.)
+   */
+  const sized = (page) =>
+    page
+      .locator('.display canvas')
+      .evaluate((c) => Math.abs(c.width - c.getBoundingClientRect().width * devicePixelRatio) <= 1)
+  const strips = async (page) => [
+    await box(page.getByRole('article').nth(0)),
+    await box(page.getByRole('article').nth(1)),
+  ]
+  const KEYS = ['Rooms', 'Music', 'Queue', 'Setup', 'Disp', 'Tap']
+
+  /**
+   * The display's key row as laid out: each key's box and legend, and how near its ink (legend
+   * and LED) comes to its sides; and the dot well above the row.
+   */
+  const keyRow = (page) =>
+    page.locator('.display').evaluate((display) => {
+      const well = display.querySelector('.panel').getBoundingClientRect()
+      const keys = [...display.querySelectorAll('button')].map((key) => {
+        const { x, y, width, height, right } = key.getBoundingClientRect()
+        // What shows: the legend (words or a symbol) and the LED; not an icon key's unseen words.
+        const ink = document.createRange()
+        ink.selectNodeContents(key.querySelector('.legend'))
+        const parts = [ink.getBoundingClientRect()]
+        const lamp = key.querySelector('.lamp')
+        if (lamp) parts.push(lamp.getBoundingClientRect())
+        const left = Math.min(...parts.map((r) => r.left))
+        const inkRight = Math.max(...parts.map((r) => r.right))
+        const margin = Math.min(left - x, right - inkRight)
+        return { name: key.textContent.trim(), x, y, width, height, margin }
+      })
+      return { well: { x: well.x, right: well.right, bottom: well.bottom }, keys }
+    })
+
+  /**
+   * One line of keys under the dots: `names` in order, the first at the well's left edge and the
+   * last at its right; each a touch target its legend fits; and no sideways scroll. The keys.
+   */
+  async function oneRow(page, names = KEYS) {
+    const { well, keys } = await keyRow(page)
+    expect(keys.map((key) => key.name)).toEqual(names)
+    for (const [i, key] of keys.entries()) {
+      expect(key.y, `${key.name}: on the line`).toBe(keys[0].y)
+      expect(key.y, `${key.name}: under the dots`).toBeGreaterThan(well.bottom)
+      expect(key.width, `the ${key.name} key's width`).toBeGreaterThanOrEqual(44)
+      expect(key.height, `the ${key.name} key's height`).toBeGreaterThanOrEqual(44)
+      expect(key.margin, `${key.name}: its legend fits`).toBeGreaterThanOrEqual(3)
+      if (i) {
+        const last = keys[i - 1]
+        expect(key.x, `${key.name}: clear of ${last.name}`).toBeGreaterThanOrEqual(
+          last.x + last.width,
+        )
+      }
+    }
+    expect(keys[0].x).toBeCloseTo(well.x, 0) // left-justified under the display
+    const last = keys[keys.length - 1]
+    expect(last.x + last.width).toBeCloseTo(well.right, 0) // and right-justified
+    expect(await sideways(page)).toBe(0)
+    return keys
+  }
+
+  test('a 360 px phone: the display on top, 128 dots wide, its six keys on one line; strips stacked', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 780 })
+    await expect.poll(() => dots(page)).toBe(128)
+    await expect.poll(() => sized(page)).toBe(true)
+    const screen = await box(page.locator('.display'))
+    expect([screen.x, screen.y, screen.width]).toEqual([0, 0, 360])
+    const keys = await oneRow(page)
+    expect(keys[0].y + keys[0].height).toBeLessThan(screen.y + screen.height) // in the display
+
+    const [first, second] = await strips(page)
+    expect(second.x).toBe(first.x)
+    expect(second.y).toBeGreaterThanOrEqual(first.y + first.height)
+
+    // Every key on the page is a touch target, and nothing makes the page scroll sideways.
+    for (const key of await page.locator('main button:visible').all()) {
+      const { width, height } = await box(key)
+      const name = (await key.getAttribute('aria-label')) ?? (await key.textContent()).trim()
+      expect(Math.min(width, height), `the ${name} key`).toBeGreaterThanOrEqual(44)
+    }
+    expect(await sideways(page)).toBe(0)
+  })
+
+  test('a 320 px phone: the six keys still on one line, 44 px each or more, legends inside', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 })
+    await expect.poll(() => sized(page)).toBe(true)
+    await oneRow(page)
+    // A form in the display: CANCEL and SAVE in place of DISP and TAP, on the same line.
+    await button(page.getByRole('navigation'), 'Setup').click()
+    await button(page.getByRole('list', { name: 'Rooms' }), 'Rename Patio').click()
+    await expect(page.getByRole('textbox', { name: 'RENAME PATIO' })).toBeFocused()
+    await oneRow(page, ['Rooms', 'Music', 'Queue', 'Setup', 'Cancel', 'Save'])
+  })
+
+  test('the console at 1280 px: the display across the top, 256 dots wide, its keys under it at both ends; strips side by side', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await expect.poll(() => dots(page)).toBe(256)
+    const screen = await box(page.locator('.display'))
+    expect([screen.x, screen.y, screen.width]).toEqual([0, 0, 1280])
+    const keys = await oneRow(page)
+    expect(keys.map((key) => key.width)).toEqual([88, 88, 88, 88, 88, 88])
+    expect(keys[4].x - (keys[3].x + keys[3].width)).toBeGreaterThan(500) // SETUP ... DISP
+
+    const [first, second] = await strips(page)
+    expect(first.y).toBeGreaterThanOrEqual(screen.y + screen.height)
+    expect(second.y).toBe(first.y)
+    expect(second.x).toBeGreaterThan(first.x + first.width)
+    expect(await sideways(page)).toBe(0)
+  })
+
+  test('ICON KEYS on: every key under the display shows a symbol at 320, 360 and 1280 px; this device keeps it', async ({
+    page,
+  }, testInfo) => {
+    await button(page.getByRole('navigation'), 'Setup').click()
+    const icons = page.getByRole('switch', { name: 'Icon keys' })
+    await expect(icons).not.toBeChecked() // off unless this device turned it on
+    await expect(icons).toHaveAccessibleDescription('Symbols instead of words on the keys')
+    await icons.click()
+    await expect(icons).toBeChecked()
+    await button(page.getByRole('navigation'), 'Rooms').click()
+    await expect(page.getByRole('article')).not.toHaveCount(0)
+
+    /** The display's keys: each a symbol, no words on show, its name and hover text the words
+     * (an icon key keeps its words, visually hidden: they name it). */
+    const symbols = () =>
+      page.locator('.display .keys .key').evaluateAll((keys) =>
+        keys.map((key) => ({
+          name: key.getAttribute('aria-label') ?? key.textContent.trim(),
+          title: key.title,
+          symbol: Boolean(key.querySelector('.legend svg')),
+          words: key.querySelector('.legend').innerText.trim(),
+        })),
+      )
+    const NAMES = ['Rooms', 'Music', 'Queue', 'Setup', 'Display mode', 'Tap tempo']
+    for (const width of [320, 360, 1280]) {
+      await page.setViewportSize({ width, height: 780 })
+      await expect.poll(() => sized(page)).toBe(true)
+      await oneRow(page) // one line, 44 px keys or more, each symbol inside its key
+      const keys = await symbols()
+      expect(keys.map((key) => key.name)).toEqual(NAMES)
+      for (const name of NAMES) {
+        await expect(button(page.locator('.display .keys'), name), name).toHaveCount(1) // as spoken
+      }
+      for (const key of keys) {
+        expect(key.symbol, key.name).toBe(true)
+        expect(key.words, key.name).toBe('')
+        expect(key.title, key.name).not.toBe('')
+      }
+      // One line of symbols: each at the same height, with an LED or without.
+      const tops = await page
+        .locator('.display .keys .legend svg')
+        .evaluateAll((svgs) => svgs.map((svg) => svg.getBoundingClientRect().top))
+      expect(new Set(tops).size, `symbol tops ${tops}`).toBe(1)
+      // A strip's keys too: MUTE, the play modes, GROUP…, MUSIC, QUEUE and CONTROLS.
+      const strip = card(page, 'Living Room')
+      const keyed = (role, name) => strip.getByRole(role, { name, exact: true }).locator('.legend svg')
+      for (const name of ['Mute', 'Shuffle', 'Crossfade', 'Sleep timer', 'Group…']) {
+        await expect(keyed('button', name), name).toHaveCount(1)
+      }
+      for (const name of ['Music', 'Queue']) await expect(keyed('link', name), name).toHaveCount(1)
+      await expect(keyed('button', 'Room controls for Living Room + Den + Kitchen')).toHaveCount(1)
+      await testInfo.attach(`icon keys at ${width} px`, {
+        body: await page.screenshot(),
+        contentType: 'image/png',
+      })
+    }
+
+    // A form: CANCEL and SAVE are symbols too.
+    await button(page.getByRole('navigation'), 'Setup').click()
+    await button(page.getByRole('list', { name: 'Rooms' }), 'Rename Patio').click()
+    await expect(page.getByRole('textbox', { name: 'RENAME PATIO' })).toBeFocused()
+    const form = (await symbols()).slice(4)
+    expect(form.map((key) => [key.name, key.symbol, key.words])).toEqual([
+      ['Cancel', true, ''],
+      ['Save', true, ''],
+    ])
+    await button(page.locator('.display'), 'Cancel').click()
+
+    // A tab of symbols still names its panel: Music's sources.
+    await button(page.getByRole('navigation'), 'Rooms').click()
+    await card(page, 'Living Room').getByRole('link', { name: 'Music', exact: true }).click()
+    await page.getByRole('tab', { name: 'Radio', exact: true }).click()
+    await expect(page.getByRole('tabpanel', { name: 'Radio', exact: true })).toBeVisible()
+
+    await button(page.getByRole('navigation'), 'Setup').click()
+    await page.reload()
+    await expect(page.getByRole('switch', { name: 'Icon keys' })).toBeChecked()
+    await expect(button(page.getByRole('navigation'), 'Setup').locator('.legend svg')).toHaveCount(1)
+    // Off again: the words are back at once.
+    await page.getByRole('switch', { name: 'Icon keys' }).click()
+    await expect(button(page.getByRole('navigation'), 'Setup')).toHaveText('Setup')
+    await expect(button(page.getByRole('navigation'), 'Setup').locator('svg')).toHaveCount(0)
+  })
+})
+
 test.describe('grouping', () => {
   test('Group… then Kitchen: Kitchen joins Patio within 2 s', async ({ page, hub }) => {
     await button(card(page, 'Patio'), 'Group…').click()
     const sheet = page.getByRole('dialog')
-    await sheet.getByRole('checkbox', { name: 'Kitchen' }).check()
-    await expect(title(page, 'Patio')).toHaveText('Patio + Kitchen', { timeout: 2000 })
-    await expect(title(page, 'Living Room')).toHaveText('Living Room + Den')
+    await button(sheet, 'Kitchen').click()
+    await expect(title(page, 'Patio')).toHaveText('CH 2 · Patio · Kitchen', { timeout: 2000 })
+    await expect(title(page, 'Living Room')).toHaveText('CH 1 · Living Room · Den')
+    await inGroup(sheet, 'Kitchen')
     expect((await hub.groupOf('Kitchen')).room_uuids).toContain((await hub.room('Patio')).uuid)
 
     await button(sheet, 'Done').click()
@@ -66,12 +287,12 @@ test.describe('grouping', () => {
 
   test('unchecking a room takes it out of the group', async ({ page }) => {
     await button(card(page, 'Living Room'), 'Group…').click()
-    await page.getByRole('dialog').getByRole('checkbox', { name: 'Den' }).uncheck()
+    await button(page.getByRole('dialog'), 'Den').click()
     await expect(page.getByRole('article')).toHaveCount(3)
     await expect(page.getByRole('article').getByRole('heading')).toHaveText([
-      'Den',
-      'Living Room + Kitchen',
-      'Patio',
+      'CH 1 · Den',
+      'CH 2 · Living Room · Kitchen',
+      'CH 3 · Patio',
     ])
   })
 
@@ -80,43 +301,41 @@ test.describe('grouping', () => {
   }) => {
     await button(card(page, 'Living Room'), 'Group…').click()
     const sheet = page.getByRole('dialog')
-    await sheet.getByRole('checkbox', { name: 'Living Room' }).click()
+    await button(sheet, 'Living Room').click()
     await expect(page.getByRole('article').getByRole('heading')).toHaveText([
-      'Den + Kitchen',
-      'Living Room',
-      'Patio',
+      'CH 1 · Den · Kitchen',
+      'CH 2 · Living Room',
+      'CH 3 · Patio',
     ])
     await expect(sheet).toBeVisible()
     expect(await sheet.evaluate((dialog) => dialog.matches(':modal'))).toBe(true)
-    await expect(sheet.getByRole('checkbox', { name: 'Living Room' })).toBeChecked()
-    await expect(sheet.getByRole('checkbox', { name: 'Living Room' })).toBeDisabled()
-    await expect(sheet.getByRole('checkbox', { name: 'Den' })).not.toBeChecked()
-    await expect(sheet.getByRole('checkbox', { name: 'Kitchen' })).not.toBeChecked()
+    await inGroup(sheet, 'Living Room')
+    await expect(button(sheet, 'Living Room')).toBeDisabled()
+    await notInGroup(sheet, 'Den')
+    await notInGroup(sheet, 'Kitchen')
   })
 
   test('quick taps are applied in order: the last one wins', async ({ page }) => {
     await button(card(page, 'Patio'), 'Group…').click()
     const sheet = page.getByRole('dialog')
-    await sheet.getByRole('checkbox', { name: 'Kitchen' }).click()
-    await sheet.getByRole('checkbox', { name: 'Den' }).click()
-    await sheet.getByRole('checkbox', { name: 'Kitchen' }).click() // waits while its join runs
+    await button(sheet, 'Kitchen').click()
+    await button(sheet, 'Den').click()
+    await button(sheet, 'Kitchen').click() // waits while its join runs
     await expect(page.getByRole('article').getByRole('heading')).toHaveText([
-      'Kitchen',
-      'Living Room',
-      'Patio + Den',
+      'CH 1 · Kitchen',
+      'CH 2 · Living Room',
+      'CH 3 · Patio · Den',
     ])
-    await expect(sheet.getByRole('checkbox', { name: 'Kitchen' })).not.toBeChecked()
-    await expect(sheet.getByRole('checkbox', { name: 'Den' })).toBeChecked()
+    await notInGroup(sheet, 'Kitchen')
+    await inGroup(sheet, 'Den')
   })
 
-  test('the sheet checks the rooms in this group and only those', async ({ page }) => {
+  test('the sheet presses the rooms in this group and only those', async ({ page }) => {
     await button(card(page, 'Patio'), 'Group…').click()
     const sheet = page.getByRole('dialog')
-    await expect(sheet.getByRole('checkbox', { name: 'Patio' })).toBeChecked()
-    await expect(sheet.getByRole('checkbox', { name: 'Patio' })).toBeDisabled() // alone: stays
-    for (const other of ['Den', 'Kitchen', 'Living Room']) {
-      await expect(sheet.getByRole('checkbox', { name: other })).not.toBeChecked()
-    }
+    await inGroup(sheet, 'Patio')
+    await expect(button(sheet, 'Patio')).toBeDisabled() // alone: stays
+    for (const other of ['Den', 'Kitchen', 'Living Room']) await notInGroup(sheet, other)
     await page.keyboard.press('Escape')
     await expect(sheet).toBeHidden()
   })
@@ -125,7 +344,7 @@ test.describe('grouping', () => {
     await button(page, 'All rooms').click()
     await expect(page.getByRole('article')).toHaveCount(1)
     await expect(page.getByRole('article').getByRole('heading')).toHaveText(
-      'Living Room + Den + Kitchen + Patio',
+      'CH 1 · Living Room · Den · Kitchen · Patio',
     )
   })
 })
@@ -201,6 +420,8 @@ test.describe('transport and volume', () => {
 
   test('dragging a slider sends the value it is released at', async ({ page, hub }) => {
     const slider = card(page, 'Patio').getByRole('slider', { name: 'Group volume, Patio' })
+    // Mid-screen: clear of the display pinned on top and the keys along the bottom on a phone.
+    await slider.evaluate((element) => element.scrollIntoView({ block: 'center' }))
     const box = await slider.boundingBox()
     const y = box.y + box.height / 2
     await page.mouse.move(box.x + box.width * 0.2, y)
@@ -213,19 +434,261 @@ test.describe('transport and volume', () => {
     await expect(slider).toHaveValue(String(released))
   })
 
-  test('a room slider and mute act on that room', async ({ page, hub }) => {
-    const living = card(page, 'Living Room')
-    await button(living, 'Rooms').click()
-    await living.getByRole('slider', { name: 'Kitchen volume' }).fill('55')
+  test("a room's fader and MUTE in the group sheet act on that room", async ({ page, hub }) => {
+    await button(card(page, 'Living Room'), 'Group…').click()
+    const sheet = page.getByRole('dialog')
+    await sheet.getByRole('slider', { name: 'Kitchen volume' }).fill('55')
     await expect.poll(async () => (await hub.room('Kitchen')).volume).toBe(55)
     expect((await hub.room('Den')).volume).toBe(20)
 
-    const mute = living.getByRole('button', { name: 'Mute Den' })
+    const mute = button(sheet, 'Mute Den')
     await mute.click()
     await expect(mute).toHaveAttribute('aria-pressed', 'true')
     expect((await hub.room('Den')).muted).toBe(true)
     await mute.click()
     await expect(mute).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  test("a strip's MUTE mutes every room in its group, and unmutes them", async ({ page, hub }) => {
+    const mute = button(card(page, 'Living Room'), 'Mute')
+    await mute.click()
+    await expect(mute).toHaveAttribute('aria-pressed', 'true')
+    for (const name of ['Living Room', 'Den', 'Kitchen']) {
+      await expect.poll(async () => (await hub.room(name)).muted).toBe(true)
+    }
+    expect((await hub.room('Patio')).muted).toBe(false)
+    await mute.click()
+    await expect(mute).toHaveAttribute('aria-pressed', 'false')
+    await expect.poll(async () => (await hub.room('Den')).muted).toBe(false)
+  })
+
+  test('the ladder lights with the group volume', async ({ page }) => {
+    const patio = card(page, 'Patio')
+    const lit = patio.locator('.seg.on')
+    await expect(lit).toHaveCount(2) // 20 of 100: 2 of 12
+    await patio.getByRole('slider', { name: 'Group volume, Patio' }).fill('100')
+    await expect(lit).toHaveCount(12)
+  })
+})
+
+test.describe('room controls', () => {
+  /** A strip's CONTROLS key: "Room controls for <its rooms>". */
+  const controlsKey = (strip) => strip.getByRole('button', { name: /^Room controls for / })
+  /** A strip's controls, while they are drawn: a region named by its tape. */
+  const controlsOf = (strip) => strip.getByRole('region', { name: /^CH \d+ · / })
+  const read = (hub, room) => hub.request('GET', `/api/rooms/${room.uuid}/settings`)
+  const mirror = (page) => page.locator('.display .mirror')
+  /** Whether the display's canvas is sized for its box: the strips under it move when it is. */
+  const sized = (page) =>
+    page
+      .locator('.display canvas')
+      .evaluate((c) => Math.abs(c.width - c.getBoundingClientRect().width * devicePixelRatio) <= 1)
+
+  test("CONTROLS slides a strip's room settings open under it, no dialog: they reach the room's speaker", async ({
+    page,
+    hub,
+  }) => {
+    const patio = await hub.room('Patio') // a Connect:Amp: it has a line-in
+    const strip = card(page, 'Patio')
+    await expect(controlsKey(strip)).toHaveAttribute('aria-expanded', 'false')
+    await controlsKey(strip).click()
+    await expect(controlsKey(strip)).toHaveAttribute('aria-expanded', 'true')
+    const panel = controlsOf(strip)
+    await expect(panel).toHaveAccessibleName('CH 2 · Patio')
+    await expect(panel).toBeFocused()
+    await expect(page.getByRole('dialog')).toHaveCount(0) // nothing modal: the display in sight
+    const bass = panel.getByRole('slider', { name: 'Bass' })
+    await expect(bass).toHaveAttribute('aria-valuenow', '0')
+    await expect(panel.getByRole('button', { name: 'Den', exact: true })).toHaveCount(0) // alone
+
+    // A knob turns from the keyboard: a step an arrow, a tenth of the range a page. The display
+    // shows its value.
+    await bass.focus()
+    for (let i = 0; i < 4; i += 1) await bass.press('ArrowUp')
+    await expect.poll(async () => (await read(hub, patio)).bass).toBe(4)
+    await expect(bass).toHaveAttribute('aria-valuetext', '+4')
+    await expect(mirror(page)).toHaveText('PATIO · BASS: +4')
+    const balance = panel.getByRole('slider', { name: 'Balance' })
+    await balance.press('PageDown')
+    for (let i = 0; i < 10; i += 1) await balance.press('ArrowDown')
+    await expect.poll(async () => (await read(hub, patio)).balance).toBe(-30)
+    await expect(balance).toHaveAttribute('aria-valuetext', '30 to the left')
+
+    // And under a finger: 160 px of drag cover its range, so 8 px a step of treble's 20.
+    const treble = panel.getByRole('slider', { name: 'Treble' })
+    const box = await treble.boundingBox()
+    const [x, y] = [box.x + box.width / 2, box.y + 32]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y - 24, { steps: 4 })
+    await expect(mirror(page)).toHaveText('PATIO · TREBLE: +3')
+    await page.mouse.up()
+    await expect.poll(async () => (await read(hub, patio)).treble).toBe(3)
+
+    await panel.getByRole('switch', { name: 'Loudness' }).click()
+    await expect.poll(async () => (await read(hub, patio)).loudness).toBe(false)
+    await expect(panel.getByRole('switch', { name: 'Loudness' })).not.toBeChecked()
+    await button(panel, 'Reset').click()
+    await expect
+      .poll(async () => {
+        const now = await read(hub, patio)
+        return [now.bass, now.treble, now.balance]
+      })
+      .toEqual([0, 0, 0])
+    await expect(bass).toHaveAttribute('aria-valuenow', '0')
+
+    await panel.getByRole('slider', { name: 'Source level' }).fill('7')
+    await expect.poll(async () => (await read(hub, patio)).line_in.level).toBe(7)
+    // AUTOPLAY shows only while the hub offers it (gateway.AUTOPLAY_VERIFIED), as its read says:
+    // until its Source is checked against the Sonos app, its fields are null.
+    const offered = (await read(hub, patio)).line_in.autoplay_include_linked !== null
+    await expect(button(panel, 'Autoplay')).toHaveCount(offered ? 1 : 0)
+
+    // Escape closes them; focus goes back to CONTROLS.
+    await bass.press('Escape')
+    await expect(controlsKey(strip)).toHaveAttribute('aria-expanded', 'false')
+    await expect(controlsKey(strip)).toBeFocused()
+    await expect(panel).toBeHidden()
+  })
+
+  test('a grouped strip picks its room; opening another strip closes the first', async ({
+    page,
+    hub,
+  }) => {
+    const den = await hub.room('Den') // a Play:3: no line-in
+    const living = card(page, 'Living Room')
+    const patio = card(page, 'Patio')
+    await controlsKey(patio).click()
+    await expect(controlsOf(patio)).toBeVisible()
+
+    await controlsKey(living).click()
+    await expect(controlsKey(patio)).toHaveAttribute('aria-expanded', 'false')
+    await expect(controlsOf(patio)).toBeHidden()
+    const panel = controlsOf(living)
+    const rooms = panel.getByRole('group', { name: 'Room to adjust' }).getByRole('button')
+    await expect(rooms).toHaveText(['Living Room', 'Den', 'Kitchen'])
+    await expect(rooms.first()).toHaveAttribute('aria-pressed', 'true')
+
+    await button(panel, 'Den').click()
+    await expect(button(panel, 'Den')).toHaveAttribute('aria-pressed', 'true')
+    await expect(panel.getByRole('heading', { name: 'Line-in' })).toHaveCount(0)
+    const bass = panel.getByRole('slider', { name: 'Bass' })
+    await bass.press('ArrowDown')
+    await expect.poll(async () => (await read(hub, den)).bass).toBe(-1)
+    await expect(mirror(page)).toHaveText('DEN · BASS: −1')
+    expect((await read(hub, den)).line_in).toBeNull()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  })
+
+  test('the slide: 200 ms, and none under reduced motion', async ({ page }) => {
+    const drawer = card(page, 'Patio').locator('.drawer')
+    const timing = () => drawer.evaluate((e) => getComputedStyle(e).transitionDuration)
+    expect(await timing()).toBe('0.2s, 0.2s, 0s') // max-height, opacity; visibility at the end
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    expect(await timing()).toBe('0s')
+    await controlsKey(card(page, 'Patio')).click()
+    await expect(controlsOf(card(page, 'Patio'))).toBeVisible()
+    await controlsKey(card(page, 'Patio')).click()
+    await expect(controlsOf(card(page, 'Patio'))).toHaveCount(0) // closed at once
+  })
+
+  test('opening, focus goes in at once; sliding closed, no taps, and hidden as the slide ends', async ({
+    page,
+  }) => {
+    const patio = card(page, 'Patio')
+    const drawer = patio.locator('.drawer')
+    const style = () =>
+      drawer.evaluate((e) => [getComputedStyle(e).pointerEvents, getComputedStyle(e).visibility])
+    expect(await style()).toEqual(['none', 'hidden']) // closed
+    await controlsKey(patio).click()
+    await expect(drawer).toBeFocused() // shown at once: the slide doesn't keep focus out
+    expect(await style()).toEqual(['auto', 'visible'])
+    await expect(patio.locator('.drawer.settled')).toHaveCount(1)
+    await controlsKey(patio).click()
+    expect((await style())[0]).toBe('none') // sliding closed: its keys and knobs take no taps
+    await expect.poll(style).toEqual(['none', 'hidden'])
+    await expect(controlsKey(patio)).toBeFocused()
+  })
+
+  /** Each box clear of the others, and inside `outer`. */
+  function laidOut(boxes, outer, what) {
+    for (const [i, b] of boxes.entries()) {
+      expect(b.x, `${what} ${i}: inside`).toBeGreaterThanOrEqual(outer.x)
+      expect(b.x + b.width, `${what} ${i}: inside`).toBeLessThanOrEqual(outer.x + outer.width + 0.5)
+      if (!i) continue
+      expect(b.x, `${what} ${i}: clear of the last`).toBeGreaterThanOrEqual(
+        boxes[i - 1].x + boxes[i - 1].width,
+      )
+    }
+  }
+
+  for (const width of [320, 360]) {
+    test(`a ${width} px phone: a grouped strip's controls fit, its keys touch targets, nothing scrolls sideways`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 700 })
+      await expect.poll(() => sized(page)).toBe(true)
+      const living = card(page, 'Living Room')
+      await controlsKey(living).click()
+      const panel = controlsOf(living)
+      await expect(panel.getByRole('slider', { name: 'Bass' })).toBeVisible()
+      await expect(living.locator('.drawer.settled')).toHaveCount(1) // the slide done
+      const strip = await living.boundingBox()
+      const keys = [controlsKey(living), ...(await panel.getByRole('button').all())]
+      for (const key of keys) {
+        const { width: w, height: h } = await key.boundingBox()
+        const name = (await key.getAttribute('aria-label')) ?? (await key.textContent()).trim()
+        expect(Math.min(w, h), `the ${name} key`).toBeGreaterThanOrEqual(44)
+      }
+      const knobs = await Promise.all(
+        ['Bass', 'Treble', 'Balance'].map((name) =>
+          panel.getByRole('slider', { name }).boundingBox(),
+        ),
+      )
+      expect(new Set(knobs.map((b) => b.y)).size, 'the knobs on one line').toBe(1)
+      laidOut(knobs, strip, 'knob')
+      const switches = await Promise.all(
+        (await panel.getByRole('switch').all()).map((s) => s.boundingBox()),
+      )
+      expect(new Set(switches.map((b) => b.y)).size, 'the switches on one line').toBe(1)
+      laidOut(switches, strip, 'switch')
+      const rooms = await Promise.all(
+        (await panel.getByRole('group', { name: 'Room to adjust' }).getByRole('button').all()).map(
+          (key) => key.boundingBox(),
+        ),
+      )
+      laidOut(rooms, strip, 'room key')
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        ),
+      ).toBe(0)
+      // The open strip pushes the next one down.
+      const next = await card(page, 'Patio').boundingBox()
+      expect(next.y).toBeGreaterThanOrEqual(strip.y + strip.height)
+    })
+  }
+
+  test('the console: an open strip grows taller, the others keep their place', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await expect.poll(() => sized(page)).toBe(true)
+    const living = card(page, 'Living Room')
+    /** The strips' boxes on the page (focus going into the controls may scroll it). */
+    const boxes = () =>
+      page.getByRole('article').evaluateAll((strips) =>
+        strips.map((strip) => {
+          const { x, y, width, height } = strip.getBoundingClientRect()
+          return { x, y: y + window.scrollY, width, height }
+        }),
+      )
+    const before = await boxes()
+    await controlsKey(living).click()
+    await expect(living.locator('.drawer.settled')).toHaveCount(1)
+    const after = await boxes()
+    expect(after[0].height).toBeGreaterThan(before[0].height + 200)
+    expect(after[0]).toEqual({ ...before[0], height: after[0].height })
+    expect(after[0].width).toBe(300)
+    expect(after[1]).toEqual(before[1])
   })
 })
 
@@ -236,32 +699,260 @@ test.describe('errors', () => {
     body: JSON.stringify({ error: 'unreachable', room }),
   })
 
-  test("a speaker that doesn't answer: a toast names it", async ({ page }) => {
+  test("a speaker that doesn't answer: the display's alert names it", async ({ page }) => {
     await page.route('**/api/groups/*/play', (route) => route.fulfill(unreachable('Patio')))
     await button(card(page, 'Patio'), 'Play').click()
-    await expect(page.getByRole('status')).toHaveText("Patio isn't responding")
+    await expect(page.getByRole('alert')).toHaveText("Patio isn't responding")
+    await expect(page.locator('.display')).toHaveAttribute('data-layer', 'message')
   })
 
-  test('the hub out of reach: a toast says so', async ({ page }) => {
+  test('the hub out of reach: the display says so', async ({ page }) => {
     await page.route('**/api/party', (route) => route.abort())
     await button(page, 'All rooms').click()
-    await expect(page.getByRole('status')).toHaveText("Can't reach the hub")
+    await expect(page.getByRole('alert')).toHaveText("Can't reach the hub")
   })
 
-  test('a join that fails leaves the box unchecked and says why', async ({ page }) => {
+  test('a join that fails leaves the room out and says why, in the sheet', async ({ page }) => {
     await page.route('**/api/rooms/*/join', (route) => route.fulfill(unreachable('Kitchen')))
     await button(card(page, 'Patio'), 'Group…').click()
     const sheet = page.getByRole('dialog')
-    const kitchen = sheet.getByRole('checkbox', { name: 'Kitchen' })
-    await kitchen.click()
-    await expect(sheet).toContainText("Kitchen isn't responding")
-    await expect(kitchen).not.toBeChecked()
-    await expect(title(page, 'Patio')).toHaveText('Patio')
+    await button(sheet, 'Kitchen').click()
+    await expect(sheet.getByRole('alert')).toHaveText("Kitchen isn't responding")
+    await notInGroup(sheet, 'Kitchen')
+    await expect(title(page, 'Patio')).toHaveText('CH 2 · Patio')
+  })
+
+  test("a room's fader that fails says why in the sheet, over the display", async ({ page }) => {
+    await page.route('**/api/rooms/*/volume', (route) => route.fulfill(unreachable('Den')))
+    await button(card(page, 'Living Room'), 'Group…').click()
+    const sheet = page.getByRole('dialog')
+    await sheet.getByRole('slider', { name: 'Den volume' }).fill('55')
+    await expect(sheet.getByRole('alert')).toHaveText("Den isn't responding")
+    await expect(alerted(page)).toHaveText('') // the display, inert under the sheet, isn't used
+  })
+})
+
+test.describe('the display', () => {
+  const display = (page) => page.locator('.display')
+  const nav = (page) => page.getByRole('navigation')
+  /**
+   * The art cells (as wide as the display is tall) as painted: `sun` over `sea`, the sunrise's
+   * bright middle over its dark lower left (where the note glyph, shown until the art has
+   * loaded, has its note head), and `sum`, all their pixels added up.
+   */
+  const artCells = (page) =>
+    page.locator('.display canvas').evaluate((canvas) => {
+      const ctx = canvas.getContext('2d')
+      const side = canvas.height
+      const mean = (u0, v0, u1, v1) => {
+        const box = [u0 * side, v0 * side, (u1 - u0) * side, (v1 - v0) * side].map(Math.round)
+        const { data } = ctx.getImageData(...box)
+        let sum = 0
+        for (let i = 1; i < data.length; i += 4) sum += data[i] // green: amber's brightness
+        return sum / (data.length / 4)
+      }
+      const sun = mean(0.4, 0.42, 0.6, 0.5)
+      const sea = mean(0.05, 0.8, 0.25, 0.95)
+      const sum = ctx.getImageData(0, 0, side, side).data.reduce((total, v) => total + v, 0)
+      return { sunOverSea: sun / Math.max(1, sea), sum }
+    })
+
+  test('DISP cycles now playing, spectrum and clock on a group; this device keeps the choice', async ({
+    page,
+    hub,
+  }) => {
+    await expect(display(page)).toHaveAttribute('data-layer', 'idle') // nothing playing
+    await button(page, 'Display mode').click() // no group: no mode to change
+    await expect(display(page)).toHaveAttribute('data-mode', 'now')
+
+    const patio = await hub.room('Patio')
+    await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
+    await expect(display(page)).toHaveAttribute('data-layer', 'group')
+    await button(page, 'Display mode').click()
+    await expect(display(page)).toHaveAttribute('data-mode', 'spectrum')
+    await button(page, 'Display mode').click()
+    await expect(display(page)).toHaveAttribute('data-mode', 'clock')
+    await page.reload()
+    await expect(display(page)).toHaveAttribute('data-mode', 'clock')
+    await expect(display(page)).toHaveAttribute('data-layer', 'group')
+    await button(page, 'Display mode').click()
+    await expect(display(page)).toHaveAttribute('data-mode', 'now')
+  })
+
+  test('a tap on the dots is DISP while a group shows; on the idle screens it does nothing', async ({
+    page,
+    hub,
+  }) => {
+    const dots = page.locator('.display .screen')
+    await expect(display(page)).toHaveAttribute('data-layer', 'idle') // nothing playing
+    await dots.click()
+    await expect(display(page)).toHaveAttribute('data-mode', 'now')
+
+    const patio = await hub.room('Patio')
+    await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
+    await expect(display(page)).toHaveAttribute('data-layer', 'group')
+    await dots.click()
+    await expect(display(page)).toHaveAttribute('data-mode', 'spectrum')
+  })
+
+  test('a message takes the display, an error until a tap on the dots puts it away', async ({
+    page,
+  }) => {
+    await page.route('**/api/groups/*/play', (route) =>
+      route.fulfill({ status: 503, json: { error: 'unreachable', room: 'Patio' } }),
+    )
+    await button(card(page, 'Patio'), 'Play').click()
+    await expect(display(page)).toHaveAttribute('data-layer', 'message')
+    await expect(page.locator('.display .mirror')).toHaveText("Patio isn't responding")
+    await expect(alerted(page)).toHaveText("Patio isn't responding")
+
+    await page.locator('.display .screen').click()
+    // Back to the group just controlled: Patio, with nothing playing.
+    await expect(display(page)).toHaveAttribute('data-layer', 'group')
+    await expect(page.locator('.display .mirror')).toHaveText('Nothing playing in Patio')
+  })
+
+  test('pinned on top as the page scrolls, the selector keys with it, on a phone and a PC', async ({
+    page,
+  }) => {
+    const box = async (locator) => locator.boundingBox()
+    // The phone's page, then the PC's (less to scroll: the strips side by side).
+    for (const [size, scrolled] of [
+      [null, 100],
+      [{ width: 1280, height: 600 }, 0],
+    ]) {
+      if (size) await page.setViewportSize(size)
+      await page.evaluate(() => window.scrollTo(0, 0))
+      await page.mouse.wheel(0, 2000)
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(scrolled)
+      const screen = await box(display(page))
+      const keys = await box(nav(page))
+      expect(screen.y).toBe(0)
+      expect(keys.y).toBeGreaterThan(0)
+      expect(keys.y + keys.height).toBeLessThan(screen.y + screen.height)
+    }
+  })
+
+  test('a landscape phone: the display scrolls away with the page, focus has no padding', async ({
+    page,
+  }) => {
+    const paddingTop = () =>
+      page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingTop)
+    expect(await paddingTop()).not.toBe('0px') // portrait: focus lands clear of the display
+    await page.setViewportSize({ width: 740, height: 360 })
+    await page.mouse.wheel(0, 2000)
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300)
+    const screen = await display(page).boundingBox()
+    expect(screen.y + screen.height).toBeLessThan(0) // gone up with the page, its keys too
+    const keys = await nav(page).evaluate((element) => element.getBoundingClientRect())
+    expect(keys.bottom).toBeLessThan(0)
+    expect(await paddingTop()).toBe('0px')
+  })
+
+  test("the MUSIC key opens the picker of the group the display shows", async ({ page, hub }) => {
+    const patio = await hub.room('Patio')
+    await expect(button(nav(page), 'Music')).toBeDisabled() // nothing playing or controlled
+    await button(card(page, 'Patio'), 'Play').click() // Patio, controlled last
+    await button(nav(page), 'Music').click()
+    await expect(page).toHaveURL(new RegExp(`#/pick/${patio.uuid}$`))
+    await expect(page.getByRole('heading', { name: 'Music' })).toBeFocused()
+    await expect(page.getByText('Plays on Patio')).toBeVisible()
+    await expect(button(nav(page), 'Music')).toHaveAttribute('aria-current', 'page')
+  })
+
+  test("now playing paints the cover from the hub in the art cells: FAKE mode's sunrise", async ({
+    page,
+    hub,
+  }) => {
+    const patio = await hub.room('Patio')
+    await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
+    await expect(display(page)).toHaveAttribute('data-layer', 'group')
+    await expect.poll(async () => (await artCells(page)).sunOverSea).toBeGreaterThan(3)
+  })
+
+  test("CONTRAST BOOST redraws this screen's art at once, and this device keeps it", async ({
+    page,
+    hub,
+  }) => {
+    const patio = await hub.room('Patio')
+    await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
+    await expect.poll(async () => (await artCells(page)).sunOverSea).toBeGreaterThan(3)
+    await button(nav(page), 'Setup').click()
+    const boost = page.getByRole('switch', { name: 'Contrast boost' })
+    await expect(boost).toBeChecked() // on unless this device turned it off
+    await expect(boost).toHaveAccessibleDescription('Sharper cover art on this screen')
+    const boosted = (await artCells(page)).sum
+    await boost.click()
+    await expect(boost).not.toBeChecked()
+    // Off: the middle tones are brighter, so more light in the art cells.
+    await expect.poll(async () => (await artCells(page)).sum).toBeGreaterThan(boosted)
+    await page.reload()
+    await expect(page.getByRole('switch', { name: 'Contrast boost' })).not.toBeChecked()
+  })
+
+  test("a strip's group sheet puts its group on the display: its select LED lights", async ({
+    page,
+    hub,
+  }) => {
+    const patio = await hub.room('Patio')
+    const selected = (coordinator) => card(page, coordinator).locator('.sel .led.on')
+    await expect(selected('Patio')).toHaveCount(0) // nothing playing or controlled
+    await button(card(page, 'Patio'), 'Group…').click()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toBeHidden()
+    await expect(selected('Patio')).toHaveCount(1)
+    await expect(selected('Living Room')).toHaveCount(0)
+    await button(nav(page), 'Music').click()
+    await expect(page).toHaveURL(new RegExp(`#/pick/${patio.uuid}$`))
+  })
+
+  test("what the display shows is always in its mirror; a pinned group's news is said", async ({
+    page,
+    hub,
+  }) => {
+    const patio = await hub.room('Patio')
+    const mirror = page.locator('.display .mirror')
+    // Shown by the rotation: mirrored, not said.
+    await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
+    await expect(mirror).toHaveText('Now playing: Morning Jazz by Example Artist in Patio')
+    await expect(page.getByRole('status')).toHaveText('')
+    // Paused from its card: the group is pinned by the touch, and its change is news.
+    await button(card(page, 'Patio'), 'Pause').click()
+    await expect(page.getByRole('status')).toHaveText(
+      'Paused: Morning Jazz by Example Artist in Patio',
+    )
+  })
+
+  test('TAP four times on the beat: the hub takes the tapped tempo', async ({ page, hub }) => {
+    const patio = await hub.room('Patio')
+    await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
+    const tap = button(page, 'Tap tempo')
+    await expect(tap).toBeEnabled()
+    const beats = []
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && request.url().endsWith('/beat')) beats.push(request)
+    })
+    // Four taps 400 ms apart; what the display says just before the fourth.
+    const afterThree = await tap.evaluate(async (key) => {
+      let said = ''
+      for (let i = 0; i < 4; i++) {
+        if (i) await new Promise((resolve) => setTimeout(resolve, 400))
+        if (i === 3) said = document.querySelector('.display .mirror').textContent
+        key.click()
+      }
+      return said
+    })
+    expect(afterThree).toBe('TAP TEMPO: ···') // three taps: counted, not yet a tempo
+    await expect.poll(async () => (await hub.groupOf('Patio')).tempo_source).toBe('tap')
+    const { bpm } = await hub.groupOf('Patio')
+    expect(bpm).toBeGreaterThanOrEqual(145) // 400 ms apart, as the page's timers keep it
+    expect(bpm).toBeLessThanOrEqual(155)
+    expect(beats).toHaveLength(1) // sent by the fourth tap only
   })
 })
 
 test.describe('music picker', () => {
-  const settings = (page) => page.getByRole('navigation').getByRole('link', { name: 'Settings' })
+  const settings = (page) => button(page.getByRole('navigation'), 'Setup')
 
   test('a station added in Settings plays from Picker › Radio, then back to Rooms', async ({
     page,
@@ -276,7 +967,7 @@ test.describe('music picker', () => {
       { id: 1, name: 'Test FM', url: 'http://example.com/s', logo_url: null },
     ])
 
-    await page.getByRole('navigation').getByRole('link', { name: 'Rooms' }).click()
+    await button(page.getByRole('navigation'), 'Rooms').click()
     await card(page, 'Patio').getByRole('link', { name: 'Music' }).click()
     await expect(page.getByRole('heading', { name: 'Music' })).toBeFocused()
     await expect(page.getByText('Plays on Patio')).toBeVisible()
@@ -291,11 +982,11 @@ test.describe('music picker', () => {
   test('a favorite plays on the group the picker was opened for', async ({ page, hub }) => {
     await card(page, 'Living Room').getByRole('link', { name: 'Music' }).click()
     await expect(page.getByText('Plays on Living Room + Den + Kitchen')).toBeVisible()
-    await expect(page.getByRole('tab', { name: 'Favorites' })).toHaveAttribute(
+    await expect(page.getByRole('tab', { name: 'Faves' })).toHaveAttribute(
       'aria-selected',
       'true',
     )
-    await button(page.getByRole('tabpanel', { name: 'Favorites' }), 'Morning Jazz').click()
+    await button(page.getByRole('tabpanel', { name: 'Faves' }), 'Morning Jazz').click()
     await expect(page).toHaveURL(/#\/$/)
     await expect(card(page, 'Living Room')).toContainText('Morning Jazz')
     expect((await hub.groupOf('Den')).transport).toBe('PLAYING')
@@ -316,12 +1007,26 @@ test.describe('music picker', () => {
       })
     })
     await card(page, 'Living Room').getByRole('link', { name: 'Music' }).click()
-    await button(page.getByRole('tabpanel', { name: 'Favorites' }), 'Morning Jazz').click()
+    await button(page.getByRole('tabpanel', { name: 'Faves' }), 'Morning Jazz').click()
     await settings(page).click()
     await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused()
     answer()
-    await expect(page.getByText("Living Room isn't responding")).toBeVisible()
+    await expect(alerted(page)).toHaveText("Living Room isn't responding")
     await expect(page).toHaveURL(/#\/settings$/)
+  })
+
+  test('on a wide screen a list is at most 760 px wide, at the left under the keys', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await card(page, 'Living Room').getByRole('link', { name: 'Music' }).click()
+    const list = page.getByRole('tabpanel', { name: 'Faves' }).getByRole('list')
+    await expect(list).toContainText('Morning Jazz')
+    const box = await list.boundingBox()
+    const keys = await page.getByRole('tablist', { name: 'Sources' }).boundingBox()
+    expect(box.width).toBeLessThanOrEqual(760)
+    expect(box.width).toBeGreaterThan(700)
+    expect(Math.abs(box.x - keys.x)).toBeLessThanOrEqual(1)
   })
 
   test('a link to a group that is gone says so and links back to Rooms', async ({ page }) => {
@@ -346,8 +1051,8 @@ test.describe('spotify picker', () => {
   test('a playlist plays on the group, then back to Rooms', async ({ page, hub }) => {
     await spotify(page, 'Living Room')
     await expect(list(page, 'Recent')).toContainText('Example Mix') // the first list shown
-    await page.getByRole('tab', { name: 'Playlists' }).click()
-    await tile(list(page, 'Playlists'), 'Morning Demo').click()
+    await page.getByRole('tab', { name: 'Lists' }).click()
+    await tile(list(page, 'Lists'), 'Morning Demo').click()
 
     await expect(page).toHaveURL(/#\/$/)
     await expect(card(page, 'Living Room')).toContainText('Morning Demo')
@@ -359,8 +1064,8 @@ test.describe('spotify picker', () => {
     page,
   }) => {
     await spotify(page, 'Patio')
-    await page.getByRole('tab', { name: 'Playlists' }).click()
-    await tile(list(page, 'Playlists'), 'Road Trip Example').click() // in no Recent until now
+    await page.getByRole('tab', { name: 'Lists' }).click()
+    await tile(list(page, 'Lists'), 'Road Trip Example').click() // in no Recent until now
     await expect(page).toHaveURL(/#\/$/)
 
     await spotify(page, 'Patio')
@@ -403,17 +1108,17 @@ test.describe('spotify picker', () => {
     await expect(menu).toHaveCount(0)
 
     await more.click()
-    await page.keyboard.press('Shift+Tab') // to the tile under the menu
+    await page.keyboard.press('Shift+Tab') // back to ⋯, still in the row
     await page.keyboard.press('Escape')
     await expect(menu).toHaveCount(0)
     await expect(more).toBeFocused()
 
     await more.click()
-    for (let i = 0; i < 4; i += 1) await page.keyboard.press('Tab') // past ⋯, to the next tile
+    for (let i = 0; i < 4; i += 1) await page.keyboard.press('Tab') // on past the menu
     await expect(menu).toHaveCount(0)
 
     await more.click()
-    await page.getByRole('tab', { name: 'Playlists' }).click()
+    await page.getByRole('tab', { name: 'Lists' }).click()
     await page.getByRole('tab', { name: 'Recent' }).click()
     await expect(menu).toHaveCount(0)
   })
@@ -422,7 +1127,7 @@ test.describe('spotify picker', () => {
     await spotify(page, 'Patio')
     await page.getByRole('tab', { name: 'Search' }).click()
     const search = list(page, 'Search')
-    await search.getByLabel('Search Spotify').fill('sessions')
+    await page.getByLabel('SEARCH SPOTIFY').fill('sessions') // the display's search form
     await expect(search.getByRole('heading')).toHaveText(['Albums'])
     await tile(search, 'Placeholder Sessions').click()
     await expect(page).toHaveURL(/#\/$/)
@@ -472,9 +1177,11 @@ test.describe('queue', () => {
     await card(page, 'Patio').getByRole('link', { name: 'Queue' }).click()
     const list = page.getByRole('list', { name: 'Queue' })
     await expect(list.getByRole('listitem')).toHaveCount(3)
-    await expect(list.getByRole('listitem').first()).toContainText('1')
+    await expect(list.getByRole('listitem').first()).toContainText('01')
     await expect(list.getByRole('listitem').first()).toContainText('Track A')
     await expect(list.getByRole('listitem').first()).toContainText('Artist A')
+    await expect(button(list, 'Move Track A up')).toHaveCount(0) // until EDIT
+    await button(page, 'Edit queue').click()
     await expect(button(list, 'Move Track A up')).toBeDisabled()
     await expect(button(list, 'Move Track C down')).toBeDisabled()
 
@@ -497,7 +1204,7 @@ test("going straight to another group's queue reads that group's queue", async (
   const living = await hub.room('Living Room')
   const patio = await hub.room('Patio')
   await page.goto(`/#/queue/${living.uuid}`)
-  await expect(page.getByText('Living Room + Den + Kitchen')).toBeVisible()
+  await expect(page.getByText('Living Room + Den + Kitchen', { exact: true })).toBeVisible()
   const read = page.waitForRequest((r) => r.url().endsWith(`/api/groups/${patio.uuid}/queue`))
   await page.evaluate((uuid) => (location.hash = `#/queue/${uuid}`), patio.uuid)
   await read
@@ -505,7 +1212,7 @@ test("going straight to another group's queue reads that group's queue", async (
 })
 
 test.describe('settings', () => {
-  const settings = (page) => page.getByRole('navigation').getByRole('link', { name: 'Settings' })
+  const settings = (page) => button(page.getByRole('navigation'), 'Setup')
 
   test('Discover speakers lists what the FAKE hub finds: its placeholder home', async ({
     page,
@@ -524,21 +1231,52 @@ test.describe('settings', () => {
     await expect(button(page, 'Discover speakers')).toBeEnabled()
   })
 
-  test('rename a room: its card on Rooms shows the new name', async ({ page, hub }) => {
+  test('rename a room in the display: its card on Rooms shows the new name', async ({
+    page,
+    hub,
+  }) => {
     await settings(page).click()
     const rooms = page.getByRole('list', { name: 'Rooms' })
     await button(rooms, 'Rename Patio').click()
-    const field = rooms.getByLabel('New name for Patio')
+    const field = page.getByLabel('RENAME PATIO', { exact: true }) // the display's form
     await expect(field).toBeFocused()
+    await expect(field).toHaveValue('Patio')
     await field.fill('Garden')
-    await button(rooms, 'Save').click()
-    await expect(page.getByText('Renamed Patio to Garden')).toBeVisible() // the toast
+    await button(page.locator('.display'), 'Save').click()
+    await expect(said(page)).toHaveText('Renamed Patio to Garden')
+    await expect(field).toBeHidden()
     await expect(button(rooms, 'Rename Garden')).toBeFocused()
     expect(await hub.room('Patio')).toBeUndefined()
     expect((await hub.room('Garden')).online).toBe(true)
 
-    await page.getByRole('navigation').getByRole('link', { name: 'Rooms' }).click()
-    await expect(title(page, 'Garden')).toHaveText('Garden')
+    await button(page.getByRole('navigation'), 'Rooms').click()
+    await expect(title(page, 'Garden')).toHaveText('CH 1 · Garden')
+  })
+
+  test('a rename that fails (the room offline): the form stays, with the name and why', async ({
+    page,
+    hub,
+  }) => {
+    await page.route('**/api/rooms/*/name', (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'unreachable', room: 'Patio' }),
+      }),
+    )
+    await settings(page).click()
+    await button(page.getByRole('list', { name: 'Rooms' }), 'Rename Patio').click()
+    const field = page.getByLabel('RENAME PATIO', { exact: true })
+    await field.fill('Garden')
+    await field.press('Enter')
+    await expect(alerted(page)).toHaveText("Patio isn't responding")
+    await expect(field).toBeVisible()
+    await expect(field).toHaveValue('Garden')
+    await expect(field).toHaveAttribute('aria-invalid', 'true')
+    await expect(field).toBeFocused()
+    await button(page.locator('.display'), 'Cancel').click()
+    await expect(field).toBeHidden()
+    expect(await hub.room('Patio')).toBeDefined()
   })
 
   test('pair two rooms into one stereo pair, then separate them again', async ({ page, hub }) => {
@@ -562,7 +1300,7 @@ test.describe('settings', () => {
     await button(panel, 'Pair').click()
     const question = 'The two speakers will become one room, named after the left speaker'
     await button(panel.getByRole('group', { name: question }), 'Pair').click()
-    await expect(page.getByText('Paired Living Room and Den')).toBeVisible() // the toast
+    await expect(said(page)).toHaveText('Paired Living Room and Den')
     await expect(button(rooms, 'Rename Den')).toHaveCount(0)
     await expect(button(rooms, 'Rename Living Room')).toBeFocused()
     await expect(rooms).toContainText('Play:3 · Stereo pair · Online')
@@ -575,55 +1313,11 @@ test.describe('settings', () => {
     await hub.request('POST', `/api/rooms/${living.uuid}/name`, { name: 'Library' })
     await button(rooms, 'Separate Library').click()
     await button(rooms, 'Separate').click()
-    await expect(page.getByText('Library is two rooms again')).toBeVisible()
+    await expect(said(page)).toHaveText('Library is two rooms again')
     await expect(button(rooms, 'Rename Den')).toBeVisible()
     await expect(button(rooms, 'Rename Library')).toBeFocused()
     await expect.poll(async () => (await hub.room('Den'))?.member_uuids).toEqual([den.uuid])
     expect((await hub.room('Library')).stereo_pair).toBe(false)
-  })
-
-  test("room settings reach the room's speaker; only a speaker with a line-in shows one", async ({
-    page,
-    hub,
-  }) => {
-    const patio = await hub.room('Patio') // a Connect:Amp: it has a line-in
-    const den = await hub.room('Den') // a Play:3: it has none
-    const read = (room) => hub.request('GET', `/api/rooms/${room.uuid}/settings`)
-    await settings(page).click()
-    const rooms = page.getByRole('list', { name: 'Rooms' })
-    await button(rooms, 'Settings for Patio').click()
-    const sheet = page.getByRole('dialog', { name: 'Patio settings' })
-    const bass = sheet.getByRole('slider', { name: 'Bass' })
-    await expect(bass).toHaveValue('0')
-
-    await bass.fill('4')
-    await expect.poll(async () => (await read(patio)).bass).toBe(4)
-    await sheet.getByRole('slider', { name: 'Balance' }).fill('-30')
-    await expect.poll(async () => (await read(patio)).balance).toBe(-30)
-    await sheet.getByRole('switch', { name: 'Loudness' }).click()
-    await expect.poll(async () => (await read(patio)).loudness).toBe(false)
-    await button(sheet, 'Reset').click()
-    await expect.poll(async () => [(await read(patio)).bass, (await read(patio)).balance]).toEqual([
-      0, 0,
-    ])
-    await expect(bass).toHaveValue('0')
-
-    await sheet.getByRole('slider', { name: 'Source level' }).fill('7')
-    await expect.poll(async () => (await read(patio)).line_in.level).toBe(7)
-    // Autoplay's rows show only while the hub offers it (gateway.AUTOPLAY_VERIFIED), as its read
-    // says: until its Source is checked against the Sonos app, its fields are null.
-    const offered = (await read(patio)).line_in.autoplay_include_linked !== null
-    await expect(sheet.getByLabel('Autoplay room')).toHaveCount(offered ? 1 : 0)
-
-    await button(sheet, 'Done').click()
-    await expect(sheet).toBeHidden()
-    await expect(button(rooms, 'Settings for Patio')).toBeFocused()
-
-    await button(rooms, 'Settings for Den').click()
-    const denSheet = page.getByRole('dialog', { name: 'Den settings' })
-    await expect(denSheet.getByRole('slider', { name: 'Treble' })).toHaveValue('0')
-    await expect(denSheet.getByRole('heading', { name: 'Line-in' })).toHaveCount(0)
-    expect((await read(den)).line_in).toBeNull()
   })
 
   test('Spotify: disconnect once confirmed, then connect again with the pasted address', async ({
@@ -662,17 +1356,18 @@ test.describe('settings', () => {
     expect(address).toMatch(/^http:\/\/127\.0\.0\.1:8888\/callback\?code=/)
     await tab.close()
 
-    const box = spotify.getByLabel('Address from the error page')
+    const box = page.getByLabel('PASTE ADDRESS') // the display's form
+    const save = button(page.locator('.display'), 'Save')
     await box.fill('not an address')
-    await button(spotify, 'Finish connecting').click()
+    await save.click()
     await expect(box).toHaveAttribute('aria-invalid', 'true')
     await expect(box).toBeFocused()
-    await expect(spotify).toContainText("That isn't the address Spotify sent you to.")
+    await expect(alerted(page)).toContainText("That isn't the address Spotify sent you to.")
     expect(await connected()).toBe(false)
 
     await box.fill(address)
-    await button(spotify, 'Finish connecting').click()
-    await expect(page.getByText('Connected as Demo User', { exact: true })).toBeVisible() // toast
+    await save.click()
+    await expect(said(page)).toHaveText('Connected as Demo User')
     await expect(spotify).toContainText('Connected as Demo User · reconnect by')
     await expect(box).toBeHidden()
     await expect(button(spotify, 'Reconnect')).toBeFocused()
@@ -725,7 +1420,7 @@ test.describe('settings', () => {
     await form.getByLabel('Music').selectOption({ label: 'Example Radio' })
     await form.getByLabel('Plays for').selectOption({ label: 'Until stopped' })
     await button(form, 'Add').click()
-    await expect(page.getByText('Added an alarm at 06:15')).toBeVisible() // the toast
+    await expect(said(page)).toHaveText('Added an alarm at 06:15')
     const edit = button(list, 'Edit the alarm at 06:15 in Kitchen')
     await expect(edit).toBeFocused()
     const kitchen = await hub.room('Kitchen')
@@ -746,7 +1441,7 @@ test.describe('settings', () => {
     await expect(editing.getByLabel('Music')).toHaveValue('favorite:FV:2/2')
     await editing.getByLabel('Volume').fill('35')
     await button(editing, 'Save').click()
-    await expect(page.getByText('Saved the alarm at 06:15')).toBeVisible()
+    await expect(said(page)).toHaveText('Saved the alarm at 06:15')
     await expect.poll(async () => (await alarms())[0].volume).toBe(35)
     await expect(list.getByRole('listitem').first()).toContainText('Volume 35')
 
@@ -754,6 +1449,24 @@ test.describe('settings', () => {
     await button(list, 'Delete').click()
     await expect(list.getByRole('listitem')).toHaveCount(2)
     expect((await alarms()).map((a) => a.id)).toEqual([1, 2])
+  })
+
+  test('TEMPO LOOKUP: off, the hub no longer looks up tempos; on again', async ({ page, hub }) => {
+    await settings(page).click()
+    const tempo = page.getByRole('switch', { name: 'Tempo lookup' })
+    await expect(tempo).toBeChecked()
+    await expect(tempo).toHaveAccessibleDescription('Sends title and artist to Deezer')
+    await tempo.click()
+    await expect.poll(async () => (await hub.request('GET', '/api/settings')).tempo_lookup).toBe(
+      false,
+    )
+    await page.reload()
+    await settings(page).click()
+    await expect(page.getByRole('switch', { name: 'Tempo lookup' })).not.toBeChecked()
+    await page.getByRole('switch', { name: 'Tempo lookup' }).click()
+    await expect.poll(async () => (await hub.request('GET', '/api/settings')).tempo_lookup).toBe(
+      true,
+    )
   })
 
   test('a station URL the hub refuses is flagged on its field', async ({ page, hub }) => {

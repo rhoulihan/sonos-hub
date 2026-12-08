@@ -1,5 +1,5 @@
 import { flushSync, mount, unmount } from 'svelte'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { reactive } from '../../test/reactive.svelte.js'
 import Art from './Art.svelte'
 
@@ -87,6 +87,32 @@ test('a glyph of its own for a song or album (the default), a station, and Liked
   render(null) // for afterEach to unmount
   expect(drawn[0]).toBe(drawn[1])
   expect(new Set(drawn).size).toBe(3)
+})
+
+describe('on an https page (the installed app)', () => {
+  beforeEach(() => vi.stubGlobal('location', { protocol: 'https:' }))
+  afterEach(() => vi.unstubAllGlobals())
+
+  test("http art comes through the hub's pass-through, not as mixed content", () => {
+    render('http://192.168.1.21:1400/getaa?s=1&u=x')
+    expect(img().getAttribute('src')).toBe(
+      '/api/art?u=http%3A%2F%2F192.168.1.21%3A1400%2Fgetaa%3Fs%3D1%26u%3Dx',
+    )
+    fire('load')
+    expect(placeholder()).toBeNull()
+  })
+
+  test('http art the hub refuses: the placeholder', () => {
+    render('http://example.com/gone.jpg')
+    fire('error')
+    expect(img()).toBeNull()
+    expect(placeholder()).not.toBeNull()
+  })
+
+  test('https art loads as it is', () => {
+    render('https://i.scdn.co/image/example')
+    expect(img().getAttribute('src')).toBe('https://i.scdn.co/image/example')
+  })
 })
 
 test("art from Spotify or a station's site is fetched without telling it the hub's address", () => {

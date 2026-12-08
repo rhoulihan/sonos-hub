@@ -1,0 +1,40 @@
+# Caddy for Sonos Hub: HTTPS for the hub's secure address, so browsers can install it as an app,
+# and plain HTTP on port 80 for the names it had before (http://sonos, its IP address), which
+# keep serving the app: the TV's old browser may not trust Let's Encrypt.
+#
+# From the environment (compose.yml):
+#   HUB_DOMAIN         the domain under which the wildcard certificate is issued, e.g.
+#                      home.example.com: one certificate for *.home.example.com
+#   HUB_HOST           the hub's secure name under it, e.g. sonos.home.example.com
+#   HUB_INTERNAL_PORT  the hub's port on this machine (SONOS_HUB_PORT, 8080)
+#   CF_API_TOKEN       a Cloudflare API token that may edit the zone's DNS (secrets/caddy.env)
+{
+	# No admin API: nothing on the machine may change the config; a restart reloads it.
+	admin off
+	# http://<name> must not be sent on to https://.
+	auto_https disable_redirects
+}
+
+*.{$HUB_DOMAIN} {
+	tls {
+		# DNS-01 through Cloudflare: no port has to be open to the internet.
+		dns cloudflare {env.CF_API_TOKEN}
+		# The router answers the home domain itself, so the record's propagation is checked
+		# with public resolvers.
+		resolvers 1.1.1.1 1.0.0.1
+	}
+
+	@hub host {$HUB_HOST}
+	handle @hub {
+		reverse_proxy 127.0.0.1:{$HUB_INTERNAL_PORT}
+	}
+
+	# Any other name under the domain: nothing here.
+	handle {
+		abort
+	}
+}
+
+:80 {
+	reverse_proxy 127.0.0.1:{$HUB_INTERNAL_PORT}
+}

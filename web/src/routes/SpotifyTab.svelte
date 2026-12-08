@@ -1,44 +1,75 @@
 <script>
   // Picker › Spotify: the owner's Spotify library, and a search, to play on the group `coord`
-  // leads. `room` is that group's coordinator, named when something is queued.
+  // leads. `room` is that group's coordinator, named when something is queued. Small keys with
+  // green LEDs choose the list: RECENT / LISTS / ALBUMS / LIKED / SEARCH.
   //
   // Each list is read the first time it is opened (a cold Recent asks Spotify about every
   // playlist and album in it, which takes seconds), a page of 50 at a time with Load more.
-  // A tap on a tile plays it in place of the queue, then goes back to Rooms. The tile's ⋯ button
-  // opens Play now, Play next and Add to queue over the tile: a button, not a hover or a long
-  // press, so a phone and a TV remote reach it alike. The menu closes on ⋯ again, Escape, a tap
-  // outside the tile, focus leaving the tile, or another sub-tab. Queueing stays here and says
-  // so.
-  // A tile ignores taps while its request runs; while a play runs, every tile does (the first
-  // tap wins, as on the other tabs), since the page is about to go.
+  // A list is rows on a panel. A tap on a row plays it in place of the queue, then goes back to
+  // Rooms. The row's ⋯ key opens Play now, Play next and Add to queue under the row: a key, not
+  // a hover or a long press, so a phone and a TV remote reach it alike. The menu closes on ⋯
+  // again, Escape, a tap outside the row, focus leaving the row, or another key. Queueing stays
+  // here and says so.
+  // A row ignores taps while its request runs; while a play runs, every row does (the first tap
+  // wins, as on the other sources), since the page is about to go.
+  //
+  // SEARCH opens a search form in the display (lib/display.svelte.js), typed into there: a search
+  // 300 ms after the last keystroke, of 2 characters or more; Enter (or the display's ENTER)
+  // searches at once. The results list here. The form closes on another key, when this source is
+  // hidden (`active` false), and with the page; SEARCH opens it again with the words typed.
+  //
+  // `onsummary(line)` tells the Picker what the display's context says of this source: the list
+  // and how many it has ('RECENT · 4 ITEMS', 'LIKED · 50+ SONGS'), or why there is none.
   //
   // Signed out of Spotify, or Spotify not set up on the hub: a pointer to Settings in place of
   // the lists, whichever request finds it out.
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
+  import Key from '../kit/Key.svelte'
+  import Panel from '../kit/Panel.svelte'
   import * as api from '../lib/api.js'
   import { ApiError } from '../lib/api.js'
-  import { errorText } from '../lib/format.js'
+  import { display } from '../lib/display.svelte.js'
+  import { errorText, tally } from '../lib/format.js'
   import { trackMounted } from '../lib/mounted.js'
   import { toast } from '../lib/toast.svelte.js'
   import Art from './Art.svelte'
   import LoadError from './LoadError.svelte'
 
-  let { coord, room } = $props()
+  let { coord, room, active = true, onsummary } = $props()
 
+  // `noun`: what the display's count counts; `icon`: its key's symbol.
   const LISTS = [
-    { id: 'recent', label: 'Recent', empty: 'Nothing played on Spotify lately.' },
-    { id: 'playlists', label: 'Playlists', empty: 'No playlists in your Spotify library.' },
-    { id: 'albums', label: 'Albums', empty: 'No saved albums in your Spotify library.' },
-    { id: 'liked', label: 'Liked', empty: 'No liked songs yet.' },
+    {
+      id: 'recent',
+      label: 'Recent',
+      icon: 'recent',
+      noun: 'item',
+      empty: 'Nothing played on Spotify lately.',
+    },
+    {
+      id: 'playlists',
+      label: 'Lists',
+      icon: 'playlist',
+      noun: 'playlist',
+      empty: 'No playlists in your Spotify library.',
+    },
+    {
+      id: 'albums',
+      label: 'Albums',
+      icon: 'album',
+      noun: 'album',
+      empty: 'No saved albums in your Spotify library.',
+    },
+    { id: 'liked', label: 'Liked', icon: 'heart', noun: 'song', empty: 'No liked songs yet.' },
   ]
-  const VIEWS = [...LISTS, { id: 'search', label: 'Search' }]
+  const VIEWS = [...LISTS, { id: 'search', label: 'Search', icon: 'search' }]
   // Liked Songs has no URI: the hub plays its newest songs for 'liked'.
   const LIKED_SONGS = { uri: 'liked', title: 'Play Liked Songs', subtitle: null, art_url: null }
   // The ⋯ menu: what a tap does, then the two ways to queue.
   const CHOICES = [
-    { label: 'Play now', mode: 'replace' },
-    { label: 'Play next', mode: 'next' },
-    { label: 'Add to queue', mode: 'end' },
+    { label: 'Play now', mode: 'replace', icon: 'play' },
+    { label: 'Play next', mode: 'next', icon: 'play-next' },
+    { label: 'Add to queue', mode: 'end', icon: 'queue-add' },
   ]
   const SECTIONS = [
     { id: 'tracks', label: 'Songs' },
@@ -47,6 +78,7 @@
   ]
   const SEARCH_DELAY_MS = 300 // after the last keystroke
   const SEARCH_MIN = 2 // characters, spaces aside
+  const SEARCH_MAX = 100 // characters in the box
   const SIGNED_OUT = ['spotify_not_connected', 'spotify_not_configured']
 
   // A reply that ends after the page has gone is only reported: nothing navigates or focuses.
@@ -59,23 +91,33 @@
   let lists = $state({})
   let busy = $state({}) // URI -> true while a request to play or queue it runs
   let leaving = false // a play runs: the page goes once it is done
-  let menu = $state(null) // `${where}:${uri}` of the tile whose ⋯ menu is open
-  const cells = {} // `${where}:${uri}` -> that tile's <li>
-  const dots = {} // `${where}:${uri}` -> that tile's ⋯ button
+  let menu = $state(null) // `${where}:${uri}` of the row whose ⋯ menu is open
+  const cells = {} // `${where}:${uri}` -> that row's <li>
+  const dots = {} // `${where}:${uri}` -> that row's ⋯ key
 
-  /** True when `error` says Spotify can't be used until Settings: the lists give way to that. */
+  /**
+   * True when `error` says Spotify can't be used until Settings: the lists (and the search form)
+   * give way to that.
+   */
   function signsOut(error) {
     if (!(error instanceof ApiError) || !SIGNED_OUT.includes(error.error)) return false
     signedOut = error.error
+    closeSearch()
     return true
   }
 
   // -- lists ---------------------------------------------------------------
 
+  /** A key: show its list (read the first time), or open the search form. */
   function open(id) {
     view = id
-    menu = null // its tile is hidden now
-    if (id !== 'search' && !lists[id]) load(id)
+    menu = null // its row is hidden now
+    if (id === 'search') {
+      openSearch()
+      return
+    }
+    closeSearch()
+    if (!lists[id]) load(id)
   }
 
   /** `items` less any whose URI is in `seen` or came earlier (a repeat breaks a keyed each). */
@@ -119,12 +161,43 @@
   let searchFailed = $state('')
   let asked = 0 // searches begun or dropped: a reply to an older one is ignored
   let timer
+  let typedText = '' // the box as typed: the form opens again with it
+  let searchForm = $state.raw(null) // the search form this tab opened
+  let closeForm = null // its close()
+  const searchOpen = $derived(searchForm !== null && display.form === searchForm)
 
-  onDestroy(() => clearTimeout(timer))
+  /** The search form, in the display: its field takes focus. */
+  function openSearch() {
+    closeForm = display.openForm({
+      title: 'SEARCH SPOTIFY',
+      kind: 'search',
+      value: typedText,
+      maxLength: SEARCH_MAX,
+      onInput: typed,
+      onSave: submit,
+    })
+    searchForm = display.form
+  }
+
+  /** Close the search form, if it is still the one open (not one opened elsewhere since). */
+  function closeSearch() {
+    closeForm?.()
+  }
+
+  // Hidden (another source chosen) or gone: the form goes too.
+  $effect(() => {
+    if (!active) untrack(closeSearch)
+  })
+
+  onDestroy(() => {
+    clearTimeout(timer)
+    closeSearch()
+  })
 
   function typed(value) {
     clearTimeout(timer)
     asked += 1 // whatever is on its way is for older words
+    typedText = value
     wanted = value.trim()
     searchFailed = ''
     searching = wanted.length >= SEARCH_MIN // from the first keystroke: it is on its way
@@ -135,8 +208,8 @@
     timer = setTimeout(() => search(wanted), SEARCH_DELAY_MS)
   }
 
-  function submit(event) {
-    event.preventDefault()
+  /** Enter, or the display's ENTER: search at once. */
+  function submit() {
     clearTimeout(timer)
     if (wanted.length >= SEARCH_MIN) search(wanted)
   }
@@ -161,6 +234,23 @@
   const sections = $derived(
     SECTIONS.map((s) => ({ ...s, items: found?.[s.id] ?? [] })).filter((s) => s.items.length),
   )
+
+  // -- the display's context -------------------------------------------------
+
+  const summary = $derived.by(() => {
+    if (signedOut) return signedOut === 'spotify_not_configured' ? 'NOT SET UP' : 'NOT CONNECTED'
+    const key = VIEWS.find((v) => v.id === view).label.toUpperCase()
+    if (view === 'search') {
+      const count = sections.reduce((n, s) => n + s.items.length, 0)
+      return found ? `${key} · ${tally(count, 'result')}` : key
+    }
+    const list = lists[view]
+    if (!list?.loaded) return key
+    const noun = LISTS.find((l) => l.id === view).noun
+    return `${key} · ${tally(list.items.length, noun, list.next !== null)}`
+  })
+
+  $effect(() => onsummary?.(summary))
 
   // -- playing -------------------------------------------------------------
 
@@ -207,7 +297,7 @@
   }
 
   // While a menu is open: Escape closes it wherever focus is, and a tap (or the start of a
-  // scroll) outside its tile closes it, leaving focus to whatever was tapped.
+  // scroll) outside its row closes it, leaving focus to whatever was tapped.
   $effect(() => {
     if (!menu) return
     const key = menu
@@ -225,62 +315,81 @@
     }
   })
 
-  /** Focus moving on from a tile (Tab past it) closes its menu; focus lost to nowhere doesn't. */
+  /** Focus moving on from a row (Tab past it) closes its menu; focus lost to nowhere doesn't. */
   function blurred(key, event) {
     const to = event.relatedTarget
     if (menu === key && to && !event.currentTarget.contains(to)) menu = null
   }
 
   const focus = (node) => node.focus() // an attachment: as the menu is drawn
+
+  /** An attachment: the ⋯ key of the row `key`, kept to take focus back when its menu closes. */
+  const dotsOf = (key) => (node) => {
+    dots[key] = node
+    return () => {
+      if (dots[key] === node) delete dots[key]
+    }
+  }
 </script>
 
-{#snippet tiles(where, items)}
-  <ul class="tiles">
-    {#each items as item, i (item.uri)}
-      {@const key = `${where}:${item.uri}`}
-      {@const menuId = `spotify-menu-${where}-${i}`}
-      <li class="cell" bind:this={cells[key]} onfocusout={(event) => blurred(key, event)}>
-        <button
-          class="tile"
-          type="button"
-          aria-busy={!!busy[item.uri]}
-          onclick={() => start(item, 'replace')}
-        >
-          <span class="tile-art">
-            <Art src={item.art_url} glyph={item.uri === 'liked' ? 'heart' : 'note'} />
-            {#if busy[item.uri]}<span class="spinner tile-spinner" aria-hidden="true"></span>{/if}
-          </span>
-          <span class="tile-title">{item.title}</span>
-          <span class="tile-sub">{item.subtitle ?? ''}</span>
-        </button>
-        {#if menu === key}
-          <div class="menu" id={menuId} role="group" aria-label={item.title}>
-            {#each CHOICES as choice, c (choice.mode)}
-              <button
-                class="choice"
-                type="button"
-                {@attach c === 0 && focus}
-                onclick={() => choose(item, choice.mode)}
+{#snippet rows(where, items)}
+  <Panel>
+    <ul class="rows">
+      {#each items as item, i (item.uri)}
+        {@const key = `${where}:${item.uri}`}
+        {@const menuId = `spotify-menu-${where}-${i}`}
+        <li class="row" bind:this={cells[key]} onfocusout={(event) => blurred(key, event)}>
+          <div class="line">
+            <!-- A block: Chrome before 83 can't make a <button> a flex container (.face is). -->
+            <button
+              class="pick"
+              type="button"
+              aria-busy={!!busy[item.uri]}
+              onclick={() => start(item, 'replace')}
+            >
+              <span class="face">
+                <span class="art-box">
+                  <Art src={item.art_url} glyph={item.uri === 'liked' ? 'heart' : 'note'} />
+                  {#if busy[item.uri]}<span class="spinner art-spinner" aria-hidden="true"
+                    ></span>{/if}
+                </span>
+                <span class="words">
+                  <span class="row-title">{item.title}</span>
+                  {#if item.subtitle}<span class="row-sub">{item.subtitle}</span>{/if}
+                </span>
+              </span>
+            </button>
+            <span class="more">
+              <Key
+                size="sm"
+                label="More options for {item.title}"
+                aria-expanded={menu === key}
+                aria-controls={menu === key ? menuId : undefined}
+                {@attach dotsOf(key)}
+                onclick={() => toggle(key, item)}
               >
-                {choice.label}
-              </button>
-            {/each}
+                <span class="dots" aria-hidden="true">{menu === key ? '✕' : '⋯'}</span>
+              </Key>
+            </span>
           </div>
-        {/if}
-        <button
-          class="dots"
-          type="button"
-          aria-label="More options for {item.title}"
-          aria-expanded={menu === key}
-          aria-controls={menu === key ? menuId : undefined}
-          bind:this={dots[key]}
-          onclick={() => toggle(key, item)}
-        >
-          <span aria-hidden="true">{menu === key ? '✕' : '⋯'}</span>
-        </button>
-      </li>
-    {/each}
-  </ul>
+          {#if menu === key}
+            <div class="menu" id={menuId} role="group" aria-label={item.title}>
+              {#each CHOICES as choice, c (choice.mode)}
+                <Key
+                  size="sm"
+                  icon={choice.icon}
+                  {@attach c === 0 && focus}
+                  onclick={() => choose(item, choice.mode)}
+                >
+                  {choice.label}
+                </Key>
+              {/each}
+            </div>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  </Panel>
 {/snippet}
 
 {#if signedOut === 'spotify_not_configured'}
@@ -295,23 +404,25 @@
 {:else}
   <div class="views" role="tablist" aria-label="Spotify">
     {#each VIEWS as v (v.id)}
-      <button
-        class="view"
-        type="button"
+      <Key
+        size="sm"
+        led="green"
+        lit={view === v.id}
         role="tab"
         id="spotify-tab-{v.id}"
         aria-controls="spotify-panel-{v.id}"
         aria-selected={view === v.id}
+        icon={v.icon}
         onclick={() => open(v.id)}
       >
         {v.label}
-      </button>
+      </Key>
     {/each}
   </div>
 
   {#each LISTS as l (l.id)}
     <div
-      class="panel"
+      class="list"
       role="tabpanel"
       id="spotify-panel-{l.id}"
       aria-labelledby="spotify-tab-{l.id}"
@@ -328,19 +439,19 @@
         {:else if list.items.length === 0}
           <p class="note">{l.empty}</p>
         {:else}
-          {@render tiles(l.id, l.id === 'liked' ? [LIKED_SONGS, ...list.items] : list.items)}
+          {@render rows(l.id, l.id === 'liked' ? [LIKED_SONGS, ...list.items] : list.items)}
           {#if list.failed}
-            <LoadError text={list.failed} onretry={() => load(l.id)} />
+            <div class="after"><LoadError text={list.failed} onretry={() => load(l.id)} /></div>
           {:else if list.next !== null}
-            <button
-              class="load-more"
-              type="button"
-              aria-busy={list.loading}
-              onclick={() => load(l.id)}
-            >
-              {#if list.loading}<span class="spinner" aria-hidden="true"></span>{/if}
-              Load more
-            </button>
+            <div class="after">
+              <Key
+                aria-busy={list.loading}
+                icon={list.loading ? 'busy' : 'more'}
+                onclick={() => load(l.id)}
+              >
+                {#if list.loading}<span class="spinner" aria-hidden="true"></span>{/if}Load more
+              </Key>
+            </div>
           {/if}
         {/if}
       {/if}
@@ -348,27 +459,12 @@
   {/each}
 
   <div
-    class="panel"
+    class="list"
     role="tabpanel"
     id="spotify-panel-search"
     aria-labelledby="spotify-tab-search"
     hidden={view !== 'search'}
   >
-    <form class="search" role="search" onsubmit={submit}>
-      <label class="label" for="spotify-search">Search Spotify</label>
-      <input
-        class="input"
-        id="spotify-search"
-        type="search"
-        maxlength="100"
-        autocomplete="off"
-        autocapitalize="off"
-        spellcheck="false"
-        enterkeyhint="search"
-        oninput={(event) => typed(event.currentTarget.value)}
-      />
-    </form>
-
     {#if searchFailed}
       <LoadError text={searchFailed} onretry={() => search(wanted)} />
     {:else}
@@ -377,13 +473,15 @@
         {#each sections as section (section.id)}
           <section class="section">
             <h2 class="section-title">{section.label}</h2>
-            {@render tiles(`search-${section.id}`, section.items)}
+            {@render rows(`search-${section.id}`, section.items)}
           </section>
         {:else}
           {#if !searching}<p class="note">Nothing found for “{found.q}”.</p>{/if}
         {/each}
       {:else if wanted.length > 0 && wanted.length < SEARCH_MIN}
         <p class="note">Type at least 2 characters.</p>
+      {:else if !searchOpen && !searching}
+        <p class="note">Choose Search to type what to find, in the display.</p>
       {/if}
     {/if}
   </div>
@@ -391,172 +489,126 @@
 
 <style>
   .note {
+    margin: 0 2px 8px;
     color: var(--muted);
   }
 
-  /* Wraps on a narrow phone: items keep apart with margins (no flexbox gap before Chrome 84). */
+  /* Five small keys abreast, as wide as the unit allows up to 480 px. */
   .views {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-gap: 5px;
+    max-width: 480px;
     margin-bottom: 8px;
   }
 
-  .view {
-    min-height: 44px;
-    margin: 0 8px 8px 0;
-    padding: 0 16px;
-    border: 1px solid var(--border);
-    border-radius: 22px;
-    background: transparent;
-    color: var(--text);
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .view[aria-selected='true'] {
-    border-color: var(--accent);
-    background: var(--accent);
-    color: var(--accent-text);
-  }
-
-  .tiles {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    grid-gap: 12px;
+  .rows {
     margin: 0;
     padding: 0;
     list-style: none;
   }
 
-  /* Holds the tile, its ⋯ button (in the tile's bottom right corner) and the menu over it. */
-  .cell {
-    position: relative;
-    min-width: 0;
+  /* Rows ruled off in black, with a faint highlight under each rule. */
+  .row {
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05);
   }
 
-  .tile {
+  .row:last-child {
+    border-bottom: 0;
+    box-shadow: none;
+  }
+
+  /* The row: what plays (the rest of the width), then the ⋯ key. */
+  .line {
+    display: flex;
+    align-items: center;
+  }
+
+  .pick {
     display: block;
-    width: 100%;
-    padding: 8px 8px 0;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
     color: var(--text);
     text-align: left;
     cursor: pointer;
   }
 
-  .tile[aria-busy='true'] {
+  .pick[aria-busy='true'] {
     opacity: 0.6;
     cursor: progress;
   }
 
-  /* A square for the art: padding-top is a share of its width (aspect-ratio is Chrome 88+). */
-  .tile-art {
-    display: block;
+  .face {
+    display: flex;
+    align-items: center;
+    min-height: 52px;
+    padding: 6px 8px;
+  }
+
+  .art-box {
     position: relative;
-    padding-top: 100%;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    margin-right: 10px;
   }
 
-  /* Two lines high, so the tiles in a row line up. */
-  .tile-title {
-    display: -webkit-box;
-    height: 2.6em;
-    margin-top: 8px;
-    overflow: hidden;
-    font-weight: 600;
-    line-height: 1.3;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+  /* The whole title and subtitle, as real text: they wrap rather than cut. */
+  .words {
+    min-width: 0;
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    overflow-wrap: break-word;
+    word-wrap: break-word;
   }
 
-  /* The tile's last row, as high as the ⋯ button beside it on the right. */
-  .tile-sub {
+  .row-title {
     display: block;
-    height: 44px;
-    padding-right: 36px;
-    overflow: hidden;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    line-height: 1.2;
+  }
+
+  .row-sub {
+    display: block;
     color: var(--muted);
-    font-size: 0.9rem;
-    line-height: 44px;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+    font-size: 14px;
+    font-weight: 500;
+    letter-spacing: 0.03em;
+    line-height: 1.25;
+  }
+
+  .more {
+    flex: none;
+    margin: 0 8px 0 4px;
   }
 
   .dots {
-    position: absolute;
-    right: 0;
-    bottom: 0;
-    width: 44px;
-    height: 44px;
-    padding: 0;
-    border: none;
-    border-radius: var(--radius);
-    background: transparent;
-    color: var(--text);
-    font-size: 1.25rem;
-    font-weight: 700;
-    line-height: 44px;
-    cursor: pointer;
+    font-size: 16px;
+    letter-spacing: 0;
   }
 
-  .dots[aria-expanded='true'] {
-    font-size: 1rem;
-  }
-
-  /* Over the tile, above its ⋯ button (which then reads ✕ and closes it). */
+  /* Under its row: three keys abreast. */
   .menu {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 44px;
-    left: 0;
-    z-index: 1;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    padding: 4px 8px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-gap: 6px;
+    padding: 0 8px 10px 58px;
   }
 
-  .choice {
-    flex-shrink: 0;
-    min-height: 44px;
-    margin: 2px 0;
-    padding: 0 8px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--bg);
-    color: var(--text);
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .load-more {
-    display: block;
-    min-height: 44px;
-    margin: 16px auto 0;
-    padding: 0 24px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: transparent;
-    color: var(--text);
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .load-more[aria-busy='true'] {
-    opacity: 0.6;
-    cursor: progress;
+  .after {
+    margin-top: 10px;
+    text-align: center;
   }
 
   .spinner {
     display: inline-block;
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
     margin-right: 8px;
     border: 2px solid currentColor;
     border-right-color: transparent;
@@ -565,14 +617,14 @@
     animation: spin 0.8s linear infinite;
   }
 
-  /* Over the art of a tile whose request runs (a playlist can take seconds to queue). */
-  .spinner.tile-spinner {
+  /* Over the art of a row whose request runs (a playlist can take seconds to queue). */
+  .spinner.art-spinner {
     position: absolute;
     top: 50%;
     left: 50%;
-    width: 32px;
-    height: 32px;
-    margin: -16px 0 0 -16px;
+    width: 24px;
+    height: 24px;
+    margin: -12px 0 0 -12px;
     border-width: 3px;
     color: var(--text);
   }
@@ -589,36 +641,18 @@
     }
   }
 
-  .search {
-    max-width: 480px;
+  .section {
     margin-bottom: 16px;
   }
 
-  .label {
-    display: block;
-    margin-bottom: 4px;
-    font-weight: 500;
-  }
-
-  .input {
-    display: block;
-    width: 100%;
-    min-height: 44px;
-    padding: 8px 12px;
-    border: 1px solid var(--muted);
-    border-radius: 10px;
-    background: var(--bg);
-    color: var(--text);
-    font: inherit;
-    font-size: 16px; /* smaller zooms the page in on iOS */
-  }
-
-  .section {
-    margin-bottom: 24px;
-  }
-
+  /* Silkscreened over its rows. */
   .section-title {
-    margin: 0 0 8px;
-    font-size: 1.1rem;
+    margin: 0 2px 6px;
+    color: var(--muted);
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
   }
 </style>

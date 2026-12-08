@@ -4,8 +4,10 @@ import pytest
 
 from sonos_hub.model import Room, Track
 from sonos_hub.soco_gateway import RawGroup, RawSpeaker, build_state
+from sonos_hub.soco_library import parse_hms
 
 STREAM = "x-rincon-mp3radio://example.com/stream"
+QUEUE = "x-rincon-queue:RINCON_000E58A1B2C601400#0"
 
 
 def test_stereo_pair_is_one_room():
@@ -107,6 +109,13 @@ def test_a_groups_play_modes_are_its_coordinators():
         "repeat": "one",
         "crossfade": False,
         "sleep_remaining_s": 1500,
+        "position_s": None,
+        "duration_s": None,
+        "position_at": None,
+        "queue_position": None,
+        "bpm": None,
+        "beat_phase_s": None,
+        "tempo_source": None,
     }
 
 
@@ -222,3 +231,76 @@ def test_speakers_folded_in_by_name_or_by_a_map_without_left_and_right_are_no_st
     ]
     st = build_state(sub, [RawGroup(KL, [KL, KR], "STOPPED", {}, {}, 20)])
     assert st.rooms[KL].member_uuids == (KL, KR) and st.rooms[KL].stereo_pair is False
+
+
+# -- position, duration and the queue position ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"),
+    [
+        ("0:02:41", 161),
+        ("00:30:00", 1800),  # two-digit hours, as the sleep timer has them
+        ("12:00:05", 43205),
+        ("0:03:25.000", 205),  # DIDL allows a fraction of a second
+        ("0:00:00", 0),
+        ("NOT_IMPLEMENTED", None),  # line-in, TV audio
+        ("", None),
+        (None, None),
+        ("PARTY:1:2:3", None),
+        ("0:61:00", None),
+        ("1:2", None),
+        ("-0:01:00", None),
+        ("0:\u0661\u0662:00", None),  # digits, but not ASCII ones
+    ],
+)
+def test_h_mm_ss_is_read_as_seconds_and_anything_else_as_none(text, seconds):
+    assert parse_hms(text) == seconds
+
+
+def _timing(transport: str, info: dict, media: dict, read_at: float | None = 1_700_000_000.5):
+    st = build_state(
+        [RawSpeaker("P", "3", "Patio", "Connect:Amp", 10, False, True, True)],
+        [RawGroup("P", ["P"], transport, info, media, 10, read_at=read_at)],
+    )
+    g = st.groups[0]
+    return g.position_s, g.duration_s, g.position_at, g.queue_position
+
+
+def test_a_queue_track_has_its_position_length_and_place_in_the_queue():
+    info = {"position": "0:01:02", "duration": "0:02:41", "playlist_position": "3"}
+    assert _timing("PLAYING", info, {"uri": QUEUE}) == (62, 161, 1_700_000_000.5, 3)
+
+
+def test_a_stream_has_a_position_but_no_length_and_no_queue_position():
+    # Sonos reports a stream's duration as 0:00:00 and its track number as 1.
+    info = {"position": "0:05:12", "duration": "0:00:00", "playlist_position": "1"}
+    assert _timing("PLAYING", info, {"uri": STREAM}) == (312, None, 1_700_000_000.5, None)
+
+
+def test_a_track_played_on_its_own_has_its_length_but_no_queue_position():
+    """A file or a single track played straight from its URI, not from the queue."""
+    info = {"position": "0:00:30", "duration": "0:03:00", "playlist_position": "1"}
+    media = {"uri": "x-file-cifs://nas.example/music/track.mp3"}
+    assert _timing("PLAYING", info, media) == (30, 180, 1_700_000_000.5, None)
+
+
+def test_a_queue_track_of_no_length_has_none():
+    info = {"position": "0:00:04", "duration": "0:00:00", "playlist_position": "2"}
+    assert _timing("PLAYING", info, {"uri": QUEUE}) == (4, None, 1_700_000_000.5, 2)
+
+
+@pytest.mark.parametrize("number", ["0", "", "NOT_IMPLEMENTED", "-1", "x"])
+def test_no_track_number_is_no_queue_position(number):
+    info = {"position": "0:00:00", "duration": "0:03:00", "playlist_position": number}
+    assert _timing("STOPPED", info, {"uri": QUEUE})[3] is None
+
+
+def test_line_in_has_no_position_and_so_no_time_of_reading():
+    info = {"position": "NOT_IMPLEMENTED", "duration": "NOT_IMPLEMENTED", "playlist_position": "1"}
+    media = {"uri": "x-rincon-stream:RINCON_000E58A1B2C601400"}
+    assert _timing("PLAYING", info, media) == (None, None, None, None)
+
+
+def test_a_group_nobody_could_read_has_no_timing():
+    assert _timing("STOPPED", {}, {}, read_at=None) == (None, None, None, None)

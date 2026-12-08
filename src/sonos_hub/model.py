@@ -5,6 +5,7 @@ from typing import Any, Literal, NamedTuple
 
 Transport = Literal["PLAYING", "PAUSED_PLAYBACK", "STOPPED", "TRANSITIONING"]
 Repeat = Literal["off", "all", "one"]  # "one": the track playing, again and again
+TempoSource = Literal["deezer", "tap"]  # where a group's bpm came from
 
 
 def _plain(value: Any) -> Any:
@@ -48,7 +49,13 @@ class Room(_ToDict):
 @dataclass(frozen=True)
 class Group(_ToDict):
     """A group of rooms. Its play modes are its coordinator's, each None when it couldn't be read
-    (shuffle and repeat are one reading)."""
+    (shuffle and repeat are one reading).
+
+    `position_s` is how far into the track it was at `position_at` (the hub's epoch seconds when
+    read); both None when it couldn't be read or the source has none (line-in). `duration_s` is
+    the track's length, None for a stream. `queue_position` is the queue entry playing, from 1,
+    only while the queue is the source. The tempo fields are the TempoService's.
+    """
 
     coordinator_uuid: str
     room_uuids: tuple[str, ...]
@@ -59,6 +66,13 @@ class Group(_ToDict):
     repeat: Repeat | None = None
     crossfade: bool | None = None
     sleep_remaining_s: int | None = None  # the sleep timer's time left when read; None: no timer
+    position_s: int | None = None
+    duration_s: int | None = None
+    position_at: float | None = None
+    queue_position: int | None = None
+    bpm: float | None = None
+    beat_phase_s: float | None = None  # where a beat falls, in the track's seconds
+    tempo_source: TempoSource | None = None
 
 
 @dataclass(frozen=True)
@@ -91,6 +105,7 @@ class QueueItem(_ToDict):
     title: str
     artist: str | None
     art_url: str | None
+    duration_s: int | None = None  # its length; None when the speaker gives none
 
 
 @dataclass(frozen=True)

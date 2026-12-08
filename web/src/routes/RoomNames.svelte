@@ -1,28 +1,41 @@
 <script>
-  // Settings › Rooms: every room with its model and whether it is online; Rename, which renames
-  // the room on the speakers themselves, so the Sonos app shows the new name too; Settings…, its
-  // sound and speaker settings in a sheet (RoomSettings); and Pair… (Pairing), which makes it and
-  // another room of its model one stereo pair, or Separate, which makes a pair two rooms again,
-  // once confirmed. Pair… is there only for a room of one speaker that has another of its model:
-  // a home theatre (a room of several speakers, no stereo pair) has neither. A room's buttons
-  // share one row (.actions). A separation the hub couldn't keep from leaving both rooms one
-  // name says so, and opens Rename on the right one as soon as the state has it online, unless
-  // the user has moved on meanwhile: opened another sheet or panel, or moved focus anywhere.
+  // Settings › Rooms: every room, its name on tape, with its model and whether it is online;
+  // RENAME, which renames the room on the speakers themselves, so the Sonos app shows the new
+  // name too; and PAIR… (Pairing), which makes it and another room of its model one stereo pair,
+  // or SEPARATE, which makes a pair two rooms again, once confirmed. PAIR… is there only for a
+  // room of one speaker that has another of its model: a home theatre (a room of several
+  // speakers, no stereo pair) has neither. A room's keys share one row (.actions). (Its sound and
+  // speaker settings are on its channel strip on Rooms, under CONTROLS: RoomControls.) A
+  // separation the hub couldn't keep from leaving both rooms one name says so, and opens RENAME on
+  // the right one as soon as the state has it online, unless the user has moved on meanwhile:
+  // opened another form or panel, or moved focus anywhere.
+  //
+  // The new name is typed into the display: a RENAME <ROOM> form (lib/display.svelte.js) with
+  // the name in it, selected. While a save is under way the form shows it busy (SAVE off, the
+  // title line "RENAME PATIO…"). SAVE checks it, and a name another room has is asked about in the
+  // page, in the room's row (not window.confirm(), which TV browsers handle poorly; Confirm can't
+  // ask here, since the question comes from SAVE, and only when the name is taken): CANCEL puts
+  // focus back in the form, RENAME ANYWAY sends it. A save that fails (the room has gone offline,
+  // a name the hub refuses) is said with display.refuse: in the form's title line, while the
+  // form stays open with the name typed. The form closes once the room is renamed, on CANCEL, or
+  // when the page goes; another form opened in its place (a Spotify paste) ends the rename. A
+  // message of its own still showing goes with it.
   //
   // The rooms come from the live state: a renamed room shows its new name when the hub's state
-  // does. Asking before a name another room has is in the page (not window.confirm(), which TV
-  // browsers handle poorly), as Confirm.svelte does; Confirm can't ask here, since the question
-  // comes from Save, and only when the name is taken.
-  import { tick } from 'svelte'
+  // does.
+  import { onDestroy, tick, untrack } from 'svelte'
+  import Key from '../kit/Key.svelte'
+  import Panel from '../kit/Panel.svelte'
+  import TapeLabel from '../kit/TapeLabel.svelte'
   import * as api from '../lib/api.js'
   import { ApiError } from '../lib/api.js'
-  import { invalidFields } from '../lib/format.js'
+  import { display } from '../lib/display.svelte.js'
+  import { errorText, invalidFields } from '../lib/format.js'
   import { roomsByName } from '../lib/groups.js'
   import { trackMounted } from '../lib/mounted.js'
   import { toast } from '../lib/toast.svelte.js'
   import Confirm from './Confirm.svelte'
   import Pairing from './Pairing.svelte'
-  import RoomSettings from './RoomSettings.svelte'
 
   let { live } = $props()
 
@@ -35,19 +48,17 @@
 
   const rooms = $derived(live.state ? roomsByName(live.state) : null)
 
-  let editing = $state(null) // the uuid of the room being renamed
-  let draft = $state('')
-  let problem = $state('') // why the name can't be used
+  let editing = $state(null) // the uuid of the room being renamed: its form is open
+  let draft = '' // the name typed in the form
   let taken = $state(null) // the room with the name already, while asking about it
-  let saving = $state(false)
-  let input = $state()
-  let renameButtons = $state({}) // uuid -> its Rename button
+  let saving = false
+  let renameForm = $state.raw(null) // the RENAME form opened for `editing`
+  let closeForm = null // closes it
+  let problem = '' // the message the form's last refused save said
+  const renameButtons = {} // uuid -> its Rename key
   let renamed = $state(null) // {uuid, name}: a rename the live state doesn't show yet
-  let sheet = $state() // the RoomSettings sheet
-  let settingsButtons = $state({}) // uuid -> its Settings… button
-  let opener = null // the uuid whose Settings… opened the sheet
   let pairing = $state(null) // the uuid of the room whose Pair… is open
-  let pairButtons = $state({}) // uuid -> its Pair… button
+  const pairButtons = {} // uuid -> its Pair… key
   let pairingPanel = $state()
   let separating = $state(null) // the uuid of the pair being separated
   let separateButtons = $state({}) // uuid -> its Separate (a Confirm)
@@ -65,14 +76,20 @@
     [room.model, room.stereo_pair && 'Stereo pair', room.online ? 'Online' : 'Offline']
       .filter(Boolean)
       .join(' · ')
+  /** An attachment: `node` is buttons[uuid] while it is drawn. */
+  const keep = (buttons, uuid) => (node) => {
+    buttons[uuid] = node
+    return () => {
+      if (buttons[uuid] === node) delete buttons[uuid]
+    }
+  }
 
   // A new name can move the room's row, and a row that moves loses focus. Once the state has the
-  // name, focus goes back to its Rename button, unless it has moved on to something else.
+  // name, focus goes back to its Rename key, unless it has moved on to something else.
   $effect(() => {
     const room = renamed && rooms?.find((r) => r.uuid === renamed.uuid)
     if (!room || room.name !== renamed.name) return
-    const button = renameButtons[room.uuid]
-    if (document.activeElement === document.body) button?.focus()
+    if (document.activeElement === document.body) renameButtons[room.uuid]?.focus()
     renamed = null
   })
 
@@ -80,127 +97,193 @@
     const room = renameWhenShown && rooms?.find((r) => r.uuid === renameWhenShown)
     if (!room?.online) return
     renameWhenShown = null
-    open(room)
+    untrack(() => open(room))
   })
+
+  // The form gone some other way (another form opened in its place): the rename stops with it.
+  $effect(() => {
+    if (editing && display.form !== renameForm) untrack(stop)
+  })
+
+  // Its refusal cleared while its form is still open (typed in, or its message dismissed by a
+  // tap on the dots): that message is no longer its own to dismiss.
+  $effect(() => {
+    if (renameForm && display.form === renameForm && !display.refusal) untrack(() => (problem = ''))
+  })
+
+  onDestroy(() => stop())
 
   let movedOnAt = 0 // counts moves on, so a separation's reply can tell one came meanwhile
 
   /** Focus that lands anywhere, or a tap (Safari doesn't focus a tapped button), while Rename
-   * waits to open, or a separation is under way: the user has moved on (to another sheet or
+   * waits to open, or a separation is under way: the user has moved on (to another form or
    * panel, here or in another section, or the page's navigation). */
   function movedOn() {
     movedOnAt += 1
     renameWhenShown = null
   }
 
-  async function open(room) {
+  /** RENAME on `room`: its form in the display, with its name. */
+  function open(room) {
     renamed = null
     pairing = null
     renameWhenShown = null
+    stop()
     editing = room.uuid
     draft = room.name
-    problem = ''
-    taken = null
-    await tick()
-    input?.focus()
-    input?.select()
+    closeForm = display.openForm({
+      title: `RENAME ${room.name.toUpperCase()}`,
+      value: room.name,
+      maxLength: MAX,
+      onInput: edited,
+      onSave: save,
+      onCancel: cancelled,
+    })
+    renameForm = display.form
   }
 
-  /** Close the field; with `refocus`, focus goes back to the room's Rename button. */
-  async function close(uuid, refocus) {
-    if (editing === uuid) editing = null
-    if (!refocus) return
+  /**
+   * End the rename: its form closes (if it is still open), the question goes, and so does the
+   * message of its refused save if that still shows.
+   */
+  function stop() {
+    const close = closeForm
+    editing = null
+    taken = null
+    closeForm = null
+    renameForm = null
+    close?.()
+    if (problem && toast.kind === 'error' && toast.text === problem) toast.dismiss()
+    problem = ''
+  }
+
+  /** The form has closed (CANCEL, Escape, or renamed): focus left on nothing goes back to the
+   * room's Rename key (the display gives it back to what opened the form, if it can). */
+  async function refocus(uuid) {
     await tick()
-    if (mounted()) renameButtons[uuid]?.focus()
+    const lost = !document.activeElement || document.activeElement === document.body
+    if (mounted() && lost) renameButtons[uuid]?.focus()
+  }
+
+  function cancelled() {
+    const uuid = editing
+    stop()
+    refocus(uuid)
   }
 
   const same = (a, b) => a.toLowerCase() === b.toLowerCase()
 
-  /** What a 422 says is wrong with the name, for the field; '' for any other error. */
+  /** What a 422 says is wrong with the name; '' for any other error. */
   function refusal(error) {
     if (!invalidFields(error).includes('name')) return ''
     const control = (d) => d.loc?.[1] === 'name' && d.type === 'control_characters'
     return error.detail.some(control) ? CONTROL : PROBLEM
   }
 
-  function save(event) {
-    event.preventDefault()
+  /** Say why the save was refused, in the form's title line: a failed request, or a text. */
+  function refuse(reason) {
+    problem = typeof reason === 'string' ? reason : errorText(reason)
+    display.refuse(reason)
+  }
+
+  /** SAVE (or Enter) in the form. */
+  function save(text) {
     if (saving) return
     const room = live.state?.rooms[editing]
-    if (!room) return
-    const name = draft.trim()
+    if (!room) {
+      stop() // gone (paired into another room): nothing to rename
+      return
+    }
+    const name = text.trim()
     if (!name) {
-      problem = PROBLEM
-      input?.focus()
+      refuse(PROBLEM)
       return
     }
     if (name === room.name) {
-      close(room.uuid, true)
+      const uuid = room.uuid
+      stop()
+      refocus(uuid)
       return
     }
     taken = rooms.find((other) => other.uuid !== room.uuid && same(other.name, name)) ?? null
-    if (!taken) send(room, name)
+    if (taken) ask()
+    else send(room, name)
+  }
+
+  /** The question about a name another room has takes focus: as it shows, and on each SAVE of
+   * that name again (the same question, still showing). */
+  async function ask() {
+    await tick()
+    if (mounted()) askCancel?.focus()
   }
 
   async function send(room, name) {
     taken = null
     saving = true
+    const form = renameForm
+    const open = () => mounted() && form !== null && display.form === form
+    display.setBusy(form, true) // SAVE off, the title line "RENAME PATIO…", until it settles
     try {
       await api.renameRoom(room.uuid, name)
       toast.show(`Renamed ${room.name} to ${name}`)
-      const refocus = editing === room.uuid
-      if (refocus) renamed = { uuid: room.uuid, name }
-      await close(room.uuid, refocus)
+      if (open()) {
+        renamed = { uuid: room.uuid, name }
+        stop()
+        refocus(room.uuid)
+      }
     } catch (error) {
-      const shown = mounted() && editing === room.uuid // else there is no field to go back to
-      const refused = shown && refusal(error)
-      if (refused) {
-        problem = refused
-      } else if (error instanceof ApiError && error.status === 409) {
-        toast.show(`${room.name} didn't accept that name`)
-      } else if (error instanceof ApiError && error.error === 'partly_renamed') {
-        toast.show(`${error.room ?? room.name} is only partly renamed: check it in the Sonos app`)
-      } else {
-        toast.report(error)
+      let reason = refusal(error)
+      if (!reason && error instanceof ApiError && error.status === 409) {
+        reason = `${room.name} didn't accept that name`
+      } else if (!reason && error instanceof ApiError && error.error === 'partly_renamed') {
+        reason = `${error.room ?? room.name} is only partly renamed: check it in the Sonos app`
       }
-      if (shown) {
-        await tick() // Rename anyway, which had focus, has gone
-        input?.focus()
-      }
+      // The form is still open on this room: it says why, and keeps the name typed.
+      if (open()) refuse(reason || error)
+      else if (reason && !(error instanceof ApiError && error.status === 422)) toast.show(reason)
+      else toast.report(error)
     } finally {
       saving = false
+      display.setBusy(form, false)
     }
   }
 
-  function edited() {
-    problem = ''
+  /** A keystroke in the form: a question about the last name goes. */
+  function edited(text) {
+    draft = text
     taken = null
+    problem = ''
   }
 
-  async function back() {
+  /** CANCEL on the question: back to the form. */
+  function back() {
     taken = null
-    await tick()
-    input?.focus()
+    display.focusForm()
   }
 
   function escape(event) {
-    if (event.key !== 'Escape') return
-    if (taken) back()
-    else close(editing, true)
+    if (event.key === 'Escape') back()
   }
 
-  const focus = (node) => node.focus() // an attachment: it runs as the element is drawn
+  let askCancel = null // the question's Cancel, while it is drawn
+  /** An attachment: the question's Cancel takes focus as it is drawn, and is kept. */
+  const keepAsk = (node) => {
+    askCancel = node
+    node.focus()
+    return () => {
+      if (askCancel === node) askCancel = null
+    }
+  }
 
   async function openPairing(room) {
-    editing = null
-    taken = null
+    stop()
     renameWhenShown = null
     pairing = room.uuid
     await tick()
     pairingPanel?.focus()
   }
 
-  /** Close Pair… on room `uuid`: focus goes back to its Pair… button. */
+  /** Close Pair… on room `uuid`: focus goes back to its Pair… key. */
   async function closePairing(uuid) {
     if (pairing === uuid) pairing = null
     await tick()
@@ -215,7 +298,7 @@
   }
 
   /** Separate pair `room`. Focus goes to its Rename, or back to Separate if that failed; if the
-   * two rooms are left with one name, to Rename on the right one, open. */
+   * two rooms are left with one name, the right one's form opens (RENAME). */
   async function separate(room) {
     separating = room.uuid
     const seen = movedOnAt
@@ -235,18 +318,6 @@
     else if (reply.same_name && reply.room && movedOnAt === seen) renameWhenShown = reply.room
     else renameButtons[room.uuid]?.focus()
   }
-
-  function openSettings(room) {
-    renameWhenShown = null
-    opener = room.uuid
-    sheet.open(room)
-  }
-
-  /** The sheet has closed: focus goes back to the button that opened it, if it is still there. */
-  function settingsClosed() {
-    const button = mounted() && settingsButtons[opener]
-    if (button && !button.disabled) button.focus()
-  }
 </script>
 
 <svelte:document onfocusin={movedOn} onpointerdown={movedOn} />
@@ -256,157 +327,123 @@
 {:else if rooms.length === 0}
   <p class="hint">No rooms yet. Run Discover to find the speakers.</p>
 {:else}
-  <ul class="rooms" aria-label="Rooms">
-    {#each rooms as room (room.uuid)}
-      <li class="room">
-        {#if editing === room.uuid}
-          <form class="rename" novalidate onsubmit={save}>
-            <label class="label" for="room-name">New name for {room.name}</label>
-            <input
-              class="input"
-              id="room-name"
-              type="text"
-              maxlength={MAX}
-              autocomplete="off"
-              aria-invalid={!!problem}
-              aria-describedby={problem ? 'room-name-problem' : undefined}
-              bind:value={draft}
-              bind:this={input}
-              oninput={edited}
-              onkeydown={escape}
+  <Panel>
+    <ul class="rooms" aria-label="Rooms">
+      {#each rooms as room (room.uuid)}
+        {@const offline = room.online ? undefined : `offline-${room.uuid}`}
+        <li class="room">
+          {#if pairing === room.uuid}
+            <Pairing
+              bind:this={pairingPanel}
+              {room}
+              {live}
+              onclose={() => closePairing(room.uuid)}
+              onpaired={paired}
             />
-            {#if problem}<p class="problem" id="room-name-problem">{problem}</p>{/if}
-            {#if taken}
+          {:else}
+            <span class="room-text">
+              <span class="room-name"><TapeLabel text={room.name} /></span>
+              <span class="meta">{meta(room)}</span>
+              {#if !room.online}
+                <span class="reason" id={offline}>Change it once it is back online</span>
+              {/if}
+            </span>
+            <span class="actions">
+              <span class="act">
+                <Key
+                  size="sm"
+                  label="Rename {room.name}"
+                  icon="rename"
+                  aria-describedby={offline}
+                  disabled={!room.online}
+                  {@attach keep(renameButtons, room.uuid)}
+                  onclick={() => open(room)}>Rename</Key
+                >
+              </span>
+              {#if room.stereo_pair}
+                <span class="act separate">
+                  <Confirm
+                    bind:this={separateButtons[room.uuid]}
+                    label="Separate"
+                    name="Separate {room.name}"
+                    question="Separate {room.name} into two rooms?"
+                    action="Separate"
+                    icon="unlink"
+                    disabled={!room.online || separating === room.uuid}
+                    onconfirm={() => separate(room)}
+                  />
+                </span>
+              {:else if pairable(room)}
+                <span class="act">
+                  <Key
+                    size="sm"
+                    label="Pair {room.name}"
+                    icon="pair"
+                    aria-describedby={offline}
+                    disabled={!room.online}
+                    {@attach keep(pairButtons, room.uuid)}
+                    onclick={() => openPairing(room)}>Pair…</Key
+                  >
+                </span>
+              {/if}
+            </span>
+            {#if taken && editing === room.uuid}
               {@const question = `${taken.name} already exists — rename anyway?`}
               <div class="ask" role="group" aria-label={question}>
-                <span class="question">{question}</span>
-                <span class="choices">
-                  <button
-                    class="choice"
-                    type="button"
-                    {@attach focus}
-                    onclick={back}
-                    onkeydown={escape}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    class="choice warn"
-                    type="button"
-                    onclick={() => send(room, draft.trim())}
-                    onkeydown={escape}
-                  >
-                    Rename anyway
-                  </button>
-                </span>
-              </div>
-            {:else}
-              <div class="buttons">
-                <button class="primary" type="submit" aria-disabled={saving}>Save</button>
-                <button
-                  class="secondary cancel"
-                  type="button"
-                  onclick={() => close(room.uuid, true)}
-                >
-                  Cancel
-                </button>
+                <Panel>
+                  <div class="ask-row">
+                    <span class="question">{question}</span>
+                    <span class="choices">
+                      <Key icon="close" {@attach keepAsk} onclick={back} onkeydown={escape}
+                        >Cancel</Key
+                      >
+                      <Key
+                        led="red"
+                        lit
+                        icon="rename"
+                        onclick={() => send(room, draft.trim())}
+                        onkeydown={escape}>Rename anyway</Key
+                      >
+                    </span>
+                  </div>
+                </Panel>
               </div>
             {/if}
-          </form>
-        {:else if pairing === room.uuid}
-          <Pairing
-            bind:this={pairingPanel}
-            {room}
-            {live}
-            onclose={() => closePairing(room.uuid)}
-            onpaired={paired}
-          />
-        {:else}
-          <span class="room-text">
-            <span class="room-name">{room.name}</span>
-            <span class="meta">{meta(room)}</span>
-            {#if !room.online}
-              <span class="reason" id="offline-{room.uuid}">Change it once it is back online</span>
-            {/if}
-          </span>
-          <span class="actions">
-            <button
-              class="secondary act"
-              type="button"
-              aria-label="Rename {room.name}"
-              aria-describedby={room.online ? undefined : `offline-${room.uuid}`}
-              disabled={!room.online}
-              bind:this={renameButtons[room.uuid]}
-              onclick={() => open(room)}
-            >
-              Rename
-            </button>
-            <button
-              class="secondary settings act"
-              type="button"
-              aria-label="Settings for {room.name}"
-              aria-describedby={room.online ? undefined : `offline-${room.uuid}`}
-              disabled={!room.online}
-              bind:this={settingsButtons[room.uuid]}
-              onclick={() => openSettings(room)}
-            >
-              Settings…
-            </button>
-            {#if room.stereo_pair}
-              <span class="separate act">
-                <Confirm
-                  bind:this={separateButtons[room.uuid]}
-                  label="Separate"
-                  name="Separate {room.name}"
-                  question="Separate {room.name} into two rooms?"
-                  action="Separate"
-                  disabled={!room.online || separating === room.uuid}
-                  onconfirm={() => separate(room)}
-                />
-              </span>
-            {:else if pairable(room)}
-              <button
-                class="secondary pair act"
-                type="button"
-                aria-label="Pair {room.name}"
-                aria-describedby={room.online ? undefined : `offline-${room.uuid}`}
-                disabled={!room.online}
-                bind:this={pairButtons[room.uuid]}
-                onclick={() => openPairing(room)}
-              >
-                Pair…
-              </button>
-            {/if}
-          </span>
-        {/if}
-      </li>
-    {/each}
-  </ul>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  </Panel>
 {/if}
-
-<RoomSettings bind:this={sheet} rooms={rooms ?? []} onclose={settingsClosed} />
 
 <style>
   .hint {
-    margin: 8px 0;
+    margin: 0 2px 8px;
     color: var(--muted);
   }
 
   .rooms {
     margin: 0;
-    padding: 0;
+    padding: 0 10px;
     list-style: none;
   }
 
+  /* The text beside the keys while it has 160 px; on a narrow phone, the keys go on a line of
+     their own. */
   .room {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     padding: 8px 0;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid #000;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05);
   }
 
-  /* Beside the buttons while it has 160 px; on a phone, the buttons go on a line of their own. */
+  .room:last-child {
+    border-bottom: 0;
+    box-shadow: none;
+  }
+
   .room-text {
     flex: 1 1 160px;
     min-width: 0;
@@ -415,24 +452,19 @@
 
   .room-name {
     display: block;
-    font-weight: 600;
+    margin-bottom: 2px;
   }
 
-  .meta {
-    display: block;
-    color: var(--muted);
-    font-size: 0.9rem;
-  }
-
+  .meta,
   .reason {
     display: block;
     color: var(--muted);
     font-size: 0.9rem;
   }
 
-  /* Its buttons wrap when the row is narrow, a line apart: each has a top margin (.act), which
-     the row's own takes back (no flex gap in Chrome 69). Separate's question takes what room
-     there is. */
+  /* Its keys wrap when the row is narrow, a line apart: each has a top margin (.act), which the
+     row's own takes back (no flex gap in Chrome 69). Separate's question takes what room there
+     is. */
   .actions {
     display: flex;
     flex: 0 1 auto;
@@ -445,105 +477,27 @@
   }
 
   .act {
+    display: flex;
     margin-top: 8px;
+    margin-left: 6px;
   }
 
   .separate {
-    display: flex;
     flex: 0 1 auto;
     max-width: 100%;
   }
 
-  .primary,
-  .secondary {
-    min-height: 44px;
-    padding: 0 18px;
-    border-radius: 10px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .primary {
-    border: none;
-    background: var(--accent);
-    color: var(--accent-text);
-  }
-
-  .primary[aria-disabled='true'] {
-    opacity: 0.6;
-    cursor: progress;
-  }
-
-  .secondary {
-    border: 1px solid var(--border);
-    background: transparent;
-    color: var(--text);
-    font-weight: 500;
-  }
-
-  .secondary:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-
-  /* So a room's three buttons fit one line on a 320 px phone. */
-  @media (max-width: 359px) {
-    .primary,
-    .secondary {
-      padding: 0 12px;
-    }
-  }
-
-  .rename {
-    width: 100%;
-    max-width: 480px;
-  }
-
-  .label {
-    display: block;
-    margin-bottom: 4px;
-    font-weight: 500;
-  }
-
-  .input {
-    display: block;
-    width: 100%;
-    min-height: 44px;
-    padding: 8px 12px;
-    border: 1px solid var(--muted);
-    border-radius: 10px;
-    background: var(--bg);
-    color: var(--text);
-    font: inherit;
-    font-size: 16px; /* smaller zooms the page in on iOS */
-  }
-
-  .input[aria-invalid='true'] {
-    border: 2px solid var(--danger);
-  }
-
-  .problem {
-    margin: 4px 0 0;
-    color: var(--danger);
-    font-size: 0.9rem;
-  }
-
-  .buttons {
-    margin-top: 12px;
-  }
-
-  .secondary.cancel,
-  .secondary.settings,
-  .secondary.pair,
-  .separate {
-    margin-left: 8px;
-  }
-
   .ask {
+    width: 100%;
+    margin-top: 8px;
+  }
+
+  .ask-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    margin-top: 12px;
+    justify-content: flex-end;
+    padding: 4px 8px;
   }
 
   .question {
@@ -553,26 +507,10 @@
   }
 
   .choices {
+    display: grid;
+    grid-template-columns: auto auto;
+    grid-gap: 8px;
     flex: none;
     margin: 4px 0;
-  }
-
-  .choice {
-    min-width: 44px;
-    min-height: 44px;
-    padding: 0 16px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: transparent;
-    color: var(--text);
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .choice.warn {
-    margin-left: 8px;
-    border-color: var(--danger);
-    background: var(--danger);
-    color: var(--danger-text);
   }
 </style>

@@ -6,15 +6,18 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "check:tv": "vite build && es-check es2019 'dist/assets/*.js'",
     "test": "vitest run",
     "preview": "vite preview",
     "e2e": "playwright test",
-    "screenshots": "playwright test --config playwright.screenshots.config.js"
+    "screenshots": "playwright test --config playwright.screenshots.config.js",
+    "icons": "node scripts/render-icons.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
     "@vitejs/plugin-legacy": "^8.2.4",
+    "es-check": "^9.9.0",
     "jsdom": "^29.1.1",
     "svelte": "^5.59.1",
     "terser": "^5.51.4",

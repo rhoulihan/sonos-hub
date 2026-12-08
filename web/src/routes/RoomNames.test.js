@@ -1,34 +1,26 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { mountDisplay } from '../../test/display.js'
 import { fakeLive } from '../../test/fake-live.svelte.js'
 import { deferred, group, home } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
+import { display } from '../lib/display.svelte.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
 import RoomNames from './RoomNames.svelte'
+import roomNamesSource from './RoomNames.svelte?raw'
 
 vi.mock('../lib/api.js', async (importOriginal) => ({
   ...(await importOriginal()),
   renameRoom: vi.fn(),
-  getRoomSettings: vi.fn(),
-  updateRoomSettings: vi.fn(),
   createPair: vi.fn(),
   separatePair: vi.fn(),
 }))
 
-const SETTINGS = {
-  bass: 0,
-  treble: 0,
-  loudness: true,
-  balance: 0,
-  status_light: true,
-  buttons_locked: false,
-  line_in: null,
-}
-
 let target
 let component
 let live
+let screen // the display, where a rename's form opens
 
 function render(state = home({ rooms: { PAT: { model: 'Connect:Amp' } } })) {
   live = fakeLive(state)
@@ -47,7 +39,8 @@ const row = (name) => rows().find((li) => li.textContent.includes(name))
 const button = (text) =>
   [...target.querySelectorAll('button')].find((b) => b.textContent.trim() === text)
 const labelled = (label) => target.querySelector(`[aria-label="${label}"]`)
-const field = () => target.querySelector('#room-name')
+/** The rename's field: the display's form. */
+const field = () => screen.entry()
 const text = (element) => element.textContent.replace(/\s+/g, ' ').trim()
 const toast = () => appToast.text
 
@@ -57,9 +50,7 @@ function click(element) {
 }
 
 function type(value) {
-  field().value = value
-  field().dispatchEvent(new Event('input', { bubbles: true }))
-  flushSync()
+  screen.type(value)
 }
 
 function key(element, name) {
@@ -67,12 +58,12 @@ function key(element, name) {
   flushSync()
 }
 
-/** Open Rename on `name`'s row, type `value` and Save. */
+/** Open Rename on `name`'s row, type `value` in the display and SAVE. */
 async function rename(name, value) {
   click(labelled(`Rename ${name}`))
   await settle()
   type(value)
-  click(button('Save'))
+  click(screen.key('Save'))
   await settle()
 }
 
@@ -80,32 +71,32 @@ beforeEach(() => {
   target = document.createElement('div')
   document.body.append(target)
   appToast.clear()
+  display.reset()
+  screen = mountDisplay()
   api.renameRoom.mockReset().mockResolvedValue(null)
   api.createPair.mockReset().mockResolvedValue(null)
   api.separatePair.mockReset().mockResolvedValue({ room: 'DEN', name: 'Den', same_name: false })
-  api.getRoomSettings.mockReset().mockResolvedValue(SETTINGS)
-  // jsdom has no showModal(): open and close as a browser does, with its close event.
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true
-  }
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false
-    this.dispatchEvent(new Event('close'))
-  }
 })
 
 afterEach(() => {
   if (component) unmount(component)
   component = null
   target.remove()
-  delete HTMLDialogElement.prototype.showModal
-  delete HTMLDialogElement.prototype.close
+  screen.destroy()
+  display.reset()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
 describe('the list', () => {
-  test('every room by name, with its model and whether it is online', () => {
+  test('every room by name, on tape, with its model and whether it is online', () => {
     render(home({ rooms: { PAT: { model: 'Connect:Amp' }, DEN: { online: false } } }))
+    expect(rows().map((li) => text(li.querySelector('.room-name .tape')))).toEqual([
+      'Den',
+      'Kitchen',
+      'Living Room',
+      'Patio',
+    ])
     expect(rows().map((li) => text(li.querySelector('.room-text')))).toEqual([
       'Den Play:3 · Offline Change it once it is back online',
       'Kitchen Play:3 · Online',
@@ -114,16 +105,22 @@ describe('the list', () => {
     ])
   })
 
-  test('an offline room cannot be renamed, set up or paired, and says why', () => {
+  test('an offline room cannot be renamed or paired, and says why', () => {
     render(home({ rooms: { DEN: { online: false } } }))
-    for (const name of ['Rename Den', 'Settings for Den', 'Pair Den']) {
+    for (const name of ['Rename Den', 'Pair Den']) {
       const button = labelled(name)
       expect(button.disabled).toBe(true)
       const reason = target.querySelector(`#${button.getAttribute('aria-describedby')}`)
       expect(reason.textContent).toBe('Change it once it is back online')
     }
     expect(labelled('Rename Patio').disabled).toBe(false)
-    expect(labelled('Settings for Patio').disabled).toBe(false)
+  })
+
+  test("a room's keys: Rename and Pair…, no Settings… (its settings are on its strip)", () => {
+    render()
+    expect([...row('Den').querySelectorAll('button')].map(text)).toEqual(['Rename', 'Pair…'])
+    expect(button('Settings…')).toBeUndefined()
+    expect(target.querySelector('dialog')).toBeNull()
   })
 
   test('before the first state: loading; a house without rooms: a hint', () => {
@@ -142,25 +139,36 @@ describe('the list', () => {
   })
 })
 
-describe('renaming', () => {
-  test('Rename opens a field with the name, selected; Save sends it trimmed', async () => {
+describe('renaming, in the display', () => {
+  test('Rename opens RENAME <ROOM> in the display, the name selected; Save trims it', async () => {
     render()
     click(labelled('Rename Patio'))
     await settle()
+    expect(display.form).toMatchObject({ title: 'RENAME PATIO', value: 'Patio', maxLength: 30 })
     const input = field()
     expect(input.value).toBe('Patio')
     expect(document.activeElement).toBe(input)
     expect([input.selectionStart, input.selectionEnd]).toEqual([0, 5])
-    expect(target.querySelector(`label[for="${input.id}"]`).textContent).toBe('New name for Patio')
+    expect(input.getAttribute('aria-label')).toBe('RENAME PATIO')
     expect(input.maxLength).toBe(30)
 
     type('  Garden ')
-    click(button('Save'))
+    click(screen.key('Save'))
     await settle()
     expect(api.renameRoom).toHaveBeenCalledWith('PAT', 'Garden')
     expect(toast()).toBe('Renamed Patio to Garden')
     expect(field()).toBeNull()
     expect(document.activeElement).toBe(labelled('Rename Patio')) // the name comes with the state
+  })
+
+  test('Enter in the field saves too', async () => {
+    render()
+    click(labelled('Rename Patio'))
+    await settle()
+    type('Garden')
+    screen.enter()
+    await settle()
+    expect(api.renameRoom).toHaveBeenCalledWith('PAT', 'Garden')
   })
 
   test('focus stays on Rename when the new name moves the room in the list', async () => {
@@ -187,28 +195,33 @@ describe('renaming', () => {
     expect(document.activeElement).toBe(labelled('Rename Den'))
   })
 
-  test('busy until the hub answers: another Save sends nothing more', async () => {
+  test('busy until answered: SAVE off, the title "…"; another SAVE sends nothing', async () => {
     const reply = deferred()
     api.renameRoom.mockReturnValue(reply.promise)
     render()
     click(labelled('Rename Patio'))
     await settle()
     type('Garden')
-    click(button('Save'))
-    expect(button('Save').getAttribute('aria-disabled')).toBe('true')
-    click(button('Save'))
+    expect(screen.key('Save').getAttribute('aria-disabled')).toBe('false')
+    click(screen.key('Save'))
+    expect(display.busy).toBe(true)
+    expect(screen.key('Save').getAttribute('aria-disabled')).toBe('true')
+    expect(document.querySelector('.display .mirror').textContent).toBe('RENAME PATIO…')
+    click(screen.key('Save'))
+    screen.enter()
     expect(api.renameRoom).toHaveBeenCalledOnce()
     reply.resolve(null)
     await settle()
     expect(field()).toBeNull()
+    expect(display.busy).toBe(false)
   })
 
-  test('Cancel or Escape closes the field, sends nothing and puts focus back', async () => {
+  test('Cancel or Escape closes the form, sends nothing and puts focus back', async () => {
     render()
     click(labelled('Rename Patio'))
     await settle()
     type('Garden')
-    click(button('Cancel'))
+    click(screen.key('Cancel'))
     await settle()
     expect(field()).toBeNull()
     expect(document.activeElement).toBe(labelled('Rename Patio'))
@@ -230,39 +243,67 @@ describe('renaming', () => {
     expect(field()).toBeNull()
   })
 
-  test('an empty name: says what it wants, sends nothing', async () => {
+  test('an empty name: says what it wants in the title line, sends nothing', async () => {
     render()
     await rename('Patio', '   ')
     expect(api.renameRoom).not.toHaveBeenCalled()
-    const input = field()
-    expect(input.getAttribute('aria-invalid')).toBe('true')
-    const problem = target.querySelector(`#${input.getAttribute('aria-describedby')}`)
-    expect(problem.textContent).toBe('Enter a name of 1 to 30 characters')
-    expect(document.activeElement).toBe(input)
+    expect(display.form).not.toBeNull()
+    expect(toast()).toBe('Enter a name of 1 to 30 characters')
+    expect(field().getAttribute('aria-invalid')).toBe('true')
+    expect(document.activeElement).toBe(field())
     type('Garden')
-    expect(input.getAttribute('aria-invalid')).toBe('false') // typing clears it
+    expect(field().getAttribute('aria-invalid')).toBe(null) // typing clears it
+    expect(toast()).toBe('')
   })
 
-  test('only one room at a time: Rename on another moves the field there', async () => {
+  test('only one room at a time: Rename on another moves the form there', async () => {
     render()
     click(labelled('Rename Patio'))
     await settle()
     click(labelled('Rename Den'))
     await settle()
-    expect(target.querySelectorAll('input').length).toBe(1)
+    expect(display.form.title).toBe('RENAME DEN')
     expect(field().value).toBe('Den')
+    type('Study')
+    click(screen.key('Save'))
+    await settle()
+    expect(api.renameRoom.mock.calls).toEqual([['DEN', 'Study']])
+  })
+
+  test('another form in its place (a Spotify paste): the rename stops', async () => {
+    render()
+    await rename('Patio', 'Kitchen') // asks about the name
+    expect(target.querySelector('[role="group"]')).not.toBeNull()
+    display.openForm({ title: 'PASTE ADDRESS', onSave() {} })
+    flushSync()
+    expect(target.querySelector('[role="group"]')).toBeNull()
+    display.saveForm('Garden')
+    await settle()
+    expect(api.renameRoom).not.toHaveBeenCalled()
+  })
+
+  test('the page gone: its form closes', async () => {
+    render()
+    click(labelled('Rename Patio'))
+    await settle()
+    unmount(component)
+    component = null
+    flushSync()
+    expect(display.form).toBe(null)
   })
 })
 
 describe('a name another room has', () => {
-  test('asks first; Cancel goes back to the field, Rename anyway sends it', async () => {
+  test('asks first, in the page; Cancel goes back to the form, Rename anyway sends', async () => {
     render()
     await rename('Patio', 'Kitchen')
     expect(api.renameRoom).not.toHaveBeenCalled()
     const ask = target.querySelector('[role="group"]')
     expect(ask.getAttribute('aria-label')).toBe('Kitchen already exists — rename anyway?')
     expect(ask.textContent).toContain('Kitchen already exists — rename anyway?')
+    expect(row('Patio').contains(ask)).toBe(true)
     expect(document.activeElement).toBe(button('Cancel'))
+    expect(field().value).toBe('Kitchen') // the form stays open meanwhile
 
     click(button('Cancel'))
     await settle()
@@ -270,12 +311,24 @@ describe('a name another room has', () => {
     expect(document.activeElement).toBe(field())
     expect(field().value).toBe('Kitchen')
 
-    click(button('Save'))
+    click(screen.key('Save'))
     await settle()
     click(button('Rename anyway'))
     await settle()
     expect(api.renameRoom).toHaveBeenCalledWith('PAT', 'Kitchen')
     expect(toast()).toBe('Renamed Patio to Kitchen')
+    expect(field()).toBeNull()
+  })
+
+  test('SAVE again on the same name: focus goes back to the question', async () => {
+    render()
+    await rename('Patio', 'Kitchen')
+    expect(document.activeElement).toBe(button('Cancel'))
+    screen.key('Save').focus()
+    click(screen.key('Save'))
+    await settle()
+    expect(target.querySelectorAll('[role="group"]')).toHaveLength(1)
+    expect(document.activeElement).toBe(button('Cancel'))
   })
 
   test('whatever its case', async () => {
@@ -293,11 +346,11 @@ describe('a name another room has', () => {
     await settle()
     expect(target.querySelector('[role="group"]')).toBeNull()
     expect(document.activeElement).toBe(field())
-    click(button('Save'))
+    click(screen.key('Save'))
     await settle()
     type('Garden')
     expect(target.querySelector('[role="group"]')).toBeNull()
-    click(button('Save'))
+    click(screen.key('Save'))
     await settle()
     expect(api.renameRoom).toHaveBeenCalledWith('PAT', 'Garden')
   })
@@ -310,15 +363,49 @@ describe('a name another room has', () => {
   })
 })
 
-describe('when the hub says no', () => {
-  test("a room that isn't responding: a toast names it; the field keeps the name", async () => {
+describe('when the hub says no, the form stays and says why', () => {
+  test("a room that isn't responding: its message, and the field keeps the name", async () => {
     api.renameRoom.mockRejectedValue(new ApiError(503, 'unreachable', 'Patio'))
     render()
     await rename('Patio', 'Garden')
     expect(toast()).toBe("Patio isn't responding")
+    expect(display.form).not.toBeNull()
     expect(field().value).toBe('Garden')
+    expect(field().getAttribute('aria-invalid')).toBe('true')
     expect(document.activeElement).toBe(field())
-    expect(button('Save').getAttribute('aria-disabled')).toBe('false')
+    expect(display.busy).toBe(false) // settled: SAVE again
+    expect(screen.key('Save').getAttribute('aria-disabled')).toBe('false')
+  })
+
+  test('its message dismissed by a tap: the same words later are not its to dismiss', async () => {
+    api.renameRoom.mockRejectedValue(new ApiError(503, 'unreachable', 'Patio'))
+    render()
+    await rename('Patio', 'Garden')
+    document.querySelector('.display .screen').click() // a tap on the dots
+    flushSync()
+    expect(toast()).toBe('')
+    appToast.report(new ApiError(503, 'unreachable', 'Patio')) // e.g. a volume change elsewhere
+    flushSync()
+    click(screen.key('Cancel'))
+    await settle()
+    expect(toast()).toBe("Patio isn't responding")
+  })
+
+  test('a room gone offline, its form open (Review Focus 5): it stays; Save says why', async () => {
+    api.renameRoom.mockRejectedValue(new ApiError(503, 'unreachable', 'Patio'))
+    render()
+    click(labelled('Rename Patio'))
+    await settle()
+    type('Garden')
+    live.set(home({ rooms: { PAT: { online: false } } }))
+    await settle()
+    expect(labelled('Rename Patio').disabled).toBe(true)
+    expect(display.form.title).toBe('RENAME PATIO') // still open
+    click(screen.key('Save'))
+    await settle()
+    expect(api.renameRoom).toHaveBeenCalledWith('PAT', 'Garden')
+    expect(toast()).toBe("Patio isn't responding")
+    expect(field().value).toBe('Garden')
   })
 
   test('after Rename anyway fails, focus is back on the field', async () => {
@@ -338,9 +425,8 @@ describe('when the hub says no', () => {
     render()
     await rename('Patio', 'Gar\tden')
     expect(field().getAttribute('aria-invalid')).toBe('true')
-    expect(target.textContent).toContain('Enter a name of 1 to 30 characters')
+    expect(toast()).toBe('Enter a name of 1 to 30 characters')
     expect(document.activeElement).toBe(field())
-    expect(toast()).toBe('')
   })
 
   test('a control character the hub refuses (422) has its own reason', async () => {
@@ -351,34 +437,44 @@ describe('when the hub says no', () => {
     )
     render()
     await rename('Patio', 'Gar\tden')
-    const problem = target.querySelector(`#${field().getAttribute('aria-describedby')}`)
-    expect(problem.textContent).toBe("Names can't contain tabs or other control characters")
+    expect(toast()).toBe("Names can't contain tabs or other control characters")
     type('Garden')
-    expect(target.textContent).not.toContain("Names can't contain")
+    expect(toast()).toBe('')
   })
 
-  test('a room left partly renamed (502): a toast says so, naming it', async () => {
+  test('a room left partly renamed (502): it says so, naming it', async () => {
     api.renameRoom.mockRejectedValue(new ApiError(502, 'partly_renamed', 'Kitchen'))
     render()
     await rename('Kitchen', 'Cafe')
     expect(toast()).toBe('Kitchen is only partly renamed: check it in the Sonos app')
   })
 
-  test('a name the speaker refuses (409): a toast says so', async () => {
+  test('a name the speaker refuses (409): it says so', async () => {
     api.renameRoom.mockRejectedValue(new ApiError(409, 'not_supported'))
     render()
     await rename('Patio', 'Garden')
     expect(toast()).toBe("Patio didn't accept that name")
+    expect(field().getAttribute('aria-invalid')).toBe('true')
   })
 
-  test('a rename that ends after the page is gone: toasted, nothing focused', async () => {
+  test('Cancel then: the form goes, and so does its message', async () => {
+    api.renameRoom.mockRejectedValue(new ApiError(503, 'unreachable', 'Patio'))
+    render()
+    await rename('Patio', 'Garden')
+    click(screen.key('Cancel'))
+    await settle()
+    expect(field()).toBeNull()
+    expect(toast()).toBe('')
+  })
+
+  test('a rename that ends after the page is gone: said, nothing focused', async () => {
     const reply = deferred()
     api.renameRoom.mockReturnValue(reply.promise)
     render()
     click(labelled('Rename Patio'))
     await settle()
     type('Garden')
-    click(button('Save'))
+    click(screen.key('Save'))
     unmount(component)
     component = null
     const focus = vi.spyOn(HTMLElement.prototype, 'focus')
@@ -388,48 +484,19 @@ describe('when the hub says no', () => {
     expect(focus).not.toHaveBeenCalled()
   })
 
-  test('a rename that ends after Cancel: still toasted, the field stays closed', async () => {
+  test('a rename that ends after Cancel: still said, the form stays closed', async () => {
     const reply = deferred()
     api.renameRoom.mockReturnValue(reply.promise)
     render()
     click(labelled('Rename Patio'))
     await settle()
     type('Garden')
-    click(button('Save'))
-    click(button('Cancel'))
+    click(screen.key('Save'))
+    click(screen.key('Cancel'))
     reply.resolve(null)
     await settle()
     expect(toast()).toBe('Renamed Patio to Garden')
     expect(field()).toBeNull()
-  })
-})
-
-describe('room settings', () => {
-  test("Settings… opens the room's sheet; closed, focus is back on its button", async () => {
-    render()
-    const open = labelled('Settings for Patio')
-    expect(open.textContent.trim()).toBe('Settings…')
-    open.focus()
-    click(open)
-    await settle()
-    const dialog = target.querySelector('dialog')
-    expect(dialog.open).toBe(true)
-    expect(dialog.querySelector('h2').textContent).toBe('Patio settings')
-    expect(api.getRoomSettings).toHaveBeenCalledWith('PAT')
-    dialog.querySelector('button.done').focus()
-    click([...dialog.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Done'))
-    await settle()
-    expect(dialog.open).toBe(false)
-    expect(document.activeElement).toBe(labelled('Settings for Patio'))
-  })
-
-  test('the sheet names the room as the live state has it', async () => {
-    render()
-    click(labelled('Settings for Patio'))
-    await settle()
-    live.set(home({ rooms: { PAT: { name: 'Garden' } } }))
-    flushSync()
-    expect(target.querySelector('dialog h2').textContent).toBe('Garden settings')
   })
 })
 
@@ -666,17 +733,14 @@ describe('stereo pairs', () => {
     expect(field()).toBeNull() // the state has no room DEN yet
     live.set(apart({ DEN: { name: 'Living Room' } }))
     await settle()
-    expect(field()).not.toBeNull()
-    expect(target.querySelector('label[for="room-name"]').textContent).toBe(
-      'New name for Living Room',
-    )
+    expect(display.form.title).toBe('RENAME LIVING ROOM')
     expect(document.activeElement).toBe(field())
     expect(field().value).toBe('Living Room')
-    const right = field().closest('li')
-    expect(rows().indexOf(right)).toBe(2) // DEN, after Living Room's own row
-    click(button('Cancel'))
+    click(screen.key('Cancel'))
     await settle()
+    const right = rows()[2] // DEN, after Living Room's own row
     expect(document.activeElement).toBe(right.querySelector('button'))
+    expect(text(right.querySelector('button'))).toBe('Rename')
   })
 
   /** Separate Living Room, the speakers leaving both rooms one name: Rename is to open on Den. */
@@ -699,14 +763,13 @@ describe('stereo pairs', () => {
     expect(document.activeElement).toBe(field())
   })
 
-  test("Rename does not open once a room's settings have been opened meanwhile", async () => {
+  test("Rename does not open once another room's Rename has been opened meanwhile", async () => {
     await separateWithOneName()
-    click(labelled('Settings for Patio'))
+    click(labelled('Rename Patio'))
     await settle()
     live.set(apart({ DEN: { name: 'Living Room' } }))
     await settle()
-    expect(field()).toBeNull()
-    expect(target.querySelector('dialog').open).toBe(true)
+    expect(display.form.title).toBe('RENAME PATIO')
   })
 
   test('Rename does not open once focus has moved on to anything else', async () => {
@@ -759,7 +822,7 @@ describe('stereo pairs', () => {
     reply.resolve({ room: 'DEN', name: 'Living Room', same_name: true })
     await settle()
     expect(toast()).toBe('Both speakers are called Living Room — rename one')
-    expect(target.querySelector('#room-name')).toBeNull()
+    expect(display.form).toBe(null)
   })
 
   test('Escape on Pair closes the panel; in its question, the question first', async () => {
@@ -785,4 +848,10 @@ describe('stereo pairs', () => {
     render(state)
     expect(labelled('Separate Living Room').disabled).toBe(true)
   })
+})
+
+test('its header says what it does in lines of 100 columns at most, and no sheet (there is none)', () => {
+  const header = roomNamesSource.slice(0, roomNamesSource.indexOf('  import '))
+  for (const line of header.split('\n')) expect(line.length, line).toBeLessThanOrEqual(100)
+  expect(header).not.toMatch(/sheet/i)
 })

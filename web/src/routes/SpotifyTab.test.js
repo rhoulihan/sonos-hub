@@ -1,8 +1,11 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { mountDisplay } from '../../test/display.js'
 import { deferred } from '../../test/home.js'
+import { reactive } from '../../test/reactive.svelte.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
+import { display } from '../lib/display.svelte.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
 import SpotifyTab from './SpotifyTab.svelte'
 
@@ -37,9 +40,19 @@ let library
 
 let target
 let component
+let props
+let screen // the display, where the search form opens
+let summary // what the tab last said the display's context should say of it
 
-function render(props = {}) {
-  component = mount(SpotifyTab, { target, props: { coord: 'LR', room: 'Living Room', ...props } })
+function render(extra = {}) {
+  props = reactive({
+    coord: 'LR',
+    room: 'Living Room',
+    active: true,
+    onsummary: (line) => (summary = line),
+    ...extra,
+  })
+  component = mount(SpotifyTab, { target, props })
   flushSync()
 }
 
@@ -56,10 +69,10 @@ const text = (node = target) => node.textContent.replace(/\s+/g, ' ')
 const views = () => [...target.querySelectorAll('[role=tab]')]
 const view = (name) => views().find((t) => t.textContent.trim() === name)
 const panel = (name) => target.querySelector(`[role=tabpanel][aria-labelledby="${view(name).id}"]`)
-const titles = (root) => [...root.querySelectorAll('.tile-title')].map((t) => t.textContent)
+const titles = (root) => [...root.querySelectorAll('.row-title')].map((t) => t.textContent)
 const cell = (root, title) =>
   [...root.querySelectorAll('li')].find(
-    (li) => li.querySelector('.tile-title')?.textContent === title,
+    (li) => li.querySelector('.row-title')?.textContent === title,
   )
 const tile = (root, title) => cell(root, title).querySelector('button')
 const more = (root, title) =>
@@ -100,6 +113,9 @@ beforeEach(() => {
   target = document.createElement('div')
   document.body.append(target)
   appToast.clear()
+  display.reset()
+  screen = mountDisplay()
+  summary = undefined
   location.hash = '#/pick/LR'
   library = {
     recent: { 0: page([MIX, LIKED, ALBUM, SONG]) },
@@ -115,7 +131,11 @@ beforeEach(() => {
 afterEach(() => {
   if (component) unmount(component)
   target.remove()
+  screen.destroy()
+  display.reset()
   vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe('lists', () => {
@@ -124,7 +144,7 @@ describe('lists', () => {
     await settle()
     expect(views().map((t) => t.textContent.trim())).toEqual([
       'Recent',
-      'Playlists',
+      'Lists',
       'Albums',
       'Liked',
       'Search',
@@ -132,16 +152,16 @@ describe('lists', () => {
     expect(view('Recent').getAttribute('aria-selected')).toBe('true')
     expect(api.getSpotifyList).toHaveBeenCalledExactlyOnceWith('recent', 0)
 
-    await open('Playlists')
-    expect(view('Playlists').getAttribute('aria-selected')).toBe('true')
+    await open('Lists')
+    expect(view('Lists').getAttribute('aria-selected')).toBe('true')
     expect(view('Recent').getAttribute('aria-selected')).toBe('false')
-    expect(panel('Playlists').hidden).toBe(false)
+    expect(panel('Lists').hidden).toBe(false)
     expect(panel('Recent').hidden).toBe(true)
     expect(api.getSpotifyList).toHaveBeenLastCalledWith('playlists', 0)
     await open('Recent')
-    await open('Playlists')
+    await open('Lists')
     expect(api.getSpotifyList).toHaveBeenCalledTimes(2) // kept, not read again
-    expect(titles(panel('Playlists'))).toEqual(['Example Mix', 'Morning Demo'])
+    expect(titles(panel('Lists'))).toEqual(['Example Mix', 'Morning Demo'])
   })
 
   test('Loading… until the list comes (a cold Recent takes seconds)', async () => {
@@ -198,26 +218,26 @@ describe('lists', () => {
     const next = deferred()
     library.playlists = { 0: page([MIX], 50), 50: next.promise }
     render()
-    await open('Playlists')
-    click(button(panel('Playlists'), 'Load more'))
-    expect(button(panel('Playlists'), 'Load more').getAttribute('aria-busy')).toBe('true')
-    click(button(panel('Playlists'), 'Load more'))
+    await open('Lists')
+    click(button(panel('Lists'), 'Load more'))
+    expect(button(panel('Lists'), 'Load more').getAttribute('aria-busy')).toBe('true')
+    click(button(panel('Lists'), 'Load more'))
     next.resolve(page([MORNING]))
     await settle()
     expect(api.getSpotifyList.mock.calls.filter(([list]) => list === 'playlists')).toEqual([
       ['playlists', 0],
       ['playlists', 50],
     ])
-    expect(titles(panel('Playlists'))).toEqual(['Example Mix', 'Morning Demo'])
+    expect(titles(panel('Lists'))).toEqual(['Example Mix', 'Morning Demo'])
   })
 
   test('an item a later page repeats (the library changed meanwhile) shows once', async () => {
     library.playlists = { 0: page([MIX, MORNING], 50), 50: page([MORNING, ALBUM]) }
     render()
-    await open('Playlists')
-    click(button(panel('Playlists'), 'Load more'))
+    await open('Lists')
+    click(button(panel('Lists'), 'Load more'))
     await settle()
-    expect(titles(panel('Playlists'))).toEqual(['Example Mix', 'Morning Demo', 'Demo Album'])
+    expect(titles(panel('Lists'))).toEqual(['Example Mix', 'Morning Demo', 'Demo Album'])
   })
 
   test('a list that fails says why, and Try again reads it again', async () => {
@@ -235,22 +255,22 @@ describe('lists', () => {
   test('a later page that fails: the items stay, and Try again asks for that page', async () => {
     library.playlists = { 0: page([MIX], 50), 50: page([MORNING]) }
     render()
-    await open('Playlists')
+    await open('Lists')
     api.getSpotifyList.mockRejectedValueOnce(new ApiError(0, 'network'))
-    click(button(panel('Playlists'), 'Load more'))
+    click(button(panel('Lists'), 'Load more'))
     await settle()
-    expect(titles(panel('Playlists'))).toEqual(['Example Mix'])
-    expect(text(panel('Playlists'))).toContain("Can't reach the hub")
-    expect(button(panel('Playlists'), 'Load more')).toBeUndefined()
-    click(button(panel('Playlists'), 'Try again'))
+    expect(titles(panel('Lists'))).toEqual(['Example Mix'])
+    expect(text(panel('Lists'))).toContain("Can't reach the hub")
+    expect(button(panel('Lists'), 'Load more')).toBeUndefined()
+    click(button(panel('Lists'), 'Try again'))
     await settle()
     expect(api.getSpotifyList).toHaveBeenLastCalledWith('playlists', 50)
-    expect(titles(panel('Playlists'))).toEqual(['Example Mix', 'Morning Demo'])
+    expect(titles(panel('Lists'))).toEqual(['Example Mix', 'Morning Demo'])
   })
 
   test.each([
     ['Recent', 'recent', 'Nothing played on Spotify lately.'],
-    ['Playlists', 'playlists', 'No playlists in your Spotify library.'],
+    ['Lists', 'playlists', 'No playlists in your Spotify library.'],
     ['Albums', 'albums', 'No saved albums in your Spotify library.'],
     ['Liked', 'liked', 'No liked songs yet.'],
   ])('%s, empty: says so', async (name, list, empty) => {
@@ -262,11 +282,196 @@ describe('lists', () => {
   })
 })
 
+describe('keys and rows', () => {
+  const lit = (name) => view(name).querySelector('.led').classList.contains('on')
+
+  test('the sub-keys are small keys with green LEDs, the open list lit', async () => {
+    render()
+    await settle()
+    for (const key of views()) {
+      expect(key.classList.contains('key')).toBe(true)
+      expect(key.classList.contains('sm')).toBe(true)
+      expect(key.querySelector('.led').classList.contains('green')).toBe(true)
+    }
+    expect(views().map((key) => lit(key.textContent.trim()))).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+    ])
+    await open('Albums')
+    expect(lit('Albums')).toBe(true)
+    expect(lit('Recent')).toBe(false)
+  })
+
+  test('a row on a panel: 40 px art, the title and subtitle, and a ⋯ key', async () => {
+    render()
+    await settle()
+    const row = cell(panel('Recent'), 'Demo Album')
+    expect(row.closest('.panel')).not.toBeNull()
+    expect(row.querySelector('.art-box')).not.toBeNull()
+    expect(row.querySelector('.row-sub').textContent).toBe('Demo Artist')
+    expect(more(panel('Recent'), 'Demo Album').classList.contains('key')).toBe(true)
+  })
+})
+
+describe("the display's context line", () => {
+  test('the list open and how many it has; more pages to come show as +', async () => {
+    library.liked = { 0: page(songs(1, 50), 50), 50: page(songs(51, 25)) }
+    render()
+    expect(summary).toBe('RECENT') // still loading
+    await settle()
+    expect(summary).toBe('RECENT · 4 ITEMS')
+    await open('Lists')
+    expect(summary).toBe('LISTS · 2 PLAYLISTS')
+    await open('Albums')
+    expect(summary).toBe('ALBUMS · 1 ALBUM')
+    await open('Liked')
+    expect(summary).toBe('LIKED · 50+ SONGS')
+    click(button(panel('Liked'), 'Load more'))
+    await settle()
+    expect(summary).toBe('LIKED · 75 SONGS')
+  })
+
+  test('a list that failed: no count', async () => {
+    api.getSpotifyList.mockRejectedValueOnce(new ApiError(503, 'spotify_busy'))
+    render()
+    await settle()
+    expect(summary).toBe('RECENT')
+  })
+
+  test('Search: no count until a search has answered, then its results', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    api.searchSpotify.mockResolvedValue({ tracks: [SONG], albums: [ALBUM], playlists: [] })
+    render()
+    await open('Search')
+    expect(summary).toBe('SEARCH')
+    screen.type('demo')
+    await vi.advanceTimersByTimeAsync(300)
+    await settle()
+    expect(summary).toBe('SEARCH · 2 RESULTS')
+  })
+
+  test('signed out, or not set up: says so', async () => {
+    api.getSpotifyList.mockRejectedValue(new ApiError(409, 'spotify_not_connected'))
+    render()
+    await settle()
+    expect(summary).toBe('NOT CONNECTED')
+    leave()
+    api.getSpotifyList.mockRejectedValue(new ApiError(409, 'spotify_not_configured'))
+    render()
+    await settle()
+    expect(summary).toBe('NOT SET UP')
+  })
+})
+
+describe('the search form in the display', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+
+  async function searched(words) {
+    render()
+    await open('Search')
+    screen.type(words)
+    await vi.advanceTimersByTimeAsync(300)
+    await settle()
+  }
+
+  test('typing in it searches after the debounce; the results list below', async () => {
+    api.searchSpotify.mockResolvedValue({ tracks: [SONG], albums: [], playlists: [] })
+    await searched('demo')
+    expect(api.searchSpotify).toHaveBeenCalledExactlyOnceWith('demo')
+    expect(titles(panel('Search'))).toEqual(['Demo Song 1'])
+    expect(display.form).not.toBe(null) // still open, to type more
+  })
+
+  test('another key closes it; SEARCH opens it again with the words typed', async () => {
+    api.searchSpotify.mockResolvedValue({ tracks: [SONG], albums: [], playlists: [] })
+    await searched('demo')
+    await open('Recent')
+    expect(display.form).toBe(null)
+    await open('Search')
+    expect(screen.entry().value).toBe('demo')
+    expect(titles(panel('Search'))).toEqual(['Demo Song 1'])
+    expect(api.searchSpotify).toHaveBeenCalledOnce() // not asked again
+  })
+
+  test('CANCEL closes it; the results stay, and focus goes back to SEARCH', async () => {
+    api.searchSpotify.mockResolvedValue({ tracks: [SONG], albums: [], playlists: [] })
+    render()
+    view('Search').focus()
+    await open('Search')
+    screen.type('demo')
+    await vi.advanceTimersByTimeAsync(300)
+    await settle()
+    click(screen.key('Cancel'))
+    expect(display.form).toBe(null)
+    expect(titles(panel('Search'))).toEqual(['Demo Song 1'])
+    expect(document.activeElement).toBe(view('Search'))
+  })
+
+  test('closed, with nothing found yet: a hint says where to type', async () => {
+    render()
+    await open('Search')
+    expect(text(panel('Search'))).not.toContain('Choose Search')
+    click(screen.key('Cancel'))
+    expect(text(panel('Search'))).toContain('Choose Search to type what to find')
+  })
+
+  test('another source chosen (the tab hidden): it closes', async () => {
+    render()
+    await open('Search')
+    props.active = false
+    flushSync()
+    expect(display.form).toBe(null)
+  })
+
+  test('the page gone: it closes', async () => {
+    render()
+    await open('Search')
+    leave()
+    expect(display.form).toBe(null)
+  })
+
+  test('refused for want of a sign-in: it closes with the lists', async () => {
+    api.searchSpotify.mockRejectedValue(new ApiError(409, 'spotify_not_connected'))
+    await searched('demo')
+    expect(display.form).toBe(null)
+  })
+
+  test('a Play next that fails is said in its title line; the field is not marked', async () => {
+    api.searchSpotify.mockResolvedValue({ tracks: [SONG], albums: [], playlists: [] })
+    api.playSpotify.mockRejectedValue(new ApiError(503, 'unreachable', 'Living Room'))
+    await searched('demo')
+    click(more(panel('Search'), 'Demo Song 1'))
+    click(button(menu(panel('Search'), 'Demo Song 1'), 'Play next'))
+    await settle()
+    expect(display.form).not.toBe(null)
+    expect(appToast.text).toBe("Living Room isn't responding")
+    expect(document.querySelector('.display [role=alert]').textContent).toBe(
+      "Living Room isn't responding",
+    )
+    expect(screen.entry().getAttribute('aria-invalid')).toBe(null)
+    expect(screen.entry().value).toBe('demo')
+  })
+
+  test('a form opened elsewhere is not closed by the tab', async () => {
+    render()
+    await open('Search')
+    const close = display.openForm({ title: 'OTHER' })
+    await open('Recent')
+    expect(display.form?.title).toBe('OTHER')
+    close()
+  })
+})
+
 describe('playing', () => {
   test('a tap plays it on the group in place of the queue, then goes back to Rooms', async () => {
     render({ coord: 'PAT', room: 'Patio' })
-    await open('Playlists')
-    click(tile(panel('Playlists'), 'Morning Demo'))
+    await open('Lists')
+    click(tile(panel('Lists'), 'Morning Demo'))
     await settle()
     expect(api.playSpotify).toHaveBeenCalledExactlyOnceWith('PAT', MORNING, 'replace')
     expect(location.hash).toBe('#/')
@@ -500,7 +705,7 @@ describe('the ⋯ menu', () => {
     render()
     await settle()
     click(more(panel('Recent'), 'Demo Album'))
-    await open('Playlists')
+    await open('Lists')
     await open('Recent')
     expect(menu(panel('Recent'), 'Demo Album')).toBeNull()
     expect(more(panel('Recent'), 'Demo Album').getAttribute('aria-expanded')).toBe('false')
@@ -531,9 +736,9 @@ describe('the ⋯ menu', () => {
 
   test('the same item in two lists has a menu of its own in each', async () => {
     render()
-    await open('Playlists')
-    click(more(panel('Playlists'), 'Example Mix'))
-    expect(menu(panel('Playlists'), 'Example Mix')).not.toBeNull()
+    await open('Lists')
+    click(more(panel('Lists'), 'Example Mix'))
+    expect(menu(panel('Lists'), 'Example Mix')).not.toBeNull()
     expect(menu(panel('Recent'), 'Example Mix')).toBeNull()
   })
 
@@ -631,7 +836,8 @@ describe('signed out of Spotify', () => {
 })
 
 describe('search', () => {
-  const box = () => panel('Search').querySelector('input')
+  // The search box is the display's form field.
+  const box = () => screen.entry()
   const sections = () =>
     [...panel('Search').querySelectorAll('h2')].map((h) => [
       h.textContent.trim(),
@@ -639,11 +845,7 @@ describe('search', () => {
     ])
 
   /** Type `value` into the box, as each keystroke would leave it. */
-  function type(value) {
-    box().value = value
-    box().dispatchEvent(new Event('input', { bubbles: true }))
-    flushSync()
-  }
+  const type = (value) => screen.type(value)
 
   async function wait(ms) {
     await vi.advanceTimersByTimeAsync(ms)
@@ -654,12 +856,15 @@ describe('search', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   })
 
-  test('a labelled search box, read only once Search is opened', async () => {
+  test('a labelled search box in the display, read only once Search is opened', async () => {
     render()
+    expect(box()).toBe(null)
     await open('Search')
-    const label = target.querySelector(`label[for="${box().id}"]`)
-    expect(label.textContent.trim()).toBe('Search Spotify')
+    expect(display.form).toMatchObject({ title: 'SEARCH SPOTIFY', kind: 'search', maxLength: 100 })
+    expect(box().getAttribute('aria-label')).toBe('SEARCH SPOTIFY')
+    expect(box().type).toBe('search')
     expect(box().getAttribute('maxlength')).toBe('100')
+    expect(document.activeElement).toBe(box())
     expect(api.searchSpotify).not.toHaveBeenCalled()
   })
 
@@ -786,7 +991,7 @@ describe('search', () => {
     render()
     await open('Search')
     type('demo')
-    box().form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    screen.enter()
     await settle()
     expect(api.searchSpotify).toHaveBeenCalledExactlyOnceWith('demo')
     await wait(300)

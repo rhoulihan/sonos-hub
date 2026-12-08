@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import * as api from './api.js'
 import { ApiError, call } from './api.js'
+import { focus } from './focus.svelte.js'
 
 let fetch
 
@@ -14,6 +15,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  focus.reset()
 })
 
 describe('call', () => {
@@ -116,6 +118,8 @@ describe('call', () => {
 // One helper per REST route: [helper, args, method, path, body]
 const routes = [
   ['getHealth', [], 'GET', '/api/health'],
+  ['getSettings', [], 'GET', '/api/settings'],
+  ['patchSettings', [{ tempo_lookup: false }], 'PATCH', '/api/settings', { tempo_lookup: false }],
   ['getState', [], 'GET', '/api/state'],
   ['discover', [], 'POST', '/api/discover'],
   ['play', ['R1'], 'POST', '/api/groups/R1/play'],
@@ -287,10 +291,47 @@ describe('route helpers', () => {
     })
   })
 
+  test("tapBeat sends the tempo and when a beat fell, by the hub's clock", async () => {
+    await api.tapBeat('RINCON_A1400', 120, 1800000042.5)
+    const [path, init] = fetch.mock.calls[0]
+    expect([path, init.method]).toEqual(['/api/groups/RINCON_A1400/beat', 'POST'])
+    expect(JSON.parse(init.body)).toEqual({ bpm: 120, beat_epoch: 1800000042.5 })
+  })
+
   test('a GET helper resolves to the reply', async () => {
     fetch.mockResolvedValue(json(200, [{ id: 'FV:2/3', title: 'Example', art_url: null }]))
     await expect(api.getFavorites()).resolves.toEqual([
       { id: 'FV:2/3', title: 'Example', art_url: null },
     ])
+  })
+})
+
+describe('the group last controlled (focus)', () => {
+  test.each([
+    ['play', () => api.play('RINCON_A1400'), 'RINCON_A1400'],
+    ['volume', () => api.setGroupVolume('RINCON_B1400', 30), 'RINCON_B1400'],
+    ['the queue', () => api.removeFromQueue('PAT', 3), 'PAT'],
+    ['a tapped beat', () => call('POST', '/api/groups/LR/beat', { bpm: 120 }), 'LR'],
+    ['an escaped id', () => api.play('a/b c'), 'a/b c'],
+  ])('a request to a group (%s) marks it', async (_, request, coord) => {
+    await request()
+    expect(focus.touched?.coord).toBe(coord)
+  })
+
+  test('marked when sent, even if it fails', async () => {
+    fetch.mockRejectedValue(new TypeError('offline'))
+    await api.pause('PAT').catch(() => {})
+    expect(focus.touched?.coord).toBe('PAT')
+  })
+
+  test.each([
+    ['a room', () => api.setRoomVolume('DEN', 10)],
+    ['the party', () => api.party()],
+    ['the state', () => api.getState()],
+    ['Spotify', () => api.getSpotifyList('recent')],
+    ['groups alone', () => call('GET', '/api/groups')],
+  ])('a request that is not to one group (%s) marks none', async (_, request) => {
+    await request()
+    expect(focus.touched).toBe(null)
   })
 })

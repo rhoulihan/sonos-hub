@@ -1,13 +1,17 @@
 <script>
+  import { artSrc } from '../lib/dots/art.js'
+
   // Cover art or a station logo, filling its box (which must be position: relative and sized).
   // A glyph shows in its place until the image has loaded, and stays when there is none or it
   // fails to load, or never does (a speaker's /getaa can hang): never a blank box.
   // `glyph`: 'note' (a song, album or playlist), 'radio' (a station) or 'heart' (Liked Songs).
+  // On an https page, http art comes through the hub (artSrc): the page may not load it itself.
   let { src, glyph = 'note' } = $props()
 
-  let broken = $state(null) // the last src that failed
-  let loaded = $state(null) // the last src that loaded
-  const shown = $derived(src && src !== broken ? src : null)
+  const url = $derived(src ? artSrc(src) : null)
+  let broken = $state(null) // the last url that failed
+  let loaded = $state(null) // the last url that loaded
+  const shown = $derived(url && url !== broken ? url : null)
   const ready = $derived(Boolean(shown) && shown === loaded)
 </script>
 

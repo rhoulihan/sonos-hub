@@ -1,11 +1,15 @@
 <script>
-  // A volume slider that moves at once under the finger: while it is dragged, and until its last
-  // value has been sent, it shows its own value; after that the hub's state (`value`) wins.
+  // A volume fader that moves at once under the finger: while it is dragged, and until its last
+  // value has been sent, it shows its own value; after that the hub's state (`value`) wins. The
+  // LED ladder above it and the level beside that show the same value: the setting, not a meter.
+  // `ladder`: false for a mini fader (a room in the group sheet), the level beside the fader.
+  // `onstart()` (optional) as a move starts, before its first value goes.
   import { onDestroy } from 'svelte'
+  import Fader from '../kit/Fader.svelte'
+  import LedLadder from '../kit/LedLadder.svelte'
   import { createThrottle } from '../lib/throttle.svelte.js'
 
-  // `icon`: a speaker before the slider; a room's row has its mute button instead.
-  let { value, label, icon = true, disabled = false, onvolume, onerror } = $props()
+  let { value, label, ladder = true, disabled = false, onvolume, onerror, onstart } = $props()
 
   let dragging = $state(false)
   let local = $state(0)
@@ -14,13 +18,14 @@
     150,
     (error) => onerror(error),
   )
-  // Gone mid-drag (the room list closed, the card left): the last value still goes, silently.
+  // Gone mid-drag (a room left the group, the strip went): the last value still goes, silently.
   onDestroy(() => sender.dispose())
   const shown = $derived(dragging || sender.busy ? local : value)
 
-  function input(event) {
+  function input(volume) {
+    if (!dragging) onstart?.()
     dragging = true
-    local = Number(event.currentTarget.value)
+    local = volume
     sender.push(local)
   }
 
@@ -29,109 +34,50 @@
   }
 </script>
 
-<div class="volume">
-  {#if icon}
-    <svg class="icon" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-      <path fill="currentColor" d="M4 9h4l5-4v14l-5-4H4z" />
-      <path fill="none" stroke="currentColor" stroke-width="2" d="M16 9a4 4 0 0 1 0 6" />
-    </svg>
-  {/if}
-  <input
-    class="range"
-    type="range"
-    min="0"
-    max="100"
-    step="1"
-    value={shown}
-    aria-label={label}
-    {disabled}
-    style="--fill: {shown}%"
-    oninput={input}
-    onchange={release}
-    onpointerup={release}
-    onpointercancel={release}
-    onblur={release}
-  />
-  <span class="level" aria-hidden="true">{shown}</span>
-</div>
+{#if ladder}
+  <div class="meter" class:off={disabled}>
+    <div class="bar"><LedLadder value={shown} /></div>
+    <span class="level" aria-hidden="true">{shown}</span>
+  </div>
+  <Fader value={shown} {label} {disabled} oninput={input} onchange={release} />
+{:else}
+  <div class="mini">
+    <div class="bar"><Fader value={shown} {label} {disabled} oninput={input} onchange={release} /></div>
+    <span class="level" class:off={disabled} aria-hidden="true">{shown}</span>
+  </div>
+{/if}
 
 <style>
-  .volume {
+  .meter,
+  .mini {
     display: flex;
     align-items: center;
   }
 
-  .icon {
-    flex: none;
-    margin-right: 8px;
-    color: var(--muted);
+  .meter.off {
+    opacity: 0.4;
   }
 
+  .bar {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* The level, in the display's amber: a lit value. */
   .level {
     flex: none;
-    width: 2.5em;
+    width: 2.2em;
     margin-left: 8px;
-    color: var(--muted);
+    color: var(--amber);
+    font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+    font-size: 16px;
     font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    line-height: 1;
     text-align: right;
   }
 
-  /* The input is the 44 px touch target; its track is drawn thin inside it. */
-  .range {
-    flex: 1;
-    min-width: 0;
-    height: 44px;
-    margin: 0;
-    background: transparent;
-    -webkit-appearance: none;
-    appearance: none;
-    cursor: pointer;
-  }
-
-  .range:disabled {
-    cursor: default;
-    opacity: 0.5;
-  }
-
-  .range::-webkit-slider-runnable-track {
-    height: 6px;
-    border-radius: 3px;
-    background: linear-gradient(
-      to right,
-      var(--accent) var(--fill),
-      var(--track) var(--fill)
-    );
-  }
-
-  .range::-webkit-slider-thumb {
-    width: 24px;
-    height: 24px;
-    margin-top: -9px;
-    border: 2px solid var(--surface);
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-    -webkit-appearance: none;
-    appearance: none;
-  }
-
-  .range::-moz-range-track {
-    height: 6px;
-    border-radius: 3px;
-    background: var(--track);
-  }
-
-  .range::-moz-range-progress {
-    height: 6px;
-    border-radius: 3px;
-    background: var(--accent);
-  }
-
-  .range::-moz-range-thumb {
-    width: 20px;
-    height: 20px;
-    border: 2px solid var(--surface);
-    border-radius: 50%;
-    background: var(--accent);
+  .level.off {
+    opacity: 0.4;
   }
 </style>

@@ -10,6 +10,10 @@
  *
  * `reconnecting` is true from a failed or dropped connection until a socket opens again; unlike
  * `!connected` it is false while the very first attempt is under way, so the UI does not flash.
+ *
+ * With each state it keeps `sentAt`, the hub's clock when it sent it (the message's `now`, epoch
+ * seconds; null from an older hub without one) and `receivedAtMs`, this screen's Date.now() when
+ * it came: what trackPosition (dots/beat.js) needs to run a group's position on.
  */
 export function createLive({
   url,
@@ -19,6 +23,8 @@ export function createLive({
   doc = document,
 }) {
   let state = $state(null) // the last snapshot; kept while reconnecting
+  let sentAt = $state(null)
+  let receivedAtMs = $state(null)
   let connected = $state(false)
   let reconnecting = $state(false)
   let socket = null
@@ -45,7 +51,11 @@ export function createLive({
     socket.onmessage = (event) => {
       heard()
       const message = JSON.parse(event.data)
-      if (message.type === 'state') state = message.state
+      if (message.type === 'state') {
+        state = message.state
+        sentAt = Number.isFinite(message.now) ? message.now : null
+        receivedAtMs = Date.now()
+      }
     }
     socket.onclose = () => {
       clearTimeout(watchdog)
@@ -91,6 +101,14 @@ export function createLive({
   return {
     get state() {
       return state
+    },
+    /** The hub's clock (epoch s) when it sent the state; null if it didn't say. */
+    get sentAt() {
+      return sentAt
+    },
+    /** This screen's Date.now() when the state came; null before the first. */
+    get receivedAtMs() {
+      return receivedAtMs
     },
     get connected() {
       return connected

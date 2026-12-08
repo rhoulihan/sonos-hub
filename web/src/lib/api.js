@@ -1,4 +1,5 @@
 /** The hub's REST API: `call()`, and one helper per route. */
+import { focus } from './focus.svelte.js'
 
 /**
  * A request the hub refused, or one that never reached it.
@@ -31,8 +32,28 @@ async function readJson(response) {
   return text ? JSON.parse(text) : null // a 204 has no body
 }
 
-/** Send a request; resolve to the reply's JSON, or null when it has none. */
+/** A group's requests: /api/groups/{coord}/…, the coordinator's id URL-encoded. */
+const GROUP_PATH = /^\/api\/groups\/([^/?#]+)\//
+
+/** The group `path` is a request to, or null. */
+function groupOf(path) {
+  const id = GROUP_PATH.exec(path)?.[1]
+  if (id == null) return null
+  try {
+    return decodeURIComponent(id)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Send a request; resolve to the reply's JSON, or null when it has none. A request to a group
+ * marks it as the one last controlled (focus.touch), as it is sent: every control on a group
+ * goes through here.
+ */
 export async function call(method, path, body) {
+  const group = groupOf(path)
+  if (group != null) focus.touch(group)
   const init = { method }
   if (body !== undefined) {
     init.headers = { 'Content-Type': 'application/json' }
@@ -63,6 +84,10 @@ function path(strings, ...ids) {
 }
 
 export const getHealth = () => call('GET', '/api/health')
+// The hub's own settings: {tempo_lookup}, whether it looks up song tempos on Deezer (sending the
+// title and artist there). patchSettings changes those it is given.
+export const getSettings = () => call('GET', '/api/settings')
+export const patchSettings = (changes) => call('PATCH', '/api/settings', changes)
 export const getState = () => call('GET', '/api/state')
 export const discover = () => call('POST', '/api/discover')
 
@@ -81,6 +106,11 @@ export const setPlayMode = (coord, shuffle, repeat) =>
 export const setCrossfade = (coord, on) => call('POST', path`/api/groups/${coord}/crossfade`, { on })
 export const setSleepTimer = (coord, minutes) =>
   call('POST', path`/api/groups/${coord}/sleep`, { minutes })
+// A beat tapped on the display's TAP key: the tempo (40 to 250 bpm) and when a beat fell, by the
+// hub's clock (epoch s, within a day of it). The beat holds for the track until it changes,
+// pauses or is sought; 409 no_track when the group plays nothing with a URI.
+export const tapBeat = (coord, bpm, beatEpoch) =>
+  call('POST', path`/api/groups/${coord}/beat`, { bpm, beat_epoch: beatEpoch })
 
 export const setRoomVolume = (uuid, volume) =>
   call('POST', path`/api/rooms/${uuid}/volume`, { volume })

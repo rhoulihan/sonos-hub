@@ -4,6 +4,8 @@ import { test } from './hub.js'
 
 // The README's screenshots, from a FAKE-mode hub: the placeholder home, made to look in use through
 // the public API only. `npm run screenshots` writes them to docs/images (`npm run e2e` skips this).
+// The display is shot as reduced motion shows it, in still frames (scrolling lines at their start,
+// the spectrum's bars still), so the shots are the same on every run.
 
 const images = fileURLToPath(new URL('../../docs/images/', import.meta.url))
 const PHONE = {
@@ -13,19 +15,22 @@ const PHONE = {
   hasTouch: true,
 }
 const DESKTOP = { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }
+// The display alone, as wide as a desktop browser's console makes it: 256 dots, so every line fits.
+// Its clock reads UTC, so the idle clock shows the same time wherever the shots are taken.
+const DISPLAY = { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, timezoneId: 'UTC' }
 
 const STATIONS = ['Example FM', 'Example Jazz', 'Example Classical', 'Example News']
 // The FAKE hub's queues start empty and the public API cannot fill one, so the first GET of the
 // queue is answered here. Public-domain pieces, no real recordings.
 const QUEUE = [
-  ['Clair de lune', 'Claude Debussy'],
-  ['Gymnopédie 1', 'Erik Satie'],
-  ['Canon in D', 'Johann Pachelbel'],
-  ['The Swan', 'Saint-Saëns'],
-  ['Spring', 'Antonio Vivaldi'],
-  ['Für Elise', 'Beethoven'],
-  ['Nocturne Op. 9', 'Frédéric Chopin'],
-].map(([title, artist], index) => ({ index, title, artist, art_url: null }))
+  ['Clair de lune', 'Claude Debussy', 300],
+  ['Gymnopédie 1', 'Erik Satie', 195],
+  ['Canon in D', 'Johann Pachelbel', 342],
+  ['The Swan', 'Saint-Saëns', 186],
+  ['Spring', 'Antonio Vivaldi', 208],
+  ['Für Elise', 'Beethoven', 175],
+  ['Nocturne Op. 9', 'Frédéric Chopin', 271],
+].map(([title, artist, duration_s], index) => ({ index, title, artist, art_url: null, duration_s }))
 
 // The page's clock, fixed: with the FAKE hub's fixed Spotify sign-in, Settings reads the same
 // "reconnect by" day, never "Reconnect soon", on whatever day the shots are taken.
@@ -33,8 +38,11 @@ test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-07T12:00:00'))
 })
 
+test.use({ reducedMotion: 'reduce' })
+
+/** The channel strip of the group led by `coordinator`: its tape reads "CH <n> · <rooms>". */
 const card = (page, coordinator) =>
-  page.getByRole('article', { name: new RegExp(`^${coordinator}( \\+|$)`) })
+  page.getByRole('article', { name: new RegExp(`^CH \\d+ · ${coordinator}( · |$)`) })
 
 /** The home in use: radio stations saved, music on two groups, the rooms at different volumes. */
 async function liven(hub) {
@@ -54,21 +62,32 @@ async function liven(hub) {
   return rooms
 }
 
-async function shoot(page, name) {
-  await page.evaluate(() => document.fonts.ready)
-  await page.screenshot({ path: images + name, animations: 'disabled', caret: 'hide' })
+/** Ten animation frames: time for the display, which paints at most 20 times a second. */
+function settle(page) {
+  return page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        let n = 0
+        const next = () => (++n < 10 ? requestAnimationFrame(next) : resolve())
+        requestAnimationFrame(next)
+      }),
+  )
 }
 
-/** Scroll `locator` (a section's heading) to just below the top of the page. */
+async function shoot(page, name, locator = page) {
+  await page.evaluate(() => document.fonts.ready)
+  await settle(page)
+  await locator.screenshot({ path: images + name, animations: 'disabled', caret: 'hide' })
+}
+
+/** Scroll `locator` (a section's heading) to the top of the page, just under the display. */
 async function scrollToTop(locator) {
-  await locator.evaluate((element) => {
-    element.scrollIntoView({ block: 'start' })
-    window.scrollBy(0, -16)
-  })
+  // The page's scroll-padding keeps it clear of the display, which is pinned on top.
+  await locator.evaluate((element) => element.scrollIntoView({ block: 'start' }))
 }
 
 async function openSettings(page) {
-  await page.getByRole('navigation').getByRole('link', { name: 'Settings' }).click()
+  await page.getByRole('navigation').getByRole('button', { name: 'Setup', exact: true }).click()
 }
 
 async function rooms(page) {
@@ -87,6 +106,18 @@ test.describe('phone', () => {
     await liven(hub)
     await rooms(page)
     await shoot(page, 'rooms-phone.png')
+  })
+
+  test('rooms with icon keys', async ({ page, hub }) => {
+    await liven(hub)
+    await rooms(page)
+    // Settings › Display › ICON KEYS, on this device; then back to Rooms.
+    await openSettings(page)
+    await page.getByRole('switch', { name: 'Icon keys' }).click()
+    await page.getByRole('navigation').getByRole('button', { name: 'Rooms', exact: true }).click()
+    await expect(card(page, 'Living Room').locator('.legend svg')).not.toHaveCount(0)
+    await page.evaluate(() => document.activeElement.blur())
+    await shoot(page, 'icon-keys.png')
   })
 
   test('group sheet', async ({ page, hub }) => {
@@ -152,15 +183,28 @@ test.describe('phone', () => {
     await shoot(page, 'settings-rooms.png')
   })
 
-  test('room settings', async ({ page, hub }) => {
+  test('room controls', async ({ page, hub }) => {
     await liven(hub)
     await rooms(page)
-    await openSettings(page)
-    await page.getByRole('button', { name: 'Settings for Patio', exact: true }).click()
-    // Patio is the FAKE home's Connect:Amp, so its sheet has a line-in too.
-    const sheet = page.getByRole('dialog', { name: 'Patio settings' })
-    await expect(sheet.getByRole('slider', { name: 'Bass' })).toHaveValue('0')
-    await expect(sheet.getByRole('slider', { name: 'Source level' })).toBeVisible()
+    // Living Room's strip with CONTROLS open: a key for each room of its group, Den picked, then
+    // its knobs and switches. BASS turned by a finger, so the display shows its value.
+    const living = card(page, 'Living Room')
+    const key = living.getByRole('button', { name: /^Room controls for / })
+    await key.click()
+    const panel = living.getByRole('region', { name: /^CH \d+ · / })
+    await expect(living.locator('.drawer.settled')).toHaveCount(1)
+    await panel.getByRole('button', { name: 'Den', exact: true }).click()
+    await expect(panel.locator('.room')).toHaveText('Den')
+    const bass = panel.getByRole('slider', { name: 'Bass' })
+    await expect(bass).toHaveAttribute('aria-valuenow', '0')
+    await scrollToTop(key)
+    const box = await bass.boundingBox()
+    const [x, y] = [box.x + box.width / 2, box.y + 32]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y - 24, { steps: 3 }) // 8 px a step: +3
+    await page.mouse.up()
+    await expect(page.locator('.display .mirror')).toHaveText('DEN · BASS: +3')
     await shoot(page, 'room-settings.png')
   })
 
@@ -191,10 +235,61 @@ test.describe('phone', () => {
 test.describe('desktop', () => {
   test.use(DESKTOP)
 
-  test('rooms, two columns', async ({ page, hub }) => {
+  test('rooms, the console', async ({ page, hub }) => {
     await liven(hub)
     await rooms(page)
-    await card(page, 'Living Room').getByRole('button', { name: 'Rooms', exact: true }).click()
     await shoot(page, 'rooms-desktop.png')
+  })
+})
+
+test.describe('the display', () => {
+  test.use(DISPLAY)
+
+  const display = (page) => page.locator('.display')
+  const mirror = (page) => page.locator('.display .mirror')
+
+  /** Living Room's group on the display, controlled last, 1 min 23 s into its song. */
+  async function nowPlaying(page, hub) {
+    await page.clock.setFixedTime(new Date('2026-12-07T20:15:00Z'))
+    await liven(hub)
+    // FAKE mode's tempo for the placeholder song, before the clock moves on: a later push would
+    // start the song's time again.
+    await expect.poll(async () => (await hub.groupOf('Living Room')).bpm).toBe(120)
+    await rooms(page)
+    // Its group sheet, opened and closed: the group is controlled last, so the display shows it.
+    await card(page, 'Living Room').getByRole('button', { name: 'Group…', exact: true }).click()
+    await page.keyboard.press('Escape')
+    await expect(mirror(page)).toHaveText(
+      'Now playing: Morning Jazz by Example Artist in Living Room + Den + Kitchen',
+    )
+    await page.clock.setFixedTime(new Date('2026-12-07T20:16:23Z'))
+  }
+
+  test('now playing', async ({ page, hub }) => {
+    await nowPlaying(page, hub)
+    await expect(display(page)).toHaveAttribute('data-mode', 'now')
+    await shoot(page, 'display-now-playing.png', display(page))
+  })
+
+  test('spectrum', async ({ page, hub }) => {
+    await nowPlaying(page, hub)
+    // The bars scale with the group's volume: turned up, for taller bars.
+    const volume = card(page, 'Living Room').getByRole('slider', { name: /^Group volume/ })
+    await volume.fill('70')
+    await expect.poll(async () => (await hub.groupOf('Living Room')).group_volume).toBe(70)
+    await page.getByRole('button', { name: 'Display mode', exact: true }).click()
+    await expect(display(page)).toHaveAttribute('data-mode', 'spectrum')
+    await page.evaluate(() => document.activeElement.blur())
+    await shoot(page, 'display-spectrum.png', display(page))
+  })
+
+  test('idle: the clock', async ({ page }) => {
+    // Nothing playing: the idle screens take 3 minutes each, and this one is the clock's.
+    await page.clock.setFixedTime(new Date('2026-12-07T21:30:00Z'))
+    await page.goto('/')
+    await page.addStyleTag({ content: ":root { font-family: 'Segoe UI', system-ui, sans-serif }" })
+    await expect(page.getByRole('article')).toHaveCount(2)
+    await expect(display(page)).toHaveAttribute('data-layer', 'idle')
+    await shoot(page, 'display-clock.png', display(page))
   })
 })

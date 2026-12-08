@@ -1,6 +1,7 @@
 import { flushSync } from 'svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { watch } from '../../test/watch.svelte.js'
+import { trackPosition } from './dots/beat.js'
 import { createLive as create } from './live.svelte.js'
 
 let socks
@@ -120,6 +121,37 @@ test('state replaced on message', () => {
   expect(live.state.rooms.a).toBe(1)
   message(socks[0], { type: 'state', state: { rooms: { b: 2 }, groups: [] } })
   expect(live.state.rooms).toEqual({ b: 2 }) // wholesale, not merged
+})
+
+test('a state message keeps when the hub sent it (now) and when it came (this clock)', () => {
+  vi.setSystemTime(50000)
+  const live = createLive({ url: 'ws://x/ws', WebSocketImpl: WS })
+  expect(live.sentAt).toBe(null)
+  expect(live.receivedAtMs).toBe(null)
+  message(socks[0], { type: 'state', now: 1700000010.5, state: { rooms: {}, groups: [] } })
+  expect(live.sentAt).toBe(1700000010.5)
+  expect(live.receivedAtMs).toBe(50000)
+})
+
+test('a state message without now (an older hub): sentAt null, so its readings are age 0', () => {
+  vi.setSystemTime(50000)
+  const live = createLive({ url: 'ws://x/ws', WebSocketImpl: WS })
+  const group = { transport: 'PLAYING', position_s: 10, position_at: 1000.0, duration_s: 200 }
+  message(socks[0], { type: 'state', now: 1003, state: { rooms: {}, groups: [group] } })
+  message(socks[0], { type: 'state', state: { rooms: {}, groups: [group] } })
+  expect(live.sentAt).toBe(null)
+  // Age 0 at receipt: the position is position_s, not position_s + (now - position_at).
+  expect(trackPosition(group, live.sentAt, live.receivedAtMs, 50000)).toBe(10)
+  expect(trackPosition(group, live.sentAt, live.receivedAtMs, 52000)).toBe(12)
+})
+
+test('a ping leaves when the state was sent alone', () => {
+  vi.setSystemTime(50000)
+  const live = createLive({ url: 'ws://x/ws', WebSocketImpl: WS })
+  message(socks[0], { type: 'state', now: 1003, state: { rooms: {}, groups: [] } })
+  vi.setSystemTime(60000)
+  message(socks[0], { type: 'ping', now: 1013 })
+  expect([live.sentAt, live.receivedAtMs]).toEqual([1003, 50000])
 })
 
 test('messages of another type leave the state alone', () => {

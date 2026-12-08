@@ -5,11 +5,13 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from typing import Any
 
 import pytest
 
 from sonos_hub.fake_gateway import FakeGateway
-from sonos_hub.model import SystemState
+from sonos_hub.model import Group, Room, SystemState, Track
 from sonos_hub.state_hub import QUEUE_SIZE, StateHub
 
 pytestmark = pytest.mark.anyio
@@ -67,10 +69,10 @@ def _uuid(gateway: FakeGateway, name: str) -> str:
 
 @asynccontextmanager
 async def running(
-    gateway: FakeGateway, read_once: bool = True, **timing: float
+    gateway: FakeGateway, read_once: bool = True, **options: Any
 ) -> AsyncIterator[StateHub]:
     """A started hub; with `read_once`, once its first reading (in the background) is done."""
-    hub = StateHub(gateway, asyncio.get_running_loop(), **timing)
+    hub = StateHub(gateway, asyncio.get_running_loop(), **options)
     await hub.start()
     try:
         if read_once:
@@ -210,6 +212,106 @@ async def test_refreshes_waiting_behind_a_running_one_share_one_reading():
         assert g.snapshots == 1  # the five callers shared the reading after the running one
 
 
+# -- a playing track's position ------------------------------------------------------------------
+
+PATIO = Room("P", "Patio", "Connect:Amp", "192.168.1.24", 20, False, True, ("P",))
+SONG = Group("P", ("P",), "PLAYING", Track(title="Song"), 20, position_s=60, position_at=1000.0)
+
+
+class Scripted(CountingFake):
+    """A house of one group, read as the test sets it: `group`."""
+
+    def __init__(self, group: Group) -> None:
+        super().__init__()
+        self.group = group
+
+    def snapshot(self, probe_down: bool = False) -> SystemState:
+        self.snapshots += 1
+        return SystemState(rooms={"P": PATIO}, groups=(self.group,))
+
+
+async def _pushes(g: Scripted, hub: StateHub, *readings: Group) -> list[dict | None]:
+    """For each reading in turn: the group pushed for it, or None if nothing was."""
+    q = hub.subscribe()
+    pushed: list[dict | None] = []
+    for reading in readings:
+        g.group = reading
+        await hub.refresh()
+        messages = drain(q)
+        assert len(messages) <= 1
+        pushed.append(messages[0]["state"]["groups"][0] if messages else None)
+        assert hub.state.groups == (reading,)  # the latest reading, pushed or not
+    return pushed
+
+
+@pytest.mark.parametrize("drift", [0, 2, -2])
+async def test_a_position_moving_as_expected_is_not_pushed(drift):
+    g = Scripted(SONG)
+    async with running(g, debounce_s=60) as hub:
+        later = replace(SONG, position_s=90 + drift, position_at=1030.0)
+        assert await _pushes(g, hub, later) == [None]
+
+
+@pytest.mark.parametrize("jump", [3, -3, 120])
+async def test_a_position_that_jumps_more_than_2_s_is_pushed(jump):
+    g = Scripted(SONG)
+    async with running(g, debounce_s=60) as hub:
+        seek = replace(SONG, position_s=90 + jump, position_at=1030.0)
+        assert await _pushes(g, hub, seek) == [seek.to_dict()]
+
+
+async def test_drift_is_measured_from_the_reading_last_pushed():
+    """What the clients run on: small drifts in a row add up to a push."""
+    g = Scripted(SONG)
+    async with running(g, debounce_s=60) as hub:
+        second = replace(SONG, position_s=92, position_at=1030.0)
+        third = replace(SONG, position_s=124, position_at=1060.0)  # 2 s from the second
+        assert await _pushes(g, hub, second, third) == [None, third.to_dict()]
+
+
+async def test_a_stopped_position_read_again_is_not_pushed_but_one_moved_is():
+    paused = replace(SONG, transport="PAUSED_PLAYBACK")
+    g = Scripted(paused)
+    async with running(g, debounce_s=60) as hub:
+        again = replace(paused, position_at=1030.0)
+        seek = replace(paused, position_s=61, position_at=1060.0)
+        assert await _pushes(g, hub, again, seek) == [None, seek.to_dict()]
+
+
+async def test_any_other_change_is_pushed_with_the_position():
+    g = Scripted(SONG)
+    async with running(g, debounce_s=60) as hub:
+        louder = replace(SONG, group_volume=30, position_s=90, position_at=1030.0)
+        playing = replace(SONG, position_s=None, position_at=None)  # line-in, say
+        assert await _pushes(g, hub, louder, playing) == [louder.to_dict(), playing.to_dict()]
+
+
+# A tapped beat's phase is in its reading's own position (TempoService), so a reading that rounds
+# the position another way has another phase for the same beat. LOCKED's beat, by the hub's clock:
+# phase - position + position_at = 0.2 - 60 + 1000 = 940.2, a beat each 0.5 s.
+LOCKED = replace(SONG, bpm=120.0, beat_phase_s=0.2, tempo_source="tap")
+
+
+async def test_a_beat_phase_moving_with_its_position_is_not_pushed():
+    g = Scripted(LOCKED)
+    async with running(g, debounce_s=60) as hub:
+        later = replace(LOCKED, position_s=90, position_at=1030.9, beat_phase_s=0.3)  # 941.2
+        assert await _pushes(g, hub, later) == [None]
+
+
+async def test_a_beat_tapped_anew_is_pushed_and_so_is_one_lost():
+    g = Scripted(LOCKED)
+    async with running(g, debounce_s=60) as hub:
+        retapped = replace(LOCKED, position_s=90, position_at=1030.0, beat_phase_s=0.4)  # 940.4
+        lost = replace(retapped, beat_phase_s=None)
+        found = replace(lost, beat_phase_s=0.1)
+        assert await _pushes(g, hub, retapped, lost, found) == [
+            retapped.to_dict(),
+            lost.to_dict(),
+            found.to_dict(),
+        ]
+
+
 # -- notify, reconcile and the hub's lifetime ----------------------------------------------------
 
 
@@ -303,3 +405,53 @@ def test_notify_after_the_loop_closed_is_ignored():
     hub = StateHub(FakeGateway(), loop)
     loop.close()
     hub.notify()  # SoCo's listener thread may deliver one last event during shutdown
+
+
+# -- the annotate hook (the TempoService's) --------------------------------------------------------
+
+
+class Annotations:
+    """An annotate hook: each call kept (the reading, the one before, the time, the thread), each
+    reading returned with every group's bpm set to the call's number; `broken` makes it raise."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[SystemState, SystemState, float, threading.Thread]] = []
+        self.broken = False
+
+    def __call__(self, state: SystemState, prev: SystemState, now: float) -> SystemState:
+        self.calls.append((state, prev, now, threading.current_thread()))
+        if self.broken:
+            raise KeyError("Demo Song 1")  # its message would hold a title
+        bpm = float(len(self.calls))
+        return replace(state, groups=tuple(replace(g, bpm=bpm) for g in state.groups))
+
+
+async def test_each_reading_is_annotated_in_the_reading_thread_before_it_is_kept_and_pushed():
+    g = FakeGateway()
+    annotate = Annotations()
+    hub = StateHub(g, asyncio.get_running_loop(), debounce_s=60, annotate=annotate)
+    q = hub.subscribe()
+    before = time.time()
+    await hub.start()
+    try:
+        await until(lambda: hub.ready)
+        await hub.refresh()  # the same reading, annotated again: a change
+        [(first, empty, at, thread), (_, prev, _, _)] = annotate.calls
+        assert first == g.snapshot() and empty == SystemState(rooms={}, groups=())
+        assert before <= at <= time.time()
+        assert thread is not threading.current_thread()  # not the event loop's
+        assert prev == replace(first, groups=tuple(replace(x, bpm=1.0) for x in first.groups))
+        assert {x.bpm for x in hub.state.groups} == {2.0}
+        pushed = [m["state"]["groups"][0]["bpm"] for m in drain(q)]
+        assert pushed == [1.0, 2.0]
+    finally:
+        await hub.stop()
+
+
+async def test_a_reading_whose_annotation_fails_is_kept_as_read(caplog):
+    g = FakeGateway()
+    annotate = Annotations()
+    annotate.broken = True
+    async with running(g, annotate=annotate) as hub:
+        assert hub.state == g.snapshot()
+    assert "KeyError" in caplog.text and "Demo Song" not in caplog.text

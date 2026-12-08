@@ -9,6 +9,8 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   reporter: 'list',
-  use: { trace: 'retain-on-failure' },
+  // No service worker (public/sw.js) unless a test asks for one: page.route() can't see the
+  // requests a worker makes.
+  use: { trace: 'retain-on-failure', serviceWorkers: 'block' },
   projects: [{ name: 'chromium', use: { ...devices['Pixel 7'] } }],
 })
