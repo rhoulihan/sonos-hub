@@ -264,3 +264,21 @@ Mockups (local, not committed): `.superpowers/brainstorm/*/content/retro-directi
 
 This runs as its own plan right after Plan 3 merges, before Plans 2, 4 and 5. Schedules, PC
 channels and the TV dashboard are then built in the new look from the start.
+
+## Addendum (owner, 2026-12-07, after deploy)
+
+- **Sharper cover art (Task 13).** The art is drawn at 64×64 at half pitch, with five brightness levels and auto-contrast. The 32×32 one-bit art couldn't be recognised.
+- **Room controls on the Rooms page (Task 14).**
+  - Each channel strip gets a **CONTROLS** key, with an LED lit while it is open. It slides open, inside that strip:
+    - the BASS / TREBLE / BALANCE knobs;
+    - the LOUDNESS / LIGHT / LOCK switches;
+    - line-in, where the speaker has one;
+    - RESET.
+  - Only one strip is open at a time. Opening another slides the first closed.
+  - There is no modal and no dimming. The display stays visible and shows each knob's value while it turns.
+  - The slide takes about 200 ms; there is none under reduced motion.
+  - My calls:
+    - A grouped strip starts its panel with a row of room keys to pick which room is adjusted, beginning with the first room.
+    - The Settings page loses its "Settings…" key; Rename and Pair stay there.
+    - On phones the open panel pushes the strips below it down; on a PC the strip grows taller.
+
