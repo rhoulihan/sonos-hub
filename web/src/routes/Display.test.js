@@ -1,4 +1,4 @@
-import { flushSync, mount, unmount } from 'svelte'
+import { createRawSnippet, flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fakeLive } from '../../test/fake-live.svelte.js'
 import { home, track } from '../../test/home.js'
@@ -86,9 +86,9 @@ const steps = (n, ms = 50) => {
   for (let i = 0; i < n; i++) step(ms)
 }
 
-function render({ state = home(), shown = null, pinned = false, sentAt = null } = {}) {
+function render({ state = home(), shown = null, pinned = false, sentAt = null, selector } = {}) {
   live = fakeLive(state, { sentAt })
-  props = reactive({ live, shown, pinned })
+  props = reactive({ live, shown, pinned, selector })
   component = mount(Display, { target, props })
   flushSync()
 }
@@ -827,6 +827,46 @@ describe('TAP', () => {
       keyNamed('Tap').click()
     }
     await vi.waitFor(() => expect(toast.text).toBe('Nothing is playing to tap along to'))
+  })
+})
+
+describe('the key row', () => {
+  /** The app's selector keys, as App passes them: two here. */
+  const selector = createRawSnippet(() => ({
+    render: () => '<span><button class="page">Rooms</button><button class="page">Setup</button></span>',
+  }))
+  const legends = () => [...root().querySelectorAll('button')].map((b) => b.textContent.trim())
+  const pages = () => target.querySelector('nav')
+
+  test("the selector keys passed in lead the row, in a nav of the pages; DISP and TAP follow", () => {
+    render({ state: playingHome(), shown: 'LR', selector })
+    expect(legends()).toEqual(['Rooms', 'Setup', 'Disp', 'Tap'])
+    expect(pages().getAttribute('aria-label')).toBe('Pages')
+    expect(pages().parentElement).toBe(keyNamed('Disp').closest('.keys'))
+    expect(pages().contains(keyNamed('Disp'))).toBe(false)
+  })
+
+  test('none passed: no nav, only DISP and TAP', () => {
+    render({ state: playingHome(), shown: 'LR' })
+    expect(pages()).toBeNull()
+    expect(legends()).toEqual(['Disp', 'Tap'])
+  })
+
+  test('a form open: CANCEL and SAVE take the place of DISP and TAP; the selector keys stay', () => {
+    render({ selector })
+    display.openForm({ title: 'RENAME PATIO', value: 'Patio', onSave() {} })
+    flushSync()
+    expect(legends()).toEqual(['Rooms', 'Setup', 'Cancel', 'Save'])
+  })
+
+  test("an error in the form's title line leaves focus on a selector key: it is the page's", () => {
+    render({ selector })
+    display.openForm({ title: 'PASTE ADDRESS', onSave() {} })
+    flushSync()
+    keyNamed('Setup').focus()
+    display.refuse(new ApiError(422, 'spotify_login', null, null, 'Not that address.'))
+    flushSync()
+    expect(document.activeElement).toBe(keyNamed('Setup'))
   })
 })
 

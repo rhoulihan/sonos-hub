@@ -55,8 +55,9 @@ web app in front of it.
 
 - **A studio rack.** Each group is a channel strip, with a fader and an LED ladder for its volume and
   keys with LEDs; room settings are knobs and bat-handle toggles. An amber dot-matrix display at the
-  top of every screen shows what's playing, the hub's messages and short entries. See
-  [The display](#the-display).
+  top of every screen shows what's playing, the hub's messages and short entries. On the key row
+  under it, the selector keys **ROOMS**, **MUSIC**, **QUEUE** and **SETUP** sit at the left and
+  **DISP** and **TAP** at the right, on a phone and on a PC. See [The display](#the-display).
 - **Live rooms and groups.** Every open screen updates within about half a second of any change — made
   in this app, in the Sonos app, or on the speaker itself.
 - **Control.** Play/pause, previous/next, group volume, per-room volume and mute. Keys answer the
@@ -114,7 +115,7 @@ four-room home, so you can try the app without any speakers.
 
 | Settings and Discover | On a wider screen |
 |---|---|
-| <img src="docs/images/settings-discover.png" alt="Settings with Discover's results: four speakers, each with its model and address" width="200"> | <img src="docs/images/rooms-desktop.png" alt="The console on a desktop browser: the display across the top, channel strips side by side and the selector keys in a column at the right" width="560"> |
+| <img src="docs/images/settings-discover.png" alt="Settings with Discover's results: four speakers, each with its model and address" width="200"> | <img src="docs/images/rooms-desktop.png" alt="The console on a desktop browser: the display across the top with its key row under it, ROOMS, MUSIC, QUEUE and SETUP at the left and DISP and TAP at the right, and channel strips side by side" width="560"> |
 
 ## The display
 
@@ -123,7 +124,7 @@ hub's messages, and short entries such as a room's new name. Nothing lives only 
 reader can read what it shows, and the page always has the full title too.
 
 <p align="center">
-  <img src="docs/images/display-now-playing.png" alt="The display, now playing: a note in dots, LIVING ROOM + DEN + KITCHEN, MORNING JAZZ · EXAMPLE ARTIST, 1:23 of 3:35 over a progress bar, and the DISP and TAP keys under it" width="720">
+  <img src="docs/images/display-now-playing.png" alt="The display, now playing: a note in dots, LIVING ROOM + DEN + KITCHEN, MORNING JAZZ · EXAMPLE ARTIST, 1:23 of 3:35 over a progress bar, and its key row under it: ROOMS, MUSIC, QUEUE and SETUP at the left, DISP and TAP at the right" width="720">
 </p>
 
 **Modes.** While it shows a group, **DISP** (or a tap on the dots) cycles three modes, and each
@@ -150,17 +151,18 @@ each.
 </p>
 
 **Which group it shows.** The one you last controlled: its strip's **SEL** light is lit, and the
-**Music** and **Queue** selector keys open that group. Three minutes after you last touched one,
-and always on a TV (it has no touch screen), the display takes the playing groups in turn, 20 seconds
-each. Music, Queue and a group's sheet show their own group.
+**MUSIC** and **QUEUE** selector keys under the display open that group. Three minutes after you
+last touched one, and always on a TV (it has no touch screen), the display takes the playing groups
+in turn, 20 seconds each. Music, Queue and a group's sheet show their own group.
 
 **Messages** appear on the display, wrapped over its four lines, a page every 3 seconds when they're
 long. A notice clears after about 4 seconds; an error stays until you tap the dots or press
 **DISP**, or a newer message takes its place. Several wait their turn.
 
 **Short entries** (renaming a room, a Spotify search, pasting the Spotify address) are typed into the
-display, with **CANCEL** and **SAVE** (**ENTER** for a search) under it. It's a real text box, so a
-phone's keyboard, paste and screen readers work as usual.
+display, with **CANCEL** and **SAVE** (**ENTER** for a search) in place of **DISP** and **TAP** under
+it; the selector keys stay. It's a real text box, so a phone's keyboard, paste and screen readers
+work as usual.
 
 **TAP locks the beat.** The bars run at the song's tempo, but on their own they can't land on the
 beat: Deezer gives no beat position, and the speakers report where a song is only to the second. Tap

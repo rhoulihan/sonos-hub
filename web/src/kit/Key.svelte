@@ -15,6 +15,8 @@
   // `aria-disabled` true: a key that is off but keeps its focus (a busy SAVE) looks off as a
   // disabled one does; it still takes clicks, so its owner ignores them meanwhile.
   // `led`: 'amber' | 'green' | 'red' | null; `size`: 'md' | 'sm'.
+  // A row short of room may set `--key-spacing` (inherited) on itself: an md key's letter-spacing
+  // (0.12em unless set), as the display's key row does on a phone.
   import Led from './Led.svelte'
 
   let {
@@ -91,7 +93,7 @@
     font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
     font-size: 12px;
     font-weight: 700;
-    letter-spacing: 0.12em;
+    letter-spacing: var(--key-spacing, 0.12em);
     line-height: 1.1;
     text-align: center;
     text-decoration: none;

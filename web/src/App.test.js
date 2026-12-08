@@ -90,6 +90,10 @@ test("the select LED lights on the strip of the group the display shows", () => 
 })
 
 describe('the selector keys', () => {
+  /** The legends of the display's keys, in order. */
+  const displayKeys = () =>
+    [...target.querySelectorAll('.display button')].map((b) => b.textContent.trim())
+
   test('ROOMS, MUSIC, QUEUE and SETUP, in a nav', () => {
     render()
     expect([...nav().querySelectorAll('button')].map((b) => b.textContent.trim())).toEqual([
@@ -98,6 +102,30 @@ describe('the selector keys', () => {
       'Queue',
       'Setup',
     ])
+    expect(nav().getAttribute('aria-label')).toBe('Pages')
+  })
+
+  test("on the display's key row, before DISP and TAP", () => {
+    render()
+    expect(target.querySelector('.display').contains(nav())).toBe(true)
+    expect(displayKeys()).toEqual(['Rooms', 'Music', 'Queue', 'Setup', 'Disp', 'Tap'])
+  })
+
+  test('no bar or column of their own: one nav, and nothing after the page', () => {
+    render()
+    expect(target.querySelectorAll('nav')).toHaveLength(1)
+    const shell = target.querySelector('.shell')
+    expect([...shell.children].map((child) => child.tagName)).toEqual(['DIV', 'MAIN'])
+    expect(shell.firstElementChild.classList.contains('display')).toBe(true)
+  })
+
+  test('a form in the display keeps them: CANCEL and SAVE take the place of DISP and TAP', () => {
+    render('#/settings')
+    display.openForm({ title: 'RENAME PATIO', value: 'Patio', onSave() {} })
+    flushSync()
+    expect(displayKeys()).toEqual(['Rooms', 'Music', 'Queue', 'Setup', 'Cancel', 'Save'])
+    expect(lit('Setup')).toBe(true)
+    expect(key('Setup').getAttribute('aria-current')).toBe('page')
   })
 
   test.each([

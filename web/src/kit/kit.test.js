@@ -145,6 +145,12 @@ describe('Key', () => {
     expect(off).toMatch(/box-shadow:/)
   })
 
+  test("a row short of room may close up an md key's letters (--key-spacing); else 0.12em", () => {
+    const at = keySource.indexOf('  .key {')
+    const rule = keySource.slice(at, keySource.indexOf('}', at))
+    expect(rule).toMatch(/letter-spacing: var\(--key-spacing, 0\.12em\);/)
+  })
+
   test('title, and size sm as a class', () => {
     render(Key, { title: 'Shuffle', size: 'sm' })
     expect(button().title).toBe('Shuffle')

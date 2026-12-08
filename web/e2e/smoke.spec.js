@@ -79,10 +79,49 @@ test.describe('the console and the phone', () => {
     await box(page.getByRole('article').nth(0)),
     await box(page.getByRole('article').nth(1)),
   ]
-  const selectorKeys = async (page) =>
-    Promise.all((await page.getByRole('navigation').getByRole('button').all()).map(box))
+  const KEYS = ['Rooms', 'Music', 'Queue', 'Setup', 'Disp', 'Tap']
 
-  test('a 360 px phone: the display on top, 128 dots wide; strips stacked; keys along the bottom', async ({
+  /**
+   * The display's key row as laid out: each key's box and legend, and how near its ink (legend
+   * and LED) comes to its sides; and the dot well above the row.
+   */
+  const keyRow = (page) =>
+    page.locator('.display').evaluate((display) => {
+      const well = display.querySelector('.panel').getBoundingClientRect()
+      const keys = [...display.querySelectorAll('button')].map((key) => {
+        const { x, y, width, height, right } = key.getBoundingClientRect()
+        const ink = document.createRange()
+        ink.selectNodeContents(key)
+        const inked = ink.getBoundingClientRect()
+        const margin = Math.min(inked.left - x, right - inked.right)
+        return { name: key.textContent.trim(), x, y, width, height, margin }
+      })
+      return { well: { x: well.x, right: well.right, bottom: well.bottom }, keys }
+    })
+
+  /**
+   * One line of keys under the dots: `names` in order, the first at the well's left edge and the
+   * last at its right; each a touch target its legend fits; and no sideways scroll. The keys.
+   */
+  async function oneRow(page, names = KEYS) {
+    const { well, keys } = await keyRow(page)
+    expect(keys.map((key) => key.name)).toEqual(names)
+    for (const [i, key] of keys.entries()) {
+      expect(key.y, `${key.name}: on the line`).toBe(keys[0].y)
+      expect(key.y, `${key.name}: under the dots`).toBeGreaterThan(well.bottom)
+      expect(key.width, `the ${key.name} key's width`).toBeGreaterThanOrEqual(44)
+      expect(key.height, `the ${key.name} key's height`).toBeGreaterThanOrEqual(44)
+      expect(key.margin, `${key.name}: its legend fits`).toBeGreaterThanOrEqual(3)
+      if (i) expect(key.x, `${key.name}: right of the last`).toBeGreaterThan(keys[i - 1].x + 44)
+    }
+    expect(keys[0].x).toBeCloseTo(well.x, 0) // left-justified under the display
+    const last = keys[keys.length - 1]
+    expect(last.x + last.width).toBeCloseTo(well.right, 0) // and right-justified
+    expect(await sideways(page)).toBe(0)
+    return keys
+  }
+
+  test('a 360 px phone: the display on top, 128 dots wide, its six keys on one line; strips stacked', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 360, height: 780 })
@@ -90,18 +129,13 @@ test.describe('the console and the phone', () => {
     await expect.poll(() => sized(page)).toBe(true)
     const screen = await box(page.locator('.display'))
     expect([screen.x, screen.y, screen.width]).toEqual([0, 0, 360])
+    const keys = await oneRow(page)
+    expect(keys[0].y + keys[0].height).toBeLessThan(screen.y + screen.height) // in the display
 
     const [first, second] = await strips(page)
     expect(second.x).toBe(first.x)
     expect(second.y).toBeGreaterThanOrEqual(first.y + first.height)
 
-    const keys = await selectorKeys(page)
-    expect(keys).toHaveLength(4)
-    for (const key of keys) {
-      expect(key.y).toBe(keys[0].y) // one row
-      expect(key.y + key.height).toBeLessThanOrEqual(780)
-      expect(key.y + key.height).toBeGreaterThan(780 - 16) // at the bottom
-    }
     // Every key on the page is a touch target, and nothing makes the page scroll sideways.
     for (const key of await page.locator('main button:visible').all()) {
       const { width, height } = await box(key)
@@ -111,28 +145,34 @@ test.describe('the console and the phone', () => {
     expect(await sideways(page)).toBe(0)
   })
 
-  test('the console at 1280 px: the display across the top, 256 dots wide; strips side by side; keys at the right', async ({
+  test('a 320 px phone: the six keys still on one line, 44 px each or more, legends inside', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 })
+    await expect.poll(() => sized(page)).toBe(true)
+    await oneRow(page)
+    // A form in the display: CANCEL and SAVE in place of DISP and TAP, on the same line.
+    await button(page.getByRole('navigation'), 'Setup').click()
+    await button(page.getByRole('list', { name: 'Rooms' }), 'Rename Patio').click()
+    await expect(page.getByRole('textbox', { name: 'RENAME PATIO' })).toBeFocused()
+    await oneRow(page, ['Rooms', 'Music', 'Queue', 'Setup', 'Cancel', 'Save'])
+  })
+
+  test('the console at 1280 px: the display across the top, 256 dots wide, its keys under it at both ends; strips side by side', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 })
     await expect.poll(() => dots(page)).toBe(256)
     const screen = await box(page.locator('.display'))
-    expect([screen.x, screen.y]).toEqual([0, 0])
-    expect(screen.width).toBeGreaterThan(1100)
+    expect([screen.x, screen.y, screen.width]).toEqual([0, 0, 1280])
+    const keys = await oneRow(page)
+    expect(keys.map((key) => key.width)).toEqual([88, 88, 88, 88, 88, 88])
+    expect(keys[4].x - (keys[3].x + keys[3].width)).toBeGreaterThan(500) // SETUP ... DISP
 
     const [first, second] = await strips(page)
     expect(first.y).toBeGreaterThanOrEqual(screen.y + screen.height)
     expect(second.y).toBe(first.y)
     expect(second.x).toBeGreaterThan(first.x + first.width)
-
-    const keys = await selectorKeys(page)
-    expect(keys).toHaveLength(4)
-    for (const [i, key] of keys.entries()) {
-      expect(key.x).toBe(keys[0].x) // one column
-      expect(key.x).toBeGreaterThanOrEqual(screen.x + screen.width) // beside the display
-      if (i) expect(key.y).toBeGreaterThan(keys[i - 1].y)
-    }
-    expect(keys[0].y).toBeLessThan(screen.y + screen.height)
     expect(await sideways(page)).toBe(0)
   })
 })
@@ -457,27 +497,25 @@ test.describe('the display', () => {
     await expect(page.locator('.display .mirror')).toHaveText('Nothing playing in Patio')
   })
 
-  test('pinned on top as the page scrolls; keys at the bottom, at the side from 900 px', async ({
+  test('pinned on top as the page scrolls, the selector keys with it, on a phone and a PC', async ({
     page,
   }) => {
     const box = async (locator) => locator.boundingBox()
-    await page.mouse.wheel(0, 2000)
-    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100)
-    expect((await box(display(page))).y).toBe(0)
-    const viewport = page.viewportSize()
-    const bar = await box(nav(page))
-    expect(bar.y + bar.height).toBeCloseTo(viewport.height, 0)
-
-    await page.setViewportSize({ width: 1280, height: 600 })
-    await page.evaluate(() => window.scrollTo(0, 0))
-    await page.mouse.wheel(0, 2000)
-    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
-    const keys = await box(nav(page))
-    const screen = await box(display(page))
-    expect(keys.width).toBeCloseTo(140 - 8, 0) // its column, less a margin
-    expect(keys.x).toBeGreaterThanOrEqual(screen.x + screen.width)
-    expect(screen.y).toBe(0)
-    expect(keys.y).toBeLessThan(20)
+    // The phone's page, then the PC's (less to scroll: the strips side by side).
+    for (const [size, scrolled] of [
+      [null, 100],
+      [{ width: 1280, height: 600 }, 0],
+    ]) {
+      if (size) await page.setViewportSize(size)
+      await page.evaluate(() => window.scrollTo(0, 0))
+      await page.mouse.wheel(0, 2000)
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(scrolled)
+      const screen = await box(display(page))
+      const keys = await box(nav(page))
+      expect(screen.y).toBe(0)
+      expect(keys.y).toBeGreaterThan(0)
+      expect(keys.y + keys.height).toBeLessThan(screen.y + screen.height)
+    }
   })
 
   test('a landscape phone: the display scrolls away with the page, focus has no padding', async ({
@@ -490,7 +528,9 @@ test.describe('the display', () => {
     await page.mouse.wheel(0, 2000)
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300)
     const screen = await display(page).boundingBox()
-    expect(screen.y + screen.height).toBeLessThan(0) // gone up with the page
+    expect(screen.y + screen.height).toBeLessThan(0) // gone up with the page, its keys too
+    const keys = await nav(page).evaluate((element) => element.getBoundingClientRect())
+    expect(keys.bottom).toBeLessThan(0)
     expect(await paddingTop()).toBe('0px')
   })
 

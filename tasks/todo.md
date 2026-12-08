@@ -57,5 +57,5 @@ Spec: docs/superpowers/specs/2026-12-06-sonos-hub-design.md
 - [ ] Art pass-through: single-flight / negative cache; tempo_cache never pruned
 - [ ] RoomNames `saving` gate vs busy after Cancel + reopen; SettingSlider keydown ends the detent mid-drag; SpotifyConnect stale-problem pattern
 - [ ] Code health: optimistic latest-wins helper ×3, keep()/CSS duplication, literal colours → app.css vars, Display.svelte size, closed sheets mounting member controls
-- [ ] Polish: knob margins at 320 px, scroll-padding-bottom for the fixed nav, "Lit rooms play together" wording, message hold by page count, status region keeps last notice text, idle mirror empty
-- [ ] Docs/tests: architecture figure (sender, SQLite box, padding), FAKE placeholder cover for dithered-art screenshots, idle-clock screenshot assertion, 44 px loop over DISP/TAP/selector keys, flaky test_only_the_hub_reconcile_probes_a_down_speaker
+- [ ] Polish: knob margins at 320 px, "Lit rooms play together" wording, message hold by page count, status region keeps last notice text, idle mirror empty
+- [ ] Docs/tests: architecture figure (sender, SQLite box, padding), FAKE placeholder cover for dithered-art screenshots, idle-clock screenshot assertion, flaky test_only_the_hub_reconcile_probes_a_down_speaker

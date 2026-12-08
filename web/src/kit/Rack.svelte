@@ -1,7 +1,8 @@
 <script>
   // A rack unit: a black faceplate with an ear at each side, `label` silkscreened at the top right
   // (with `badge`, the model badge, at the top left), then `children`. The ears are thin strips on
-  // phones; from 600 px wide they are full ears with two screw slots each.
+  // phones; from 600 px wide they are full ears with two screw slots each. Under 360 px its sides
+  // are a little thinner, for the room the display's key row needs.
   // One badge on the screen: the display's rack has it ('SH-1400'); the pages' racks have none.
   let { badge = null, label, children } = $props()
 </script>
@@ -104,6 +105,13 @@
     letter-spacing: 0.14em;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* A narrow phone (320 px): a little more room inside, for the display's row of six keys. */
+  @media (max-width: 359px) {
+    .rack {
+      padding: 10px;
+    }
   }
 
   @media (min-width: 600px) {

@@ -21,6 +21,10 @@
   // 20 times a second (10 on the TV), only when its dots change, never while the page is hidden,
   // and with still frames under prefers-reduced-motion. Now playing's cover art is the painter's
   // own layer, at double density, drawn again only for another picture, size or contrast boost.
+  //
+  // Its key row, one line at every width: the app's `selector` keys (a snippet: App owns what they
+  // do) at the left, in a nav of the pages, and DISP and TAP at the right, or CANCEL and SAVE while
+  // a form is open. Each key is 44 to 88 px wide; on a narrow phone they come down together.
   import { onMount, untrack } from 'svelte'
   import Key from '../kit/Key.svelte'
   import Panel from '../kit/Panel.svelte'
@@ -46,7 +50,7 @@
   import { groupCard, roomsByName } from '../lib/groups.js'
   import { toast } from '../lib/toast.svelte.js'
 
-  let { live, shown = null, pinned = false } = $props()
+  let { live, shown = null, pinned = false, selector = undefined } = $props()
 
   /** Each idle screen holds 3 minutes. */
   const IDLE_MS = 180000
@@ -428,12 +432,13 @@
 
   // Each error in the form's title line (the same refusal again too: a new message): focus goes
   // back to its field if it was on the display's own keys (SAVE) or nowhere, but is not taken
-  // from the page.
+  // from the page, the selector keys among it.
+  let own
   $effect(() => {
     if (formMessage?.kind !== 'error') return
     untrack(() => {
       const active = document.activeElement
-      const lost = !active || active === document.body || root.contains(active)
+      const lost = !active || active === document.body || own.contains(active)
       if (input && lost && active !== input) input.focus()
     })
   })
@@ -502,25 +507,30 @@
       </div>
     </Panel>
     <div class="keys">
-      {#if display.form}
-        <Key onclick={() => display.cancelForm()}>Cancel</Key>
-        <!-- aria-disabled while a save is under way: a focused key that turns disabled loses
-             focus. -->
-        <Key
-          disabled={!display.form.onSave}
-          aria-disabled={display.busy}
-          onclick={() => display.saveForm(input.value)}
-        >
-          {saveLabel}
-        </Key>
-      {:else}
-        <Key label="Display mode" title="Display: {MODE_NAMES[display.mode]}" onclick={next}>
-          Disp
-        </Key>
-        <Key label="Tap tempo" title="Tap along to the beat" disabled={!canTap} onclick={tap}>
-          Tap
-        </Key>
+      {#if selector}
+        <nav class="pages" aria-label="Pages">{@render selector()}</nav>
       {/if}
+      <div class="own" bind:this={own}>
+        {#if display.form}
+          <Key onclick={() => display.cancelForm()}>Cancel</Key>
+          <!-- aria-disabled while a save is under way: a focused key that turns disabled loses
+               focus. -->
+          <Key
+            disabled={!display.form.onSave}
+            aria-disabled={display.busy}
+            onclick={() => display.saveForm(input.value)}
+          >
+            {saveLabel}
+          </Key>
+        {:else}
+          <Key label="Display mode" title="Display: {MODE_NAMES[display.mode]}" onclick={next}>
+            Disp
+          </Key>
+          <Key label="Tap tempo" title="Tap along to the beat" disabled={!canTap} onclick={tap}>
+            Tap
+          </Key>
+        {/if}
+      </div>
     </div>
   </Rack>
   <div class="spoken" role="status" aria-live="polite">
@@ -600,12 +610,61 @@
     -webkit-appearance: none;
   }
 
+  /* The key row: the selector keys (.pages) at the left, the display's own (.own) at the right.
+     Each group is a grid of keys 44 to 88 px wide. Short of room, the two shrink by their widths,
+     so their keys stay alike, and never under a grid's least: 44 px a key. */
   .keys {
-    display: grid;
-    grid-template-columns: 88px 88px;
-    grid-gap: 8px;
-    justify-content: end;
+    display: flex;
+    align-items: flex-start;
     margin-top: 10px;
+  }
+
+  .pages,
+  .own {
+    display: grid;
+    flex: 0 1 auto;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(44px, 88px);
+    grid-gap: 8px;
+  }
+
+  .pages {
+    margin-right: 8px;
+  }
+
+  /* At the right, with selector keys at the left or without. */
+  .own {
+    margin-left: auto;
+  }
+
+  /* A phone: the legends' letters closer, so CANCEL fits a key not much over 44 px. */
+  @media (max-width: 399px) {
+    .keys {
+      --key-spacing: 0.06em;
+    }
+  }
+
+  /* A narrow phone (320 px): six keys of 44 px fit on the line, closer together, with the display
+     a little nearer the screen's edges. */
+  @media (max-width: 359px) {
+    .display {
+      padding-right: 6px;
+      padding-left: 6px;
+    }
+
+    .banner {
+      margin-right: -6px;
+      margin-left: -6px;
+    }
+
+    .pages,
+    .own {
+      grid-gap: 4px;
+    }
+
+    .pages {
+      margin-right: 4px;
+    }
   }
 
   /* Said by screen readers, not shown. */

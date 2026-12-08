@@ -1,7 +1,7 @@
 <script>
-  // The app shell, a console: the display pinned on top; the page under it; and the selector keys
-  // ROOMS / MUSIC / QUEUE / SETUP, in a bar along the bottom on phones and a column at the right
-  // from 900 px wide. MUSIC and QUEUE open the group the display shows.
+  // The app shell, a console: the display pinned on top, and the page under it. The selector keys
+  // ROOMS / MUSIC / QUEUE / SETUP lead the display's key row (Display lays it out; they are ours),
+  // left of DISP and TAP, at every width. MUSIC and QUEUE open the group the display shows.
   import { onDestroy, tick } from 'svelte'
   import Key from './kit/Key.svelte'
   import { shownFocus } from './lib/focus.js'
@@ -59,8 +59,41 @@
 
 <svelte:window onhashchange={navigate} />
 
+<!-- The selector keys, for the display's key row. -->
+{#snippet selector()}
+  <Key led="amber" lit={selected === 'rooms'} current={current('rooms')} onclick={() => go('#/')}>
+    Rooms
+  </Key>
+  <Key
+    led="amber"
+    lit={selected === 'music'}
+    current={current('music')}
+    disabled={!shown}
+    onclick={() => groupPage('pick')}
+  >
+    Music
+  </Key>
+  <Key
+    led="amber"
+    lit={selected === 'queue'}
+    current={current('queue')}
+    disabled={!shown}
+    onclick={() => groupPage('queue')}
+  >
+    Queue
+  </Key>
+  <Key
+    led="amber"
+    lit={selected === 'setup'}
+    current={current('setup')}
+    onclick={() => go('#/settings')}
+  >
+    Setup
+  </Key>
+{/snippet}
+
 <div class="shell">
-  <Display {live} {shown} pinned={showing.pinned} />
+  <Display {live} {shown} pinned={showing.pinned} {selector} />
 
   <main bind:this={main}>
     <!-- Keyed: another group's page is a new page, read afresh (e.g. its queue). -->
@@ -74,38 +107,6 @@
       <Rooms {live} {shown} />
     {/if}
   </main>
-
-  <nav class="selector" aria-label="Pages">
-    <Key led="amber" lit={selected === 'rooms'} current={current('rooms')} onclick={() => go('#/')}>
-      Rooms
-    </Key>
-    <Key
-      led="amber"
-      lit={selected === 'music'}
-      current={current('music')}
-      disabled={!shown}
-      onclick={() => groupPage('pick')}
-    >
-      Music
-    </Key>
-    <Key
-      led="amber"
-      lit={selected === 'queue'}
-      current={current('queue')}
-      disabled={!shown}
-      onclick={() => groupPage('queue')}
-    >
-      Queue
-    </Key>
-    <Key
-      led="amber"
-      lit={selected === 'setup'}
-      current={current('setup')}
-      onclick={() => go('#/settings')}
-    >
-      Setup
-    </Key>
-  </nav>
 </div>
 
 <style>
@@ -115,53 +116,6 @@
   }
 
   main {
-    padding: 16px 16px calc(var(--nav-height) + 16px + env(safe-area-inset-bottom));
-  }
-
-  /* Phones: a bar of four keys fixed along the bottom. */
-  .selector {
-    position: fixed;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 3;
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr 1fr;
-    grid-gap: 6px;
-    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
-    background-image: linear-gradient(180deg, var(--panel-1), var(--panel-0));
-    box-shadow:
-      0 -1px 0 #000,
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  }
-
-  /* From 900 px: the console. The keys stack in a 140 px column at the right, beside the display
-     and the page, and stay in view as the page scrolls. */
-  @media (min-width: 900px) {
-    .shell {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) 140px;
-      grid-template-rows: auto 1fr;
-      align-items: start;
-    }
-
-    main {
-      padding-bottom: 24px;
-    }
-
-    .selector {
-      position: sticky;
-      top: 0;
-      grid-column: 2;
-      grid-row: 1 / span 2;
-      grid-template-columns: 1fr;
-      grid-gap: 8px;
-      margin: 8px 8px 0 0;
-      padding: 10px;
-      border-radius: 6px;
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.12),
-        0 10px 24px rgba(0, 0, 0, 0.45);
-    }
+    padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
   }
 </style>
