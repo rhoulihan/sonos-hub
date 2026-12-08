@@ -189,6 +189,7 @@
               led="amber"
               lit={!status.connected || line.soon}
               aria-disabled={starting}
+              icon={starting ? 'busy' : status.connected ? 'retry' : 'connect'}
               {@attach keepConnect}
               onclick={connect}
             >
@@ -202,6 +203,7 @@
                 label="Disconnect"
                 question="Disconnect Spotify?"
                 action="Disconnect"
+                icon="disconnect"
                 onconfirm={disconnect}
               />
             </span>
@@ -221,6 +223,7 @@
                   rel="noopener noreferrer"
                   led="amber"
                   lit
+                  icon="external"
                   {@attach keepOpen}
                 >
                   Open Spotify

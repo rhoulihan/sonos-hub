@@ -8,7 +8,8 @@
   import Key from '../kit/Key.svelte'
   import Panel from '../kit/Panel.svelte'
 
-  let { label, name, question, action, disabled = false, onconfirm } = $props()
+  // `icon`: the key's symbol (ICON KEYS), and its action's.
+  let { label, name, question, action, icon = undefined, disabled = false, onconfirm } = $props()
 
   let asking = $state(false)
   let returning = false // the key takes focus when it is back
@@ -53,8 +54,8 @@
       <div class="row">
         <span class="question">{question}</span>
         <span class="choices">
-          <Key {@attach takeFocus} onclick={back} onkeydown={escape}>Cancel</Key>
-          <Key led="red" lit onclick={confirm} onkeydown={escape}>{action}</Key>
+          <Key icon="close" {@attach takeFocus} onclick={back} onkeydown={escape}>Cancel</Key>
+          <Key led="red" lit {icon} onclick={confirm} onkeydown={escape}>{action}</Key>
         </span>
       </div>
     </Panel>
@@ -63,6 +64,7 @@
   <Key
     led="red"
     label={name}
+    {icon}
     {disabled}
     {@attach keep}
     onclick={() => (asking = true)}>{label}</Key

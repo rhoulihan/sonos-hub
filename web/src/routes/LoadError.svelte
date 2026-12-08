@@ -7,7 +7,7 @@
 </script>
 
 <Panel>
-  <p class="note">{text}. <Key onclick={onretry}>Try again</Key></p>
+  <p class="note">{text}. <Key icon="retry" onclick={onretry}>Try again</Key></p>
 </Panel>
 
 <style>

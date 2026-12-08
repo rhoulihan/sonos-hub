@@ -48,6 +48,7 @@
   import { DOT_ROWS, createPainter } from '../lib/dots/painter.js'
   import { focus } from '../lib/focus.svelte.js'
   import { groupCard, roomsByName } from '../lib/groups.js'
+  import { prefs } from '../lib/prefs.svelte.js'
   import { toast } from '../lib/toast.svelte.js'
 
   let { live, shown = null, pinned = false, selector = undefined } = $props()
@@ -222,7 +223,7 @@
     } else {
       // The glyph until the art loads, and if it fails. Its levels follow this device's contrast
       // boost: a flip dithers it again (once) and the painter draws the new levels.
-      cover = artLevels(art.get(track?.art_url), display.contrastBoost)
+      cover = artLevels(art.get(track?.art_url), prefs.contrastBoost)
       nowPlayingFrame(
         buf,
         {
@@ -512,10 +513,11 @@
       {/if}
       <div class="own" bind:this={own}>
         {#if display.form}
-          <Key onclick={() => display.cancelForm()}>Cancel</Key>
+          <Key icon="close" onclick={() => display.cancelForm()}>Cancel</Key>
           <!-- aria-disabled while a save is under way: a focused key that turns disabled loses
                focus. -->
           <Key
+            icon={display.form.kind === 'search' ? 'enter' : 'check'}
             disabled={!display.form.onSave}
             aria-disabled={display.busy}
             onclick={() => display.saveForm(input.value)}
@@ -523,10 +525,21 @@
             {saveLabel}
           </Key>
         {:else}
-          <Key label="Display mode" title="Display: {MODE_NAMES[display.mode]}" onclick={next}>
+          <Key
+            label="Display mode"
+            title="Display: {MODE_NAMES[display.mode]}"
+            icon="display"
+            onclick={next}
+          >
             Disp
           </Key>
-          <Key label="Tap tempo" title="Tap along to the beat" disabled={!canTap} onclick={tap}>
+          <Key
+            label="Tap tempo"
+            title="Tap along to the beat"
+            icon="tempo"
+            disabled={!canTap}
+            onclick={tap}
+          >
             Tap
           </Key>
         {/if}

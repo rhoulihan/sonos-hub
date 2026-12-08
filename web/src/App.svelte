@@ -61,13 +61,20 @@
 
 <!-- The selector keys, for the display's key row. -->
 {#snippet selector()}
-  <Key led="amber" lit={selected === 'rooms'} current={current('rooms')} onclick={() => go('#/')}>
+  <Key
+    led="amber"
+    lit={selected === 'rooms'}
+    current={current('rooms')}
+    icon="rooms"
+    onclick={() => go('#/')}
+  >
     Rooms
   </Key>
   <Key
     led="amber"
     lit={selected === 'music'}
     current={current('music')}
+    icon="music"
     disabled={!shown}
     onclick={() => groupPage('pick')}
   >
@@ -77,6 +84,7 @@
     led="amber"
     lit={selected === 'queue'}
     current={current('queue')}
+    icon="queue"
     disabled={!shown}
     onclick={() => groupPage('queue')}
   >
@@ -86,6 +94,7 @@
     led="amber"
     lit={selected === 'setup'}
     current={current('setup')}
+    icon="setup"
     onclick={() => go('#/settings')}
   >
     Setup

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiError } from './api.js'
-import { BOOST_KEY, MODES, MODE_KEY, VALUE_MS, display, layer } from './display.svelte.js'
+import { MODES, MODE_KEY, VALUE_MS, display, layer } from './display.svelte.js'
 import { toast } from './toast.svelte.js'
 
 beforeEach(() => {
@@ -252,55 +252,5 @@ describe('mode', () => {
     display.cycle()
     expect(display.mode).toBe('spectrum')
     set.mockRestore()
-  })
-})
-
-describe('contrast boost: sharper cover art, per device', () => {
-  test('on unless this device turned it off', () => {
-    expect(display.contrastBoost).toBe(true)
-    display.setContrastBoost(false)
-    expect(display.contrastBoost).toBe(false)
-    expect(localStorage.getItem(BOOST_KEY)).toBe('off')
-    expect(BOOST_KEY).toBe('sh1400.contrastBoost')
-    display.setContrastBoost(true)
-    expect(display.contrastBoost).toBe(true)
-    expect(localStorage.getItem(BOOST_KEY)).toBe('on')
-  })
-
-  test('a fresh start reads what this device chose; anything else is on', async () => {
-    for (const [stored, boost] of [
-      ['off', false],
-      ['on', true],
-      [null, true],
-      ['maybe', true],
-    ]) {
-      localStorage.clear()
-      if (stored) localStorage.setItem(BOOST_KEY, stored)
-      vi.resetModules()
-      const fresh = await import('./display.svelte.js')
-      expect(fresh.display.contrastBoost).toBe(boost)
-    }
-  })
-
-  test('storage that throws (private mode): on, and a change still holds', async () => {
-    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
-      throw new Error('denied')
-    })
-    vi.resetModules()
-    const fresh = await import('./display.svelte.js')
-    expect(fresh.display.contrastBoost).toBe(true)
-    get.mockRestore()
-    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new Error('denied')
-    })
-    display.setContrastBoost(false)
-    expect(display.contrastBoost).toBe(false)
-    set.mockRestore()
-  })
-
-  test('reset turns it back on (between tests)', () => {
-    display.setContrastBoost(false)
-    display.reset()
-    expect(display.contrastBoost).toBe(true)
   })
 })

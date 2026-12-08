@@ -15,7 +15,9 @@
 {:else if !card}
   <Panel>
     <p class="gone">
-      This group is gone: its rooms were regrouped or went offline. <Key href="#/">Back to Rooms</Key>
+      This group is gone: its rooms were regrouped or went offline. <Key href="#/" icon="rooms"
+        >Back to Rooms</Key
+      >
     </p>
   </Panel>
 {:else}

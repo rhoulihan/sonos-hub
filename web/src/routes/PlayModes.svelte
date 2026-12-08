@@ -6,7 +6,8 @@
   // no shuffle or repeat, and a mode the hub couldn't read (null) can't be changed from here.
   //
   // The time left on the sleep timer is the hub's reading of it, counted down here between
-  // readings: each new reading, or a tap, starts the count again.
+  // readings: each new reading, or a tap, starts the count again. With ICON KEYS each key shows
+  // its symbol (RPT 1 its own), but SLEEP still says the time left while the timer runs: data.
   import Key from '../kit/Key.svelte'
   import * as api from '../lib/api.js'
   import { sleepLeft } from '../lib/format.js'
@@ -86,6 +87,7 @@
     lit={shuffle === true}
     label="Shuffle"
     pressed={shuffle === true}
+    icon="shuffle"
     disabled={modeFixed}
     onclick={() => setMode({ shuffle: !shuffle })}>Shuf</Key
   >
@@ -94,6 +96,7 @@
     led={repeat === 'one' ? 'amber' : 'green'}
     lit={repeat === 'all' || repeat === 'one'}
     label={repeat ? `Repeat ${repeat}` : 'Repeat'}
+    icon={repeat === 'one' ? 'repeat-one' : 'repeat'}
     disabled={modeFixed}
     onclick={() => setMode({ repeat: NEXT_REPEAT[repeat] })}>{repeat === 'one' ? 'Rpt 1' : 'Rpt'}</Key
   >
@@ -103,6 +106,7 @@
     lit={crossfade === true}
     label="Crossfade"
     pressed={crossfade === true}
+    icon="crossfade"
     disabled={disabled || group.crossfade === null}
     onclick={toggleCrossfade}>Xfade</Key
   >
@@ -112,6 +116,7 @@
     lit={left > 0}
     label={left > 0 ? `Sleep timer, ${sleepLeft(left)} left` : 'Sleep timer'}
     aria-expanded={choosing && !disabled}
+    icon={left > 0 ? undefined : 'sleep'}
     {disabled}
     {@attach keepSleepKey}
     onclick={() => (choosing = !choosing)}>{left > 0 ? sleepLeft(left) : 'Sleep'}</Key
@@ -124,7 +129,9 @@
       <Key size="sm" onclick={() => sleep(minutes)}>{minutes} min</Key>
     {/each}
     {#if left > 0}
-      <Key size="sm" label="Turn off timer" onclick={() => sleep(null)}>Turn off</Key>
+      <Key size="sm" label="Turn off timer" icon="power" onclick={() => sleep(null)}>
+        Turn off
+      </Key>
     {/if}
   </div>
 {/if}

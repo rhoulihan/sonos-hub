@@ -8,6 +8,7 @@ import { ApiError } from '../lib/api.js'
 import { display } from '../lib/display.svelte.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
 import RoomNames from './RoomNames.svelte'
+import roomNamesSource from './RoomNames.svelte?raw'
 
 vi.mock('../lib/api.js', async (importOriginal) => ({
   ...(await importOriginal()),
@@ -847,4 +848,10 @@ describe('stereo pairs', () => {
     render(state)
     expect(labelled('Separate Living Room').disabled).toBe(true)
   })
+})
+
+test('its header says what it does in lines of 100 columns at most, and no sheet (there is none)', () => {
+  const header = roomNamesSource.slice(0, roomNamesSource.indexOf('  import '))
+  for (const line of header.split('\n')) expect(line.length, line).toBeLessThanOrEqual(100)
+  expect(header).not.toMatch(/sheet/i)
 })

@@ -122,6 +122,7 @@
                     lit={muted(room)}
                     pressed={muted(room)}
                     label="Mute {room.name}"
+                    icon="mute"
                     disabled={!room.online}
                     onclick={() => toggleMute(room)}>Mute</Key
                   >
@@ -144,7 +145,7 @@
       </ul>
     </Panel>
     <p class="error" role="alert">{error}</p>
-    <div class="done"><Key onclick={() => dialog.close()}>Done</Key></div>
+    <div class="done"><Key icon="check" onclick={() => dialog.close()}>Done</Key></div>
   </Rack>
 </dialog>
 

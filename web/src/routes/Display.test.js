@@ -10,6 +10,7 @@ import { artLevels, loadArt } from '../lib/dots/art.js'
 import { focus } from '../lib/focus.svelte.js'
 import * as frames from '../lib/dots/frames.js'
 import { createPainter } from '../lib/dots/painter.js'
+import { prefs } from '../lib/prefs.svelte.js'
 import { toast } from '../lib/toast.svelte.js'
 import Display from './Display.svelte'
 
@@ -120,6 +121,7 @@ beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   localStorage.clear()
   display.reset()
+  prefs.reset()
   toast.clear()
   vi.mocked(loadArt).mockReset().mockReturnValue(new Promise(() => {}))
   vi.mocked(api.tapBeat).mockClear()
@@ -302,11 +304,11 @@ describe('now playing', () => {
     await settle()
     step()
     expect(painted()[1]).toBe(artLevels(luma, true))
-    display.setContrastBoost(false)
+    prefs.setContrastBoost(false)
     step()
     expect(painted()[1]).toBe(artLevels(luma, false))
     expect([...painted()[1]]).not.toEqual([...artLevels(luma, true)])
-    display.setContrastBoost(true)
+    prefs.setContrastBoost(true)
     step()
     expect(painted()[1]).toBe(artLevels(luma, true))
     expect(loadArt).toHaveBeenCalledOnce() // not loaded again

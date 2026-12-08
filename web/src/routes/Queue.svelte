@@ -201,6 +201,7 @@
               name="Clear queue"
               {question}
               action="Clear"
+              icon="trash"
               disabled={!items?.length || busy}
               onconfirm={clear}
             />
@@ -211,6 +212,7 @@
               lit={editing && editable}
               pressed={editing && editable}
               label="Edit queue"
+              icon="edit"
               disabled={!editable}
               onclick={() => (editing = !editing)}>Edit</Key
             >

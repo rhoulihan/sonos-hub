@@ -25,12 +25,13 @@
   let { live, coord } = $props()
 
   // Each source's rows are {id, title, art}; Spotify's source is a page of its own. `name` is the
-  // display's, `noun` what its count counts.
+  // display's, `noun` what its count counts, `icon` its key's symbol (Spotify's: a generic stream).
   const TABS = [
-    { id: 'spotify', label: 'Spotify', name: 'SPOTIFY' },
+    { id: 'spotify', label: 'Spotify', name: 'SPOTIFY', icon: 'stream' },
     {
       id: 'favorites',
       label: 'Faves',
+      icon: 'star',
       name: 'FAVORITES',
       noun: 'favorite',
       glyph: 'note',
@@ -41,6 +42,7 @@
     {
       id: 'radio',
       label: 'Radio',
+      icon: 'radio',
       name: 'RADIO',
       noun: 'station',
       glyph: 'radio',
@@ -127,6 +129,7 @@
             id="tab-{tab.id}"
             aria-controls="panel-{tab.id}"
             aria-selected={selected === tab.id}
+            icon={tab.icon}
             onclick={() => select(tab)}
           >
             {tab.label}

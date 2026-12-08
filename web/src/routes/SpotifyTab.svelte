@@ -37,31 +37,39 @@
 
   let { coord, room, active = true, onsummary } = $props()
 
-  // `noun`: what the display's count counts.
+  // `noun`: what the display's count counts; `icon`: its key's symbol.
   const LISTS = [
-    { id: 'recent', label: 'Recent', noun: 'item', empty: 'Nothing played on Spotify lately.' },
+    {
+      id: 'recent',
+      label: 'Recent',
+      icon: 'recent',
+      noun: 'item',
+      empty: 'Nothing played on Spotify lately.',
+    },
     {
       id: 'playlists',
       label: 'Lists',
+      icon: 'playlist',
       noun: 'playlist',
       empty: 'No playlists in your Spotify library.',
     },
     {
       id: 'albums',
       label: 'Albums',
+      icon: 'album',
       noun: 'album',
       empty: 'No saved albums in your Spotify library.',
     },
-    { id: 'liked', label: 'Liked', noun: 'song', empty: 'No liked songs yet.' },
+    { id: 'liked', label: 'Liked', icon: 'heart', noun: 'song', empty: 'No liked songs yet.' },
   ]
-  const VIEWS = [...LISTS, { id: 'search', label: 'Search' }]
+  const VIEWS = [...LISTS, { id: 'search', label: 'Search', icon: 'search' }]
   // Liked Songs has no URI: the hub plays its newest songs for 'liked'.
   const LIKED_SONGS = { uri: 'liked', title: 'Play Liked Songs', subtitle: null, art_url: null }
   // The ⋯ menu: what a tap does, then the two ways to queue.
   const CHOICES = [
-    { label: 'Play now', mode: 'replace' },
-    { label: 'Play next', mode: 'next' },
-    { label: 'Add to queue', mode: 'end' },
+    { label: 'Play now', mode: 'replace', icon: 'play' },
+    { label: 'Play next', mode: 'next', icon: 'play-next' },
+    { label: 'Add to queue', mode: 'end', icon: 'queue-add' },
   ]
   const SECTIONS = [
     { id: 'tracks', label: 'Songs' },
@@ -367,7 +375,12 @@
           {#if menu === key}
             <div class="menu" id={menuId} role="group" aria-label={item.title}>
               {#each CHOICES as choice, c (choice.mode)}
-                <Key size="sm" {@attach c === 0 && focus} onclick={() => choose(item, choice.mode)}>
+                <Key
+                  size="sm"
+                  icon={choice.icon}
+                  {@attach c === 0 && focus}
+                  onclick={() => choose(item, choice.mode)}
+                >
                   {choice.label}
                 </Key>
               {/each}
@@ -399,6 +412,7 @@
         id="spotify-tab-{v.id}"
         aria-controls="spotify-panel-{v.id}"
         aria-selected={view === v.id}
+        icon={v.icon}
         onclick={() => open(v.id)}
       >
         {v.label}
@@ -430,7 +444,11 @@
             <div class="after"><LoadError text={list.failed} onretry={() => load(l.id)} /></div>
           {:else if list.next !== null}
             <div class="after">
-              <Key aria-busy={list.loading} onclick={() => load(l.id)}>
+              <Key
+                aria-busy={list.loading}
+                icon={list.loading ? 'busy' : 'more'}
+                onclick={() => load(l.id)}
+              >
                 {#if list.loading}<span class="spinner" aria-hidden="true"></span>{/if}Load more
               </Key>
             </div>

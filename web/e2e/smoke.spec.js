@@ -180,6 +180,74 @@ test.describe('the console and the phone', () => {
     expect(second.x).toBeGreaterThan(first.x + first.width)
     expect(await sideways(page)).toBe(0)
   })
+
+  test('ICON KEYS on: every key under the display shows a symbol at 320, 360 and 1280 px; this device keeps it', async ({
+    page,
+  }, testInfo) => {
+    await button(page.getByRole('navigation'), 'Setup').click()
+    const icons = page.getByRole('switch', { name: 'Icon keys' })
+    await expect(icons).not.toBeChecked() // off unless this device turned it on
+    await expect(icons).toHaveAccessibleDescription('Symbols instead of words on the keys')
+    await icons.click()
+    await expect(icons).toBeChecked()
+    await button(page.getByRole('navigation'), 'Rooms').click()
+    await expect(page.getByRole('article')).not.toHaveCount(0)
+
+    /** The display's keys: each a symbol, no words on show, its name and hover text the words. */
+    const symbols = () =>
+      page.locator('.display .keys .key').evaluateAll((keys) =>
+        keys.map((key) => ({
+          name: key.getAttribute('aria-label'),
+          title: key.title,
+          symbol: Boolean(key.querySelector('.legend svg')),
+          words: key.querySelector('.legend').innerText.trim(),
+        })),
+      )
+    const NAMES = ['Rooms', 'Music', 'Queue', 'Setup', 'Display mode', 'Tap tempo']
+    for (const width of [320, 360, 1280]) {
+      await page.setViewportSize({ width, height: 780 })
+      await expect.poll(() => sized(page)).toBe(true)
+      await oneRow(page) // one line, 44 px keys or more, each symbol inside its key
+      const keys = await symbols()
+      expect(keys.map((key) => key.name)).toEqual(NAMES)
+      for (const key of keys) {
+        expect(key.symbol, key.name).toBe(true)
+        expect(key.words, key.name).toBe('')
+        expect(key.title, key.name).not.toBe('')
+      }
+      // A strip's keys too: MUTE, the play modes, GROUP…, MUSIC, QUEUE and CONTROLS.
+      const strip = card(page, 'Living Room')
+      const keyed = (role, name) => strip.getByRole(role, { name, exact: true }).locator('.legend svg')
+      for (const name of ['Mute', 'Shuffle', 'Crossfade', 'Sleep timer', 'Group…']) {
+        await expect(keyed('button', name), name).toHaveCount(1)
+      }
+      for (const name of ['Music', 'Queue']) await expect(keyed('link', name), name).toHaveCount(1)
+      await expect(keyed('button', 'Room controls for Living Room + Den + Kitchen')).toHaveCount(1)
+      await testInfo.attach(`icon keys at ${width} px`, {
+        body: await page.screenshot(),
+        contentType: 'image/png',
+      })
+    }
+
+    // A form: CANCEL and SAVE are symbols too.
+    await button(page.getByRole('navigation'), 'Setup').click()
+    await button(page.getByRole('list', { name: 'Rooms' }), 'Rename Patio').click()
+    await expect(page.getByRole('textbox', { name: 'RENAME PATIO' })).toBeFocused()
+    const form = (await symbols()).slice(4)
+    expect(form.map((key) => [key.name, key.symbol, key.words])).toEqual([
+      ['Cancel', true, ''],
+      ['Save', true, ''],
+    ])
+    await button(page.locator('.display'), 'Cancel').click()
+
+    await page.reload()
+    await expect(page.getByRole('switch', { name: 'Icon keys' })).toBeChecked()
+    await expect(button(page.getByRole('navigation'), 'Setup').locator('.legend svg')).toHaveCount(1)
+    // Off again: the words are back at once.
+    await page.getByRole('switch', { name: 'Icon keys' }).click()
+    await expect(button(page.getByRole('navigation'), 'Setup')).toHaveText('Setup')
+    await expect(button(page.getByRole('navigation'), 'Setup').locator('svg')).toHaveCount(0)
+  })
 })
 
 test.describe('grouping', () => {
@@ -494,13 +562,31 @@ test.describe('room controls', () => {
   test('the slide: 200 ms, and none under reduced motion', async ({ page }) => {
     const drawer = card(page, 'Patio').locator('.drawer')
     const timing = () => drawer.evaluate((e) => getComputedStyle(e).transitionDuration)
-    expect(await timing()).toBe('0.2s, 0.2s')
+    expect(await timing()).toBe('0.2s, 0.2s, 0s') // max-height, opacity; visibility at the end
     await page.emulateMedia({ reducedMotion: 'reduce' })
     expect(await timing()).toBe('0s')
     await controlsKey(card(page, 'Patio')).click()
     await expect(controlsOf(card(page, 'Patio'))).toBeVisible()
     await controlsKey(card(page, 'Patio')).click()
     await expect(controlsOf(card(page, 'Patio'))).toHaveCount(0) // closed at once
+  })
+
+  test('opening, focus goes in at once; sliding closed, no taps, and hidden as the slide ends', async ({
+    page,
+  }) => {
+    const patio = card(page, 'Patio')
+    const drawer = patio.locator('.drawer')
+    const style = () =>
+      drawer.evaluate((e) => [getComputedStyle(e).pointerEvents, getComputedStyle(e).visibility])
+    expect(await style()).toEqual(['none', 'hidden']) // closed
+    await controlsKey(patio).click()
+    await expect(drawer).toBeFocused() // shown at once: the slide doesn't keep focus out
+    expect(await style()).toEqual(['auto', 'visible'])
+    await expect(patio.locator('.drawer.settled')).toHaveCount(1)
+    await controlsKey(patio).click()
+    expect((await style())[0]).toBe('none') // sliding closed: its keys and knobs take no taps
+    await expect.poll(style).toEqual(['none', 'hidden'])
+    await expect(controlsKey(patio)).toBeFocused()
   })
 
   /** Each box clear of the others, and inside `outer`. */

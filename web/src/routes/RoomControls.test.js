@@ -7,6 +7,7 @@ import { ApiError } from '../lib/api.js'
 import { controls } from '../lib/controls.svelte.js'
 import { display } from '../lib/display.svelte.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
+import roomCardSource from './RoomCard.svelte?raw'
 import Rooms from './Rooms.svelte'
 
 // A channel strip's CONTROLS: the room settings, sliding open inside the strip (RoomCard and
@@ -401,6 +402,141 @@ describe('the group changing', () => {
     expect(picker('Living Room')).toEqual([]) // one room now: no picker
     expect(valueOf(control('Bass'))).toBe('0')
     expect(expanded('Den')).toBe(false)
+  })
+})
+
+describe('Escape', () => {
+  /** An Escape keydown on `element` that can be cancelled; the event, once dispatched. */
+  function escape(element) {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    element.dispatchEvent(event)
+    flushSync()
+    return event
+  }
+
+  test('one the panel takes (on a knob, on CONTROLS) goes no further: its default is prevented', async () => {
+    render()
+    await open('Patio')
+    const bass = control('Bass')
+    bass.focus()
+    expect(escape(bass).defaultPrevented).toBe(true)
+    expect(expanded('Patio')).toBe(false)
+    await open('Patio')
+    controlsKey('Patio').focus()
+    expect(escape(controlsKey('Patio')).defaultPrevented).toBe(true)
+    expect(expanded('Patio')).toBe(false)
+  })
+
+  test("in the line-in's Name field it is the field's: the panel stays open", async () => {
+    render()
+    await open('Patio')
+    const name = control('Name')
+    name.focus()
+    expect(escape(name).defaultPrevented).toBe(false)
+    expect(expanded('Patio')).toBe(true)
+    expect(document.activeElement).toBe(name)
+  })
+
+  test("in the Autoplay room list it is the list's: the panel stays open", async () => {
+    render()
+    await open('Patio')
+    click(button('Autoplay'))
+    const list = control('Autoplay room')
+    list.focus()
+    expect(escape(list).defaultPrevented).toBe(false)
+    expect(expanded('Patio')).toBe(true)
+    expect(document.activeElement).toBe(list)
+  })
+
+  test('none while it is closed: an Escape on CONTROLS is left alone', () => {
+    render()
+    expect(escape(controlsKey('Patio')).defaultPrevented).toBe(false)
+  })
+})
+
+describe('closed by a change in the house, with focus inside', () => {
+  const tape = (name) => strip(name).querySelector('h2')
+
+  test("each strip's tape can take focus (not by Tab)", () => {
+    render()
+    for (const name of ['Living Room', 'Patio']) {
+      expect(tape(name).getAttribute('tabindex')).toBe('-1')
+    }
+  })
+
+  test("its leader leaving every group: focus on the strip's tape, not the page", async () => {
+    render()
+    await open('Patio')
+    control('Bass').focus()
+    const state = home({ rooms: { PAT: { online: false } } })
+    state.groups = state.groups.filter((g) => g.coordinator_uuid !== 'PAT')
+    live.set(state)
+    await settle()
+    expect(panel('Patio')).toBeNull()
+    expect(document.activeElement).toBe(tape('Patio'))
+  })
+
+  test('its group dissolving: focus on the tape of the strip its leader joined', async () => {
+    render()
+    await open('Patio')
+    control('Bass').focus()
+    const state = home()
+    state.groups = [group('LR', ['LR', 'DEN', 'KIT', 'PAT'])]
+    live.set(state)
+    await settle()
+    expect(strip('Patio')).toBeUndefined()
+    expect(document.activeElement).toBe(tape('Living Room'))
+  })
+
+  test('focus outside the panel stays where it is', async () => {
+    render()
+    await open('Patio')
+    controlsKey('Living Room').focus()
+    const state = home({ rooms: { PAT: { online: false } } })
+    state.groups = state.groups.filter((g) => g.coordinator_uuid !== 'PAT')
+    live.set(state)
+    await settle()
+    expect(document.activeElement).toBe(controlsKey('Living Room'))
+  })
+
+  test('a group that changes keeps its panel open, and focus in it', async () => {
+    render()
+    await open('Living Room')
+    const bass = control('Bass')
+    bass.focus()
+    const state = home()
+    state.groups = [group('PAT', ['PAT']), group('LR', ['LR', 'KIT']), group('DEN', ['DEN'])]
+    live.set(state)
+    await settle()
+    expect(expanded('Living Room')).toBe(true)
+    expect(panel('Living Room').contains(document.activeElement)).toBe(true)
+  })
+})
+
+describe('the drawer', () => {
+  /** A rule of RoomCard's stylesheet, by its selector. */
+  const rule = (selector) => {
+    const at = roomCardSource.indexOf(`  ${selector} {`)
+    expect(at, selector).toBeGreaterThan(0)
+    return roomCardSource.slice(at, roomCardSource.indexOf('}', at))
+  }
+
+  test('closing (not open) it takes no taps, and once the slide ends it is hidden', () => {
+    const closed = rule('.drawer')
+    expect(closed).toMatch(/pointer-events: none;/)
+    expect(closed).toMatch(/visibility: hidden;/)
+    expect(closed).toMatch(/visibility 0s linear 200ms/) // hidden as the slide ends, not before
+    const opened = rule('.drawer.open')
+    expect(opened).toMatch(/pointer-events: auto;/)
+    expect(opened).toMatch(/visibility: visible;/)
+    expect(opened).toMatch(/transition-delay: 0s;/) // shown at once, so focus can go in
+  })
+
+  test('focused, a subtle ring inside its edge', () => {
+    const ring = rule('.drawer:focus')
+    expect(ring).not.toMatch(/outline: none/)
+    expect(ring).toMatch(/outline: 1px solid var\(--[a-z-]+\);/)
+    expect(ring).toMatch(/outline-offset: -1px;/)
   })
 })
 

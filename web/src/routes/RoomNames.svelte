@@ -5,9 +5,10 @@
   // or SEPARATE, which makes a pair two rooms again, once confirmed. PAIR… is there only for a
   // room of one speaker that has another of its model: a home theatre (a room of several
   // speakers, no stereo pair) has neither. A room's keys share one row (.actions). (Its sound and
-  // speaker settings are on its channel strip on Rooms, under CONTROLS: RoomControls.) A separation the hub couldn't keep from leaving both
-  // rooms one name says so, and opens RENAME on the right one as soon as the state has it online,
-  // unless the user has moved on meanwhile: opened another sheet or panel, or moved focus anywhere.
+  // speaker settings are on its channel strip on Rooms, under CONTROLS: RoomControls.) A
+  // separation the hub couldn't keep from leaving both rooms one name says so, and opens RENAME on
+  // the right one as soon as the state has it online, unless the user has moved on meanwhile:
+  // opened another form or panel, or moved focus anywhere.
   //
   // The new name is typed into the display: a RENAME <ROOM> form (lib/display.svelte.js) with
   // the name in it, selected. While a save is under way the form shows it busy (SAVE off, the
@@ -115,7 +116,7 @@
   let movedOnAt = 0 // counts moves on, so a separation's reply can tell one came meanwhile
 
   /** Focus that lands anywhere, or a tap (Safari doesn't focus a tapped button), while Rename
-   * waits to open, or a separation is under way: the user has moved on (to another sheet or
+   * waits to open, or a separation is under way: the user has moved on (to another form or
    * panel, here or in another section, or the page's navigation). */
   function movedOn() {
     movedOnAt += 1
@@ -352,6 +353,7 @@
                 <Key
                   size="sm"
                   label="Rename {room.name}"
+                  icon="rename"
                   aria-describedby={offline}
                   disabled={!room.online}
                   {@attach keep(renameButtons, room.uuid)}
@@ -366,6 +368,7 @@
                     name="Separate {room.name}"
                     question="Separate {room.name} into two rooms?"
                     action="Separate"
+                    icon="unlink"
                     disabled={!room.online || separating === room.uuid}
                     onconfirm={() => separate(room)}
                   />
@@ -375,6 +378,7 @@
                   <Key
                     size="sm"
                     label="Pair {room.name}"
+                    icon="pair"
                     aria-describedby={offline}
                     disabled={!room.online}
                     {@attach keep(pairButtons, room.uuid)}
@@ -390,10 +394,13 @@
                   <div class="ask-row">
                     <span class="question">{question}</span>
                     <span class="choices">
-                      <Key {@attach keepAsk} onclick={back} onkeydown={escape}>Cancel</Key>
+                      <Key icon="close" {@attach keepAsk} onclick={back} onkeydown={escape}
+                        >Cancel</Key
+                      >
                       <Key
                         led="red"
                         lit
+                        icon="rename"
                         onclick={() => send(room, draft.trim())}
                         onkeydown={escape}>Rename anyway</Key
                       >

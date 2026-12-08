@@ -17,6 +17,13 @@
   // `led`: 'amber' | 'green' | 'red' | null; `size`: 'md' | 'sm'.
   // A row short of room may set `--key-spacing` (inherited) on itself: an md key's letter-spacing
   // (0.12em unless set), as the display's key row does on a phone.
+  // `icon` (when given) names its symbol (icons.js), shown instead of the legend while this device
+  // has ICON KEYS on (lib/prefs.svelte.js): a key whose legend is data (a room, a day) has none.
+  // The words stay in the key, hidden, and say what it is: its aria-label (unless `label` gives
+  // one) and its hover text (unless `title` does) are the label or the words, which it keeps
+  // reading as they change (CONNECT to RECONNECT).
+  import { prefs } from '../lib/prefs.svelte.js'
+  import Icon from './Icon.svelte'
   import Led from './Led.svelte'
 
   let {
@@ -31,16 +38,33 @@
     size = 'md',
     href = undefined,
     type = 'button',
+    icon = undefined,
     children,
     'aria-disabled': ariaDisabled = undefined,
     ...rest
   } = $props()
 
   const off = $derived(ariaDisabled === true || ariaDisabled === 'true')
+  const iconic = $derived(Boolean(icon) && prefs.iconKeys)
+  let words = $state('') // the legend's words, while the symbol shows
+  const name = $derived(label ?? (iconic && words ? words : undefined))
+  const hover = $derived(title ?? (iconic ? name : undefined))
+
+  /** An attachment: keeps `words` the hidden legend's text, as it changes. */
+  function read(node) {
+    const update = () => (words = node.textContent.replace(/\s+/g, ' ').trim())
+    update()
+    const observer = new MutationObserver(update)
+    observer.observe(node, { childList: true, characterData: true, subtree: true })
+    return () => observer.disconnect()
+  }
 </script>
 
 <!-- No whitespace between the parts: the key's text is its legend alone. -->
-{#snippet face()}<span class="legend">{@render children?.()}</span>{#if led}<span class="lamp"
+{#snippet face()}{#if iconic}<span class="legend" class:low={led}><Icon name={icon} /></span><span
+      hidden
+      {@attach read}>{@render children?.()}</span
+    >{:else}<span class="legend">{@render children?.()}</span>{/if}{#if led}<span class="lamp"
       ><Led color={led} on={lit} /></span
     >{/if}{/snippet}
 
@@ -49,28 +73,30 @@
     {...rest}
     class="key link"
     class:sm={size === 'sm'}
+    class:icon={iconic}
     class:off
     {href}
     aria-disabled={ariaDisabled}
     aria-current={current}
-    aria-label={label}
+    aria-label={name}
     {onclick}
-    {title}>{@render face()}</a
+    title={hover}>{@render face()}</a
   >
 {:else}
   <button
     {...rest}
     class="key"
     class:sm={size === 'sm'}
+    class:icon={iconic}
     class:off
     {type}
     aria-disabled={ariaDisabled}
     aria-pressed={pressed}
     aria-current={current}
-    aria-label={label}
+    aria-label={name}
     {disabled}
     {onclick}
-    {title}>{@render face()}</button
+    title={hover}>{@render face()}</button
   >
 {/if}
 
@@ -116,6 +142,11 @@
     letter-spacing: 0.08em;
   }
 
+  /* A symbol: 24 px, with room for it in a key 44 px wide. */
+  .key.icon {
+    padding: 0 10px;
+  }
+
   /* Pressed, and latched down while aria-pressed is true. */
   .key:active,
   .key[aria-pressed='true'] {
@@ -146,6 +177,11 @@
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+
+  /* A symbol under an LED sits 2 px low, so a key 44 px wide keeps the lamp clear of it. */
+  .legend.low {
+    padding-top: 4px;
   }
 
   .lamp {

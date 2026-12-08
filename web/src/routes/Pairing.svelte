@@ -113,7 +113,9 @@
 >
   <div class="top">
     <span class="title">Pair {room.name} with another {room.model}</span>
-    <span class="close"><Key size="sm" {@attach keepClose} onclick={onclose}>Close</Key></span>
+    <span class="close"
+      ><Key size="sm" icon="close" {@attach keepClose} onclick={onclose}>Close</Key></span
+    >
   </div>
   {#if candidates.length === 0}
     <p class="hint">No other {room.model} is online to pair with.</p>
@@ -161,6 +163,7 @@
         label="Pair"
         question="The two speakers will become one room, named after the left speaker"
         action="Pair"
+        icon="pair"
         disabled={!partner || !!problem || sending}
         onconfirm={pair}
       />

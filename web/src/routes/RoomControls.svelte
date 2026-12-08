@@ -221,7 +221,7 @@
 
   <div class="head">
     <span class="room">{name}</span>
-    {#if settings}<Key size="sm" onclick={reset}>Reset</Key>{/if}
+    {#if settings}<Key size="sm" icon="reset" onclick={reset}>Reset</Key>{/if}
   </div>
 
   <!-- Drawn afresh for each room: a knob's sender goes to the room it was made for. -->
@@ -319,7 +319,7 @@
               bind:this={nameInput}
               oninput={edited}
             />
-            <span class="save"><Key type="submit">Save</Key></span>
+            <span class="save"><Key type="submit" icon="check">Save</Key></span>
           </span>
           {#if problem}<p class="problem" id="{ID}-name-problem">{problem}</p>{/if}
           <p class="saved" role="status">{saved ? 'Saved' : ''}</p>
@@ -331,6 +331,7 @@
               led="amber"
               lit={!!lineIn.autoplay_room_uuid}
               aria-expanded={autoplayOpen}
+              icon="autoplay"
               onclick={() => (autoplayOpen = !autoplayOpen)}>Autoplay</Key
             >
           </div>

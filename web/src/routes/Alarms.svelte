@@ -360,6 +360,7 @@
               <Key
                 size="sm"
                 label="Edit the alarm at {where(alarm)}"
+                icon="edit"
                 {@attach keep(editButtons, alarm.id)}
                 onclick={() => open(alarm)}>Edit</Key
               >
@@ -369,6 +370,7 @@
                   name="Delete the alarm at {where(alarm)}"
                   question="Delete the alarm at {where(alarm)}?"
                   action="Delete"
+                  icon="trash"
                   onconfirm={() => remove(alarm)}
                 />
               </span>
@@ -530,15 +532,15 @@
         </div>
 
         <div class="buttons">
-          <Key type="submit">{editing ? 'Save' : 'Add'}</Key>
-          <Key onclick={() => close(true)}>Cancel</Key>
+          <Key type="submit" icon={editing ? 'check' : 'add'}>{editing ? 'Save' : 'Add'}</Key>
+          <Key icon="close" onclick={() => close(true)}>Cancel</Key>
         </div>
       </form>
     </Panel>
   </div>
 {:else}
   <div class="add">
-    <Key {@attach keepAdd} onclick={() => open(null)}>Add alarm</Key>
+    <Key icon="add" {@attach keepAdd} onclick={() => open(null)}>Add alarm</Key>
   </div>
 {/if}
 

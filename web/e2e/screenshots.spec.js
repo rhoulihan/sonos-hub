@@ -108,6 +108,18 @@ test.describe('phone', () => {
     await shoot(page, 'rooms-phone.png')
   })
 
+  test('rooms with icon keys', async ({ page, hub }) => {
+    await liven(hub)
+    await rooms(page)
+    // Settings › Display › ICON KEYS, on this device; then back to Rooms.
+    await openSettings(page)
+    await page.getByRole('switch', { name: 'Icon keys' }).click()
+    await page.getByRole('navigation').getByRole('button', { name: 'Rooms', exact: true }).click()
+    await expect(card(page, 'Living Room').locator('.legend svg')).not.toHaveCount(0)
+    await page.evaluate(() => document.activeElement.blur())
+    await shoot(page, 'icon-keys.png')
+  })
+
   test('group sheet', async ({ page, hub }) => {
     await liven(hub)
     await rooms(page)

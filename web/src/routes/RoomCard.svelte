@@ -8,9 +8,12 @@
   // LED lit while they are open: no modal, so the display stays in sight. One strip's are open at
   // a time across the page (lib/controls.svelte.js): opening them closes any other's. They stay
   // open while the strip does, following its coordinator as its group changes; the strip gone
-  // (its coordinator joined another group) or left without a group, they close. Focus goes into
-  // them as they open; Escape closes them, and focus goes back to CONTROLS. The slide takes
-  // 200 ms (max-height and opacity: Chrome 69 has those); under reduced motion there is none.
+  // (its coordinator joined another group) or left without a group, they close; focus that was in
+  // them goes to the strip's tape, or to the tape of the strip its coordinator joined (Rooms).
+  // Focus goes into them as they open; Escape closes them, and focus goes back to CONTROLS, unless
+  // it is in a field or a list, whose own it is. The slide takes 200 ms (max-height and opacity:
+  // Chrome 69 has those); under reduced motion there is none. Sliding closed they take no taps,
+  // and are hidden as the slide ends.
   //
   // Offline is per room: with the coordinator offline the group's own controls are off (they go
   // to the coordinator), but its other rooms still work, MUTE among them (it goes to each room).
@@ -166,9 +169,20 @@
     drawer?.focus()
   }
 
-  /** Escape on CONTROLS, or anywhere in the open controls: they close, focus on CONTROLS. */
+  // Inputs that are not typed into: an Escape on one is the panel's.
+  const UNTYPED = new Set(['button', 'checkbox', 'radio', 'range', 'reset', 'submit'])
+
+  /** Whether `element` takes Escape for its own: a field typed into, a list to choose from. */
+  const ownsEscape = (element) =>
+    element.tagName === 'SELECT' ||
+    element.tagName === 'TEXTAREA' ||
+    (element.tagName === 'INPUT' && !UNTYPED.has(element.type))
+
+  /** Escape on CONTROLS, or in the open controls (not a field's or a list's): they close, focus
+   * on CONTROLS, and the Escape goes no further. */
   function escape(event) {
-    if (event.key !== 'Escape' || !open) return
+    if (event.key !== 'Escape' || !open || ownsEscape(event.target)) return
+    event.preventDefault()
     controls.hide(coord)
     controlsKey?.focus()
   }
@@ -186,7 +200,8 @@
   <Panel>
     <div class="face">
       <div class="head">
-        <h2 class="name" id="ch-{coord}"><TapeLabel text={tape} wrap /></h2>
+        <!-- It takes focus that its controls had when they closed by themselves (not by Tab). -->
+        <h2 class="name" id="ch-{coord}" tabindex="-1"><TapeLabel text={tape} wrap /></h2>
         {#if group}
           <span class="sel" aria-hidden="true"><span class="silk">Sel</span><Led color="green" on={selected} /></span>
         {:else if !reachable}
@@ -255,6 +270,7 @@
             led="red"
             lit={muted}
             pressed={muted}
+            icon="mute"
             disabled={answering.length === 0}
             onclick={toggleMute}>Mute</Key
           >
@@ -265,9 +281,13 @@
         </div>
 
         <div class="keys actions">
-          <Key onclick={() => sheet.open()}>Group…</Key>
-          <Key href="#/pick/{encodeURIComponent(coord)}" disabled={!reachable}>Music</Key>
-          <Key href="#/queue/{encodeURIComponent(coord)}" disabled={!reachable}>Queue</Key>
+          <Key icon="link" onclick={() => sheet.open()}>Group…</Key>
+          <Key href="#/pick/{encodeURIComponent(coord)}" icon="music" disabled={!reachable}>
+            Music
+          </Key>
+          <Key href="#/queue/{encodeURIComponent(coord)}" icon="queue" disabled={!reachable}>
+            Queue
+          </Key>
         </div>
 
         <!-- Its own row, across the strip: the panel slides open under it. -->
@@ -278,6 +298,7 @@
             label="Room controls for {title}"
             aria-expanded={open}
             aria-controls="controls-{coord}"
+            icon="sliders"
             disabled={!reachable && !open}
             onclick={toggleControls}
             onkeydown={escape}
@@ -463,19 +484,27 @@
   /* The room controls' box: closed, no height and clear; open, as tall as they are. Sliding, its
      max-height goes to 800 px (taller than the controls drawn so far: they are as tall as they
      are, and the transition takes the 200 ms whatever the height) and back to 0; once settled it
-     has no limit, so the controls can grow (AUTOPLAY's settings). Focus on it is no target. */
+     has no limit, so the controls can grow (AUTOPLAY's settings). Sliding closed, they take no
+     taps, and they are hidden (out of the Tab order too) as the slide ends; opening, they show at
+     once, so focus can go in. */
   .drawer {
     max-height: 0;
     overflow: hidden;
     opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
     transition:
       max-height 200ms ease,
-      opacity 200ms ease;
+      opacity 200ms ease,
+      visibility 0s linear 200ms;
   }
 
   .drawer.open {
     max-height: 800px;
     opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition-delay: 0s;
   }
 
   .drawer.settled {
@@ -483,8 +512,10 @@
     overflow: visible;
   }
 
+  /* Focus on the box as it opens: a faint ring just inside its edge. */
   .drawer:focus {
-    outline: none;
+    outline: 1px solid var(--muted);
+    outline-offset: -1px;
   }
 
   @media (prefers-reduced-motion: reduce) {

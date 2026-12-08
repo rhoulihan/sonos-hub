@@ -2,7 +2,8 @@
   // Setup: a rack of modules. Discover speakers; set up rooms (RoomNames); the household's Sonos
   // alarms; connect Spotify; the hub's radio stations, to add, edit and delete; the display's
   // TEMPO LOOKUP (the hub's own setting: whether it sends a song's title and artist to Deezer for
-  // its tempo) and CONTRAST BOOST (this device's own: sharper cover art); and about the hub.
+  // its tempo), CONTRAST BOOST and ICON KEYS (this device's own: sharper cover art; symbols
+  // instead of words on the keys); and about the hub.
   // `live` is the hub's live state, for the rooms.
   import { onMount } from 'svelte'
   import Key from '../kit/Key.svelte'
@@ -11,9 +12,9 @@
   import TapeLabel from '../kit/TapeLabel.svelte'
   import Toggle from '../kit/Toggle.svelte'
   import * as api from '../lib/api.js'
-  import { display } from '../lib/display.svelte.js'
   import { errorText, invalidFields, plural } from '../lib/format.js'
   import { trackMounted } from '../lib/mounted.js'
+  import { prefs } from '../lib/prefs.svelte.js'
   import { toast } from '../lib/toast.svelte.js'
   import Alarms from './Alarms.svelte'
   import Art from './Art.svelte'
@@ -206,7 +207,13 @@
       <div class="module">
         <p class="hint">Run Discover after adding a speaker, or when one has a new address.</p>
         <div class="keys">
-          <Key led="amber" lit={discovering} aria-disabled={discovering} onclick={discover}>
+          <Key
+            led="amber"
+            lit={discovering}
+            aria-disabled={discovering}
+            icon="discover"
+            onclick={discover}
+          >
             Discover speakers
           </Key>
         </div>
@@ -276,6 +283,7 @@
                   <Key
                     size="sm"
                     label="Edit {station.name}"
+                    icon="edit"
                     {@attach keep(editButtons, station.id)}
                     onclick={() => edit(station)}>Edit</Key
                   >
@@ -286,6 +294,7 @@
                     name="Delete {station.name}"
                     question="Delete {station.name}?"
                     action="Delete"
+                    icon="trash"
                     onconfirm={() => remove(station)}
                   />
                 </span>
@@ -322,9 +331,11 @@
             </div>
           {/each}
           <div class="form-keys">
-            <Key type="submit">{editing ? 'Save' : 'Add station'}</Key>
+            <Key type="submit" icon={editing ? 'check' : 'add'}>
+              {editing ? 'Save' : 'Add station'}
+            </Key>
             {#if editing}
-              <Key onclick={stopEditing}>Cancel</Key>
+              <Key icon="close" onclick={stopEditing}>Cancel</Key>
             {/if}
           </div>
         </form>
@@ -359,10 +370,23 @@
           <Toggle
             label="Contrast boost"
             aria-describedby="boost-note"
-            checked={display.contrastBoost}
-            onchange={(on) => display.setContrastBoost(on)}
+            checked={prefs.contrastBoost}
+            onchange={(on) => prefs.setContrastBoost(on)}
           />
           <p class="note" id="boost-note">Sharper cover art on this screen</p>
+        </div>
+      </Panel>
+    </div>
+    <div class="setting-box">
+      <Panel>
+        <div class="module setting">
+          <Toggle
+            label="Icon keys"
+            aria-describedby="icons-note"
+            checked={prefs.iconKeys}
+            onchange={(on) => prefs.setIconKeys(on)}
+          />
+          <p class="note" id="icons-note">Symbols instead of words on the keys</p>
         </div>
       </Panel>
     </div>

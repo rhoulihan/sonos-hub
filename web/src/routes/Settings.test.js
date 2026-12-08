@@ -4,7 +4,8 @@ import { fakeLive } from '../../test/fake-live.svelte.js'
 import { deferred, home } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
-import { BOOST_KEY, display } from '../lib/display.svelte.js'
+import { display } from '../lib/display.svelte.js'
+import { BOOST_KEY, ICON_KEY, prefs } from '../lib/prefs.svelte.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
 import Settings from './Settings.svelte'
 
@@ -64,6 +65,7 @@ const switchNamed = (name) =>
   ) ?? null
 const tempo = () => switchNamed('Tempo lookup')
 const boost = () => switchNamed('Contrast boost')
+const icons = () => switchNamed('Icon keys')
 const toast = () => appToast.text // App.svelte shows it
 
 function click(element) {
@@ -83,6 +85,7 @@ beforeEach(() => {
   appToast.clear()
   localStorage.clear()
   display.reset()
+  prefs.reset()
   api.discover.mockReset()
   api.getStations.mockReset().mockResolvedValue([EXAMPLE, TEST])
   api.addStation.mockReset().mockImplementation(async (s) => ({ id: 3, ...s }))
@@ -110,6 +113,7 @@ afterEach(() => {
   if (component) unmount(component)
   target.remove()
   display.reset()
+  prefs.reset()
   vi.restoreAllMocks()
 })
 
@@ -205,16 +209,16 @@ describe('the display: CONTRAST BOOST, per device', () => {
     await render()
     click(boost())
     expect(boost().getAttribute('aria-checked')).toBe('false')
-    expect(display.contrastBoost).toBe(false)
+    expect(prefs.contrastBoost).toBe(false)
     expect(localStorage.getItem(BOOST_KEY)).toBe('off')
     click(boost())
-    expect(display.contrastBoost).toBe(true)
+    expect(prefs.contrastBoost).toBe(true)
     expect(localStorage.getItem(BOOST_KEY)).toBe('on')
     expect(api.patchSettings).not.toHaveBeenCalled()
   })
 
   test('off on this device: off here', async () => {
-    display.setContrastBoost(false)
+    prefs.setContrastBoost(false)
     await render()
     expect(boost().getAttribute('aria-checked')).toBe('false')
   })
@@ -224,6 +228,45 @@ describe('the display: CONTRAST BOOST, per device', () => {
     await render()
     expect(tempo()).toBeNull()
     expect(boost()).not.toBeNull()
+  })
+})
+
+describe('the keys: ICON KEYS, per device', () => {
+  test('a switch beside CONTRAST BOOST, off by default, with what it does', async () => {
+    await render()
+    expect(icons().getAttribute('aria-checked')).toBe('false')
+    const note = target.querySelector(`#${icons().getAttribute('aria-describedby')}`)
+    expect(text(note)).toBe('Symbols instead of words on the keys')
+    expect(icons().closest('section')).toBe(boost().closest('section'))
+  })
+
+  test('a flip changes every key at once, remembered here; the hub is not asked', async () => {
+    await render()
+    const discover = () =>
+      [...target.querySelectorAll('button')].find((b) => text(b) === 'Discover speakers')
+    expect(discover().querySelector('svg')).toBeNull()
+    click(icons())
+    expect(icons().getAttribute('aria-checked')).toBe('true')
+    expect(prefs.iconKeys).toBe(true)
+    expect(localStorage.getItem(ICON_KEY)).toBe('on')
+    expect(discover().querySelector('.legend svg')).not.toBeNull() // no reload
+    click(icons())
+    expect(prefs.iconKeys).toBe(false)
+    expect(localStorage.getItem(ICON_KEY)).toBe('off')
+    expect(discover().querySelector('svg')).toBeNull()
+    expect(api.patchSettings).not.toHaveBeenCalled()
+  })
+
+  test('on on this device: on here', async () => {
+    prefs.setIconKeys(true)
+    await render()
+    expect(icons().getAttribute('aria-checked')).toBe('true')
+  })
+
+  test("there even while the hub's settings can't be read", async () => {
+    api.getSettings.mockRejectedValueOnce(new ApiError(0, 'network'))
+    await render()
+    expect(icons()).not.toBeNull()
   })
 })
 

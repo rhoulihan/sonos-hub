@@ -58,7 +58,9 @@ web app in front of it.
   bat-handle toggles. An amber dot-matrix display at the top of every screen shows what's playing,
   the hub's messages and short entries. On the key row under it, the selector keys **ROOMS**,
   **MUSIC**, **QUEUE** and **SETUP** sit at the left and **DISP** and **TAP** at the right, on a
-  phone and on a PC. See [The display](#the-display).
+  phone and on a PC. See [The display](#the-display). **Settings › Display › ICON KEYS** puts
+  symbols on the keys instead of words, every key under the display included (off at first; each
+  device keeps its own choice).
 - **Live rooms and groups.** Every open screen updates within about half a second of any change — made
   in this app, in the Sonos app, or on the speaker itself.
 - **Control.** Play/pause, previous/next, group volume, per-room volume and mute. Keys answer the
@@ -116,9 +118,9 @@ four-room home, so you can try the app without any speakers.
 |---|---|---|---|
 | <img src="docs/images/spotify-picker.png" alt="Music's Spotify source: RECENT, LISTS, ALBUMS, LIKED and SEARCH keys over rows for a playlist, Liked Songs, an album and songs, each with a ⋯ key" width="200"> | <img src="docs/images/room-settings.png" alt="A channel strip with CONTROLS open: keys for Living Room, Den and Kitchen with Den picked, its bass, treble and balance knobs, and loudness, light and lock toggles; the display above shows DEN · BASS +3" width="200"> | <img src="docs/images/settings-rooms.png" alt="Settings, Rooms: each room on a tape label with Rename and Pair keys" width="200"> | <img src="docs/images/alarms.png" alt="Settings, Alarms: two alarms with on/off toggles, Edit and Delete, and Add alarm" width="200"> |
 
-| Settings and Discover | On a wider screen |
-|---|---|
-| <img src="docs/images/settings-discover.png" alt="Settings with Discover's results: four speakers, each with its model and address" width="200"> | <img src="docs/images/rooms-desktop.png" alt="The console on a desktop browser: the display across the top with its key row under it, ROOMS, MUSIC, QUEUE and SETUP at the left and DISP and TAP at the right, and channel strips side by side" width="560"> |
+| Settings and Discover | Icon keys | On a wider screen |
+|---|---|---|
+| <img src="docs/images/settings-discover.png" alt="Settings with Discover's results: four speakers, each with its model and address" width="200"> | <img src="docs/images/icon-keys.png" alt="Rooms with ICON KEYS on: symbols instead of words on the keys, a speaker, a note, a list and a gear for the selector keys under the display, a screen and a metronome for DISP and TAP, and symbols for each strip's keys" width="200"> | <img src="docs/images/rooms-desktop.png" alt="The console on a desktop browser: the display across the top with its key row under it, ROOMS, MUSIC, QUEUE and SETUP at the left and DISP and TAP at the right, and channel strips side by side" width="560"> |
 
 ## The display
 
@@ -281,7 +283,10 @@ All settings are environment variables, read from `.env` (see `.env.example`). A
 | `SONOS_HUB_STATIC_DIR` | `web/dist` | Built web app. Only change it when running outside Docker. |
 
 The display's tempo lookup is set in the app instead, in **Settings › Display › TEMPO LOOKUP** (on at
-first), and kept in `data/hub.db`.
+first), and kept in `data/hub.db`. Two more there belong to each device, kept by its browser rather
+than the hub: **CONTRAST BOOST** (on at first: covers with more contrast in the display's dots)
+and **ICON KEYS** (off at first: symbols instead of words on the keys; a key named by data, such as
+a room or a day, keeps its words, and a screen reader still hears the words).
 
 ## Spotify
 
@@ -489,8 +494,10 @@ src/sonos_hub/
   log_limit.py      keeps repeated speaker warnings from flooding the log
 web/src/
   routes/           the display, Rooms, Picker (Music), Queue, Settings and their parts
-  kit/              the rack's parts: keys, LEDs, faders, knobs, toggles, panels, tape labels
-  lib/              API client, live WebSocket store, the display's messages and forms, formatting
+  kit/              the rack's parts: keys and their symbols, LEDs, faders, knobs, toggles, panels,
+                    tape labels
+  lib/              API client, live WebSocket store, the display's messages and forms, this
+                    device's preferences, formatting
   lib/dots/         the dot-matrix engine: font, text, dithering, frames, beat, canvas painter
 web/public/fonts/   Barlow Condensed and VT323, with their SIL OFL licences
 web/test/           test helpers and the old-browser CSS guard
