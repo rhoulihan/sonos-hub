@@ -556,6 +556,83 @@ describe('Fader', () => {
     render(Fader, { value: 40, label: 'Volume', disabled: true })
     expect(range().disabled).toBe(true)
   })
+
+  /**
+   * A press going down at `clientX` on the fader, laid out 300 px wide from x 0: its 22 px cap's
+   * centre is at 11 + value / 100 × 278 (at 40: 122).
+   */
+  function press(clientX, pointerType = 'touch', type = 'pointerdown') {
+    range().getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 44 })
+    range().dispatchEvent(new PointerEvent(type, { clientX, pointerType, bubbles: true }))
+  }
+
+  describe('on a touch screen, only the cap moves it', () => {
+    test('a touch off the cap moves nothing: the slot jumps no value, and none is sent', () => {
+      const oninput = vi.fn()
+      const onchange = vi.fn()
+      render(Fader, { value: 40, label: 'Volume', oninput, onchange })
+      press(280) // near the slot's right end
+      slide(93, 'input') // the browser jumps the cap under the finger
+      expect(range().value).toBe('40') // put back
+      slide(95, 'input') // the finger slides along the slot
+      expect(range().value).toBe('40')
+      slide(95, 'pointerup', 'change')
+      expect(oninput).not.toHaveBeenCalled()
+      expect(onchange).not.toHaveBeenCalled()
+    })
+
+    test('a touch on the cap drags it, a finger either side of its centre counting', () => {
+      const oninput = vi.fn()
+      const onchange = vi.fn()
+      render(Fader, { value: 40, label: 'Volume', oninput, onchange })
+      press(122 + 21) // 21 px right of the centre: still the cap, for a finger
+      slide(47, 'input')
+      slide(52, 'input', 'pointerup')
+      expect(oninput.mock.calls).toEqual([[47], [52]])
+      expect(onchange.mock.calls).toEqual([[52]])
+      press(122 - 24) // past the reach, left (the value given is still 40)
+      slide(30, 'input')
+      expect(oninput).toHaveBeenCalledTimes(2)
+    })
+
+    test('each touch is judged afresh: after one off the cap ends (or is cancelled), the cap drags', () => {
+      const oninput = vi.fn()
+      render(Fader, { value: 40, label: 'Volume', oninput })
+      press(280)
+      slide(93, 'input')
+      press(280, 'touch', 'pointercancel') // a swipe that became a scroll
+      press(122)
+      slide(45, 'input')
+      expect(oninput.mock.calls).toEqual([[45]])
+    })
+
+    test('the keyboard after a touch off the cap still moves it', () => {
+      const oninput = vi.fn()
+      render(Fader, { value: 40, label: 'Volume', oninput })
+      press(280)
+      slide(93, 'input', 'pointerup')
+      slide(41, 'input') // an arrow key
+      expect(oninput.mock.calls).toEqual([[41]])
+    })
+
+    test('a mouse or a pen may still click anywhere on the slot', () => {
+      const oninput = vi.fn()
+      render(Fader, { value: 40, label: 'Volume', oninput })
+      press(280, 'mouse')
+      slide(93, 'input', 'pointerup')
+      press(20, 'pen')
+      slide(3, 'input', 'pointerup')
+      expect(oninput.mock.calls).toEqual([[93], [3]])
+    })
+
+    test('the cap is found by its own range: min, max and a value below 0', () => {
+      const oninput = vi.fn()
+      render(Fader, { value: -5, min: -10, max: 10, label: 'Level', oninput })
+      press(11 + 0.25 * 278) // -5 is a quarter of the way along
+      slide(-4, 'input')
+      expect(oninput.mock.calls).toEqual([[-4]])
+    })
+  })
 })
 
 describe('Knob', () => {

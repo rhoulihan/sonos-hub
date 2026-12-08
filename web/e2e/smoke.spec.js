@@ -434,6 +434,57 @@ test.describe('transport and volume', () => {
     await expect(slider).toHaveValue('35')
   })
 
+  test.describe('on a touch screen', () => {
+    test.use({ hasTouch: true })
+
+    /** One finger down at x on the box's middle line, through each x of `path`, then up. */
+    async function touch(page, box, x, path = []) {
+      const cdp = await page.context().newCDPSession(page)
+      const y = box.y + box.height / 2
+      const at = (px) => [{ x: px, y }]
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(x) })
+      for (const px of path) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(px) })
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await cdp.detach()
+    }
+
+    test('a fader moves only by its cap: a tap or a swipe on the slot sends nothing', async ({
+      page,
+      hub,
+    }) => {
+      const slider = card(page, 'Patio').getByRole('slider', { name: 'Group volume, Patio' })
+      await slider.evaluate((element) => element.scrollIntoView({ block: 'center' }))
+      const box = await slider.boundingBox()
+      const before = (await hub.room('Patio')).volume
+      await expect(slider).toHaveValue(String(before))
+      const cap = box.x + 11 + (before / 100) * (box.width - 22)
+
+      await touch(page, box, box.x + box.width - 15) // a tap near the slot's right end
+      const end = box.x + box.width - 60
+      await touch(page, box, end, [end - 20, end - 40]) // a swipe along the slot, off the cap
+      await page.waitForTimeout(500) // the fader sends within 150 ms: time for one to have gone
+      await expect(slider).toHaveValue(String(before))
+      expect((await hub.room('Patio')).volume).toBe(before)
+
+      await touch(page, box, cap, [cap + 30, cap + 60, cap + 90]) // the cap itself, dragged
+      const moved = Number(await slider.inputValue())
+      expect(moved).toBeGreaterThan(before + 20)
+      await expect.poll(async () => (await hub.room('Patio')).volume).toBe(moved)
+    })
+  })
+
+  test('with a mouse, a click anywhere on the slot sets the fader there', async ({ page, hub }) => {
+    const slider = card(page, 'Patio').getByRole('slider', { name: 'Group volume, Patio' })
+    await slider.evaluate((element) => element.scrollIntoView({ block: 'center' }))
+    const box = await slider.boundingBox()
+    await page.mouse.click(box.x + box.width * 0.9, box.y + box.height / 2)
+    const set = Number(await slider.inputValue())
+    expect(set).toBeGreaterThan(80)
+    await expect.poll(async () => (await hub.room('Patio')).volume).toBe(set)
+  })
+
   test('dragging a slider sends the value it is released at', async ({ page, hub }) => {
     const slider = card(page, 'Patio').getByRole('slider', { name: 'Group volume, Patio' })
     // Mid-screen: clear of the display pinned on top and the keys along the bottom on a phone.
