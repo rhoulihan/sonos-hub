@@ -676,10 +676,10 @@ def create_app(
     def art_pass_through(
         u: Annotated[str, Query(min_length=1, max_length=ART_URL_MAX)],
     ) -> Response:
-        """The image at `u`, fetched by the hub so the display's canvas may read it: a known
-        speaker's art, Spotify's, or from a saved station logo's host (see art_proxy). 403
-        art_not_allowed for any other URL; 502 art_unavailable if it can't be had. A plain
-        `def`: the fetch may take TIMEOUT_S, in the threadpool."""
+        """The image at `u`, fetched by the hub so the display's canvas may read it (and an https
+        page may show http art): a known speaker's art, Spotify's, or from a saved station logo's
+        host (see art_proxy). 403 art_not_allowed for any other URL; 502 art_unavailable if it
+        can't be had. A plain `def`: the fetch may take TIMEOUT_S, in the threadpool."""
         try:
             body, content_type = art.fetch(u)
         except ArtNotAllowed:

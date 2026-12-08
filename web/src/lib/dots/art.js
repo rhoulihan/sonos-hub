@@ -20,11 +20,24 @@ const RETRY_MS = 5 * 60 * 1000
 /** FAKE mode's covers, which the hub draws itself: /api/fake-art/<name>.png. */
 const FAKE_ART = /^\/api\/fake-art\/[a-z]+\.png$/
 
+/** The hub's pass-through (GET /api/art) for the art at `url`. */
+const viaHub = (url) => `/api/art?u=${encodeURIComponent(url)}`
+
 /**
  * Where the display loads the art at `url` from: FAKE mode's covers as they are (already the
  * hub's own), anything else through the hub's pass-through.
  */
-export const artUrl = (url) => (FAKE_ART.test(url) ? url : `/api/art?u=${encodeURIComponent(url)}`)
+export const artUrl = (url) => (FAKE_ART.test(url) ? url : viaHub(url))
+
+/**
+ * Where a list's <img> (Art.svelte) loads the art at `url` from, on a page served over
+ * `protocol`: as it is, except http art on an https page (the installed app), which would be
+ * mixed content (browsers upgrade it to https, which a speaker's :1400 doesn't serve, or block
+ * it): that comes through the hub's pass-through. Art the pass-through won't fetch fails there,
+ * and shows the glyph. On an http page (the TV) nothing changes.
+ */
+export const artSrc = (url, protocol = location.protocol) =>
+  protocol === 'https:' && /^http:/i.test(url) ? viaHub(url) : url
 
 /**
  * A cache of art by URL, kept for the KEEP used last. get(url) is what `load` gave (the art's

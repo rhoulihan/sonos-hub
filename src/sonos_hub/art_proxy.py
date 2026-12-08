@@ -1,8 +1,9 @@
 """ArtProxy: cover art and station logos fetched for the display, so its canvas can read them.
 
 A canvas may read the pixels of a same-origin image only, and the display dithers the art into
-dots: GET /api/art fetches it through the hub. It fetches only from where the hub's own art comes
-from, so it is no open proxy:
+dots: GET /api/art fetches it through the hub. An https page (the installed app) loads its lists'
+http art here too: it may not load an http image itself. It fetches only from where the hub's own
+art comes from, so it is no open proxy:
 
 - a known speaker's art, exactly `http://<speaker IP>:1400/getaa?...`;
 - Spotify's image hosts, `https://i.scdn.co/...`, `*.scdn.co` and `*.spotifycdn.com`;

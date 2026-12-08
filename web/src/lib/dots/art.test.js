@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { ART_GAMMA, artLevels, artLuma, artUrl, createArtCache } from './art.js'
+import { ART_GAMMA, artLevels, artLuma, artSrc, artUrl, createArtCache } from './art.js'
 import { applyGamma, ditherLevels } from './dither.js'
 import { ART_DOTS } from './layout.js'
 
@@ -31,6 +31,44 @@ test('any other path, or another host however spelled, goes through /api/art as 
   ]) {
     expect(artUrl(url)).toBe(`/api/art?u=${encodeURIComponent(url)}`)
   }
+})
+
+describe("artSrc: where a list's <img> loads art from", () => {
+  const speaker = 'http://192.168.1.21:1400/getaa?s=1&u=x'
+  const viaHub = (url) => `/api/art?u=${encodeURIComponent(url)}`
+
+  test('on an https page, http art comes through the hub (the page may not load it itself)', () => {
+    expect(artSrc(speaker, 'https:')).toBe(viaHub(speaker))
+    expect(artSrc('http://logos.example.com/fm.png', 'https:')).toBe(
+      viaHub('http://logos.example.com/fm.png'),
+    )
+    expect(artSrc('HTTP://logos.example.com/fm.png', 'https:')).toBe(
+      viaHub('HTTP://logos.example.com/fm.png'),
+    )
+  })
+
+  test("on an https page, https art and the hub's own load as they are", () => {
+    for (const url of ['https://i.scdn.co/image/ab67', '/api/fake-art/sunrise.png']) {
+      expect(artSrc(url, 'https:')).toBe(url)
+    }
+  })
+
+  test('on an http page (the TV), all art loads as it is', () => {
+    for (const url of [speaker, 'https://i.scdn.co/image/ab67', '/api/fake-art/sunrise.png']) {
+      expect(artSrc(url, 'http:')).toBe(url)
+    }
+  })
+
+  test("the page's own protocol by default", () => {
+    expect(location.protocol).toBe('http:') // jsdom's page
+    expect(artSrc(speaker)).toBe(speaker)
+    vi.stubGlobal('location', { protocol: 'https:' })
+    try {
+      expect(artSrc(speaker)).toBe(viaHub(speaker))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('artLuma: the middle square, at 64 × 64, stretched in contrast', () => {
