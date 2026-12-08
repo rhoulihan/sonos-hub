@@ -764,8 +764,9 @@ def create_app(
 
     @app.get("/api/settings")
     def hub_settings() -> dict[str, Any]:
-        """The hub's own settings: `tempo_lookup`, whether song tempos are looked up on Deezer."""
-        return {"tempo_lookup": tempo_lookup_on(store)}
+        """The hub's own settings: `tempo_lookup`, whether song tempos are looked up on Deezer;
+        and, read only (SONOS_HUB_SECURE_URL), `secure_url`, the hub's https address or null."""
+        return {"tempo_lookup": tempo_lookup_on(store), "secure_url": settings.secure_url}
 
     @app.patch("/api/settings", status_code=204)
     async def update_hub_settings(body: HubSettingsPatch) -> None:

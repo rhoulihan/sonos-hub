@@ -27,6 +27,8 @@ def test_main_sets_up_logging_then_runs_the_app(tmp_path, monkeypatch):
     for field in ("%(asctime)s", "%(levelname)s", "%(name)s", "%(message)s"):
         assert field in config["format"]
     # uvicorn's own loggers keep no handlers of their own, so their lines have the same format.
+    # Caddy, on this machine, says what scheme a request came by (X-Forwarded-Proto), and only
+    # it is believed: the Host/Origin guard matches an https page's Origin against it.
     assert served == [
         {
             "host": "0.0.0.0",
@@ -34,8 +36,48 @@ def test_main_sets_up_logging_then_runs_the_app(tmp_path, monkeypatch):
             "log_level": "warning",
             "log_config": None,
             "access_log": False,
+            "proxy_headers": True,
+            "forwarded_allow_ips": "127.0.0.1",
         }
     ]
+
+
+def test_main_listens_on_the_address_it_is_bound_to(tmp_path, monkeypatch):
+    # Behind Caddy, 127.0.0.1: Caddy is then the only way in.
+    monkeypatch.setenv("SONOS_HUB_BIND", "127.0.0.1")
+    served = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: served.append(kwargs))
+    _run_main(tmp_path, monkeypatch, keep_run=True)
+    [kwargs] = served
+    assert kwargs["host"] == "127.0.0.1"
+
+
+def test_a_secure_address_the_hub_would_refuse_is_warned_about(tmp_path, monkeypatch, caplog):
+    # INSTALL sends browsers there: its host must be one the hub answers to.
+    monkeypatch.setenv("SONOS_HUB_SECURE_URL", "https://sonos.home.example.com")
+    monkeypatch.setenv("SONOS_HUB_ALLOWED_HOSTS", "sonos")
+    with caplog.at_level(logging.WARNING, logger="sonos_hub.main"):
+        _run_main(tmp_path, monkeypatch)
+    assert "sonos.home.example.com" in caplog.text
+    assert "SONOS_HUB_ALLOWED_HOSTS" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("url", "allowed"),
+    [
+        ("https://sonos.home.example.com", "sonos,Sonos.Home.Example.com"),
+        ("https://192.168.1.10:8443", ""),  # an IP address is always answered
+        ("", ""),
+    ],
+)
+def test_a_secure_address_the_hub_answers_to_is_not_warned_about(
+    tmp_path, monkeypatch, caplog, url, allowed
+):
+    monkeypatch.setenv("SONOS_HUB_SECURE_URL", url)
+    monkeypatch.setenv("SONOS_HUB_ALLOWED_HOSTS", allowed)
+    with caplog.at_level(logging.WARNING, logger="sonos_hub.main"):
+        _run_main(tmp_path, monkeypatch)
+    assert "SONOS_HUB_ALLOWED_HOSTS" not in caplog.text
 
 
 def test_main_leaves_request_lines_out_of_the_log(tmp_path, monkeypatch):
@@ -90,12 +132,15 @@ def _mode(path) -> int:
     return stat.S_IMODE(os.stat(path).st_mode)
 
 
-def _run_main(tmp_path, monkeypatch) -> None:
+def _run_main(tmp_path, monkeypatch, keep_run=False) -> None:
+    """main() in FAKE mode, in `tmp_path`; uvicorn.run a stand-in that does nothing, unless the
+    test has put its own (`keep_run`)."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("SONOS_HUB_FAKE", "true")
     monkeypatch.setenv("SONOS_HUB_DB_PATH", str(tmp_path / "data" / "hub.db"))
     monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: None)
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: None)
+    if not keep_run:
+        monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: None)
     main.main()
 
 

@@ -55,7 +55,9 @@ const inherited = Object.fromEntries(
  * It runs in its own temp dir, so the repo's .env (the owner's real home) is never read.
  */
 export const test = base.extend({
-  hub: async ({}, use, testInfo) => {
+  // More SONOS_HUB_* settings for the test's hub (test.use({ hubEnv: {...} })).
+  hubEnv: [{}, { option: true }],
+  hub: async ({ hubEnv }, use, testInfo) => {
     const port = 8765 + testInfo.parallelIndex
     if (await answers(port)) throw new Error(`port ${port} is taken: stop whatever runs there`)
     const dir = mkdtempSync(join(tmpdir(), 'sonos-hub-e2e-'))
@@ -67,6 +69,7 @@ export const test = base.extend({
         SONOS_HUB_PORT: String(port),
         SONOS_HUB_DB_PATH: join(dir, 'hub.db'),
         SONOS_HUB_STATIC_DIR: join(repo, 'web/dist'),
+        ...hubEnv,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })

@@ -3,7 +3,8 @@
   // alarms; connect Spotify; the hub's radio stations, to add, edit and delete; the display's
   // TEMPO LOOKUP (the hub's own setting: whether it sends a song's title and artist to Deezer for
   // its tempo), CONTRAST BOOST and ICON KEYS (this device's own: sharper cover art; symbols
-  // instead of words on the keys); and about the hub.
+  // instead of words on the keys), and INSTALL (the app on this device, without the browser
+  // around it: lib/install.svelte.js); and about the hub.
   // `live` is the hub's live state, for the rooms.
   import { onMount } from 'svelte'
   import Key from '../kit/Key.svelte'
@@ -13,6 +14,7 @@
   import Toggle from '../kit/Toggle.svelte'
   import * as api from '../lib/api.js'
   import { errorText, invalidFields, plural } from '../lib/format.js'
+  import { install } from '../lib/install.svelte.js'
   import { trackMounted } from '../lib/mounted.js'
   import { prefs } from '../lib/prefs.svelte.js'
   import { toast } from '../lib/toast.svelte.js'
@@ -156,7 +158,9 @@
 
   async function loadSettings() {
     try {
-      tempo = (await api.getSettings()).tempo_lookup
+      const settings = await api.getSettings()
+      tempo = settings.tempo_lookup
+      secureUrl = settings.secure_url ?? null
       tempoFailed = ''
     } catch (error) {
       tempo = null
@@ -177,6 +181,21 @@
     } finally {
       tempoSending = false
     }
+  }
+
+  // -- the display: install ---------------------------------------------------
+
+  let secureUrl = $state(null) // the hub's secure address, once read; null: it has none
+  const installing = $derived(install.state(secureUrl))
+  const INSTALL_NOTES = {
+    installed: 'Installed on this device',
+    link: 'Installing uses the secure address',
+    insecure: 'Installing needs an https address',
+    prompt: 'Opens as an app, no browser bars',
+    ios: 'Tap Share, then Add to Home Screen',
+    'mac-safari': 'File › Add to Dock',
+    menu: 'Install from the browser menu',
+    other: 'Open in Chrome or Edge to install',
   }
 
   // -- about -----------------------------------------------------------------
@@ -387,6 +406,31 @@
             onchange={(on) => prefs.setIconKeys(on)}
           />
           <p class="note" id="icons-note">Symbols instead of words on the keys</p>
+        </div>
+      </Panel>
+    </div>
+    <!-- This device's own too: what INSTALL does depends on the browser. -->
+    <div class="setting-box">
+      <Panel>
+        <div class="module setting">
+          {#if installing === 'link'}
+            <Key href="{secureUrl}/#/settings" icon="install" aria-describedby="install-note">
+              Install
+            </Key>
+          {:else if installing === 'installed'}
+            <Key disabled icon="check" aria-describedby="install-note">Installed</Key>
+          {:else}
+            <Key
+              disabled={installing !== 'prompt'}
+              aria-disabled={install.busy}
+              icon="install"
+              aria-describedby="install-note"
+              onclick={() => install.prompt()}
+            >
+              Install
+            </Key>
+          {/if}
+          <p class="note" id="install-note">{INSTALL_NOTES[installing]}</p>
         </div>
       </Panel>
     </div>

@@ -159,8 +159,19 @@ def test_a_beat_at_either_end_of_the_range_is_taken(client, ids, bpm):
 # -- the hub's settings --------------------------------------------------------------------------
 
 
-def test_tempo_lookup_is_on_by_default(client):
-    assert client.get("/api/settings").json() == {"tempo_lookup": True}
+def test_tempo_lookup_is_on_by_default_and_there_is_no_secure_address(client):
+    assert client.get("/api/settings").json() == {"tempo_lookup": True, "secure_url": None}
+
+
+def test_the_secure_address_is_read_from_the_environment_and_only_read(settings, fake, store):
+    # SONOS_HUB_SECURE_URL: where INSTALL sends a browser that opened the hub over plain http.
+    settings = settings.model_copy(update={"secure_url": "https://sonos.home.example.com"})
+    with TestClient(create_app(fake, store, settings)) as c:
+        expected = {"tempo_lookup": True, "secure_url": "https://sonos.home.example.com"}
+        assert c.get("/api/settings").json() == expected
+        r = c.patch("/api/settings", json={"secure_url": "https://evil.example"})
+        assert r.status_code == 422
+        assert c.get("/api/settings").json() == expected
 
 
 def test_patch_turns_tempo_lookup_off_and_on_and_the_state_follows(
@@ -172,11 +183,11 @@ def test_patch_turns_tempo_lookup_off_and_on_and_the_state_follows(
         _play_song(read_once(c), fake, patio)
         _until(lambda: _tempo(c, patio) == (132.0, None, "deezer"))
         assert c.patch("/api/settings", json={"tempo_lookup": False}).status_code == 204
-        assert c.get("/api/settings").json() == {"tempo_lookup": False}
+        assert c.get("/api/settings").json()["tempo_lookup"] is False
         assert store.setting(TEMPO_LOOKUP) == "false"
         assert _tempo(c, patio) == (None, None, None)  # refreshed before the 204
         assert c.patch("/api/settings", json={"tempo_lookup": True}).status_code == 204
-        assert c.get("/api/settings").json() == {"tempo_lookup": True}
+        assert c.get("/api/settings").json()["tempo_lookup"] is True
         assert _tempo(c, patio) == (132.0, None, "deezer")
 
 
@@ -194,7 +205,7 @@ def test_a_beat_tapped_with_tempo_lookup_off_is_taken_and_shown(client, ids):
 def test_an_empty_patch_changes_nothing(client, store):
     client.patch("/api/settings", json={"tempo_lookup": False})
     assert client.patch("/api/settings", json={}).status_code == 204
-    assert client.get("/api/settings").json() == {"tempo_lookup": False}
+    assert client.get("/api/settings").json()["tempo_lookup"] is False
 
 
 @pytest.mark.parametrize(
@@ -202,7 +213,7 @@ def test_an_empty_patch_changes_nothing(client, store):
 )
 def test_a_settings_patch_that_is_malformed_is_422(client, body):
     assert client.patch("/api/settings", json=body).status_code == 422
-    assert client.get("/api/settings").json() == {"tempo_lookup": True}
+    assert client.get("/api/settings").json()["tempo_lookup"] is True
 
 
 # -- lookups through the app ---------------------------------------------------------------------

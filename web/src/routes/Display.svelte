@@ -554,12 +554,13 @@
 </div>
 
 <style>
-  /* Pinned to the top while the page scrolls under it. */
+  /* Pinned to the top while the page scrolls under it. Installed on an iPhone the page runs under
+     a clear status bar (index.html): the display starts below it. */
   .display {
     position: sticky;
     top: 0;
     z-index: 2;
-    padding: 8px 8px 10px;
+    padding: calc(8px + env(safe-area-inset-top)) 8px 10px;
     background: var(--bg);
   }
 

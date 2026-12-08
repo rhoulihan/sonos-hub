@@ -10,7 +10,8 @@
     "test": "vitest run",
     "preview": "vite preview",
     "e2e": "playwright test",
-    "screenshots": "playwright test --config playwright.screenshots.config.js"
+    "screenshots": "playwright test --config playwright.screenshots.config.js",
+    "icons": "node scripts/render-icons.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

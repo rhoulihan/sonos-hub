@@ -49,3 +49,46 @@ def test_spotify_client_id_defaults_to_empty_and_comes_from_the_environment(monk
     assert Settings(_env_file=None).spotify_client_id == ""
     monkeypatch.setenv("SONOS_HUB_SPOTIFY_CLIENT_ID", "example-client-id")
     assert Settings(_env_file=None).spotify_client_id == "example-client-id"
+
+
+def test_bind_defaults_to_every_address_and_must_be_an_ip(monkeypatch):
+    # Behind Caddy the hub listens on 127.0.0.1 only: Caddy is then the one way in.
+    assert Settings(_env_file=None).bind == "0.0.0.0"
+    monkeypatch.setenv("SONOS_HUB_BIND", " 127.0.0.1 ")
+    assert Settings(_env_file=None).bind == "127.0.0.1"
+    monkeypatch.setenv("SONOS_HUB_BIND", "::1")
+    assert Settings(_env_file=None).bind == "::1"
+    monkeypatch.setenv("SONOS_HUB_BIND", "hub.local")
+    with pytest.raises(ValidationError, match="IP address"):
+        Settings(_env_file=None)
+
+
+def test_secure_url_is_an_https_origin_or_none(monkeypatch):
+    assert Settings(_env_file=None).secure_url is None
+    monkeypatch.setenv("SONOS_HUB_SECURE_URL", "  ")
+    assert Settings(_env_file=None).secure_url is None
+    monkeypatch.setenv("SONOS_HUB_SECURE_URL", " https://Sonos.Home.Example.com/ ")
+    assert Settings(_env_file=None).secure_url == "https://sonos.home.example.com"
+    monkeypatch.setenv("SONOS_HUB_SECURE_URL", "https://sonos.home.example.com:8443")
+    assert Settings(_env_file=None).secure_url == "https://sonos.home.example.com:8443"
+    monkeypatch.setenv("SONOS_HUB_SECURE_URL", "https://[fd00::10]/")
+    assert Settings(_env_file=None).secure_url == "https://[fd00::10]"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://sonos.home.example.com",  # not secure: no use for installing
+        "sonos.home.example.com",
+        "https://",
+        "https://sonos.home.example.com/app",  # the app is served at /
+        "https://sonos.home.example.com/?x=1",
+        "https://sonos.home.example.com/#/settings",
+        "https://user@sonos.home.example.com",
+        "https://sonos.home.example.com:port",
+    ],
+)
+def test_secure_url_refuses_what_is_not_an_https_origin(monkeypatch, url):
+    monkeypatch.setenv("SONOS_HUB_SECURE_URL", url)
+    with pytest.raises(ValidationError, match="https://"):
+        Settings(_env_file=None)

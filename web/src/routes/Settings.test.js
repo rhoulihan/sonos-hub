@@ -1,12 +1,15 @@
 import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { browser, offer, UA } from '../../test/browser.js'
 import { fakeLive } from '../../test/fake-live.svelte.js'
 import { deferred, home } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
 import { display } from '../lib/display.svelte.js'
+import { install } from '../lib/install.svelte.js'
 import { BOOST_KEY, ICON_KEY, prefs } from '../lib/prefs.svelte.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
+import { ICONS } from '../kit/icons.js'
 import Settings from './Settings.svelte'
 
 vi.mock('../lib/api.js', async (importOriginal) => ({
@@ -86,13 +89,14 @@ beforeEach(() => {
   localStorage.clear()
   display.reset()
   prefs.reset()
+  install.reset()
   api.discover.mockReset()
   api.getStations.mockReset().mockResolvedValue([EXAMPLE, TEST])
   api.addStation.mockReset().mockImplementation(async (s) => ({ id: 3, ...s }))
   api.updateStation.mockReset().mockImplementation(async (id, s) => ({ id, ...s }))
   api.deleteStation.mockReset().mockResolvedValue(null)
   api.getAlarms.mockReset().mockResolvedValue({ alarms: [], unreadable: 0 }) // see Alarms.test.js
-  api.getSettings.mockReset().mockResolvedValue({ tempo_lookup: true })
+  api.getSettings.mockReset().mockResolvedValue({ tempo_lookup: true, secure_url: null })
   api.patchSettings.mockReset().mockResolvedValue(null)
   api.getHealth.mockReset().mockResolvedValue({ status: 'ok', version: '0.1.0' })
   api.getSpotifyStatus.mockReset().mockResolvedValue({
@@ -114,6 +118,7 @@ afterEach(() => {
   target.remove()
   display.reset()
   prefs.reset()
+  install.reset()
   vi.restoreAllMocks()
 })
 
@@ -267,6 +272,129 @@ describe('the keys: ICON KEYS, per device', () => {
     api.getSettings.mockRejectedValueOnce(new ApiError(0, 'network'))
     await render()
     expect(icons()).not.toBeNull()
+  })
+})
+
+describe('INSTALL, per device: the app without the browser around it', () => {
+  const SECURE = 'https://sonos.home.example.com'
+  /** The Display section's INSTALL key (a button, or a link to the secure address). */
+  const key = () =>
+    [...section('Display').querySelectorAll('button.key, a.key')].find((k) =>
+      /^Install(ed)?$/.test(text(k)),
+    ) ?? null
+  const note = () => text(target.querySelector(`#${key().getAttribute('aria-describedby')}`))
+  /** Open Settings in `win`, the hub's secure address `secureUrl`. */
+  async function open(win, secureUrl = SECURE) {
+    api.getSettings.mockResolvedValue({ tempo_lookup: true, secure_url: secureUrl })
+    install.start(win)
+    await render()
+  }
+
+  test('offered by the browser: INSTALL prompts; accepted, it reads INSTALLED, off', async () => {
+    const win = browser({ ua: UA.chromeWindows })
+    await open(win)
+    const event = offer()
+    win.dispatchEvent(event)
+    flushSync()
+    expect(key().tagName).toBe('BUTTON')
+    expect(text(key())).toBe('Install')
+    expect(key().disabled).toBe(false)
+    expect(note()).toBe('Opens as an app, no browser bars')
+    expect(key().closest('section')).toBe(boost().closest('section'))
+
+    click(key())
+    expect(event.prompt).toHaveBeenCalledOnce()
+    expect(key().getAttribute('aria-disabled')).toBe('true') // the browser's dialog is up
+    event.choose('accepted')
+    await settle()
+    expect(text(key())).toBe('Installed')
+    expect(key().disabled).toBe(true)
+    expect(note()).toBe('Installed on this device')
+  })
+
+  test('dismissed: off until the browser offers again; then INSTALL prompts again', async () => {
+    const win = browser({ ua: UA.edgeWindows })
+    await open(win)
+    const first = offer()
+    win.dispatchEvent(first)
+    flushSync()
+    click(key())
+    first.choose('dismissed')
+    await settle()
+    expect(text(key())).toBe('Install')
+    expect(key().disabled).toBe(true)
+    expect(note()).toBe('Install from the browser menu')
+    const second = offer()
+    win.dispatchEvent(second)
+    flushSync()
+    expect(key().disabled).toBe(false)
+    click(key())
+    expect(second.prompt).toHaveBeenCalledOnce()
+  })
+
+  test('open as an installed app: INSTALLED, off', async () => {
+    await open(browser({ standalone: true }))
+    expect(text(key())).toBe('Installed')
+    expect(key().disabled).toBe(true)
+    expect(note()).toBe('Installed on this device')
+  })
+
+  test('iPhone and iPad: Share, then Add to Home Screen', async () => {
+    await open(browser({ ua: UA.safariIphone, touch: 5 }))
+    expect(key().disabled).toBe(true)
+    expect(note()).toBe('Tap Share, then Add to Home Screen')
+  })
+
+  test('Safari on a Mac: File › Add to Dock', async () => {
+    await open(browser({ ua: UA.safariMac }))
+    expect(key().disabled).toBe(true)
+    expect(note()).toBe('File › Add to Dock')
+  })
+
+  test('any other browser, which offers nothing: Chrome or Edge', async () => {
+    await open(browser({ ua: UA.firefoxWindows }))
+    expect(key().disabled).toBe(true)
+    expect(note()).toBe('Open in Chrome or Edge to install')
+  })
+
+  test('plain http: INSTALL opens the secure address, at Settings', async () => {
+    await open(browser({ ua: UA.chromeAndroid, secure: false }))
+    expect(key().tagName).toBe('A')
+    expect(key().getAttribute('href')).toBe(`${SECURE}/#/settings`)
+    expect(text(key())).toBe('Install')
+    expect(note()).toBe('Installing uses the secure address')
+  })
+
+  test('plain http, and the hub has no secure address: off, and why', async () => {
+    await open(browser({ ua: UA.chromeAndroid, secure: false }), null)
+    expect(key().tagName).toBe('BUTTON')
+    expect(key().disabled).toBe(true)
+    expect(note()).toBe('Installing needs an https address')
+  })
+
+  test("there even while the hub's settings can't be read", async () => {
+    api.getSettings.mockRejectedValueOnce(new ApiError(0, 'network'))
+    install.start(browser({ secure: false }))
+    await render()
+    expect(tempo()).toBeNull()
+    expect(note()).toBe('Installing needs an https address')
+  })
+
+  test('ICON KEYS: a download symbol; INSTALLED, a check', async () => {
+    prefs.setIconKeys(true)
+    const win = browser()
+    await open(win)
+    const event = offer()
+    win.dispatchEvent(event)
+    flushSync()
+    const symbol = () =>
+      [...key().querySelectorAll('.legend svg path')].map((p) => p.getAttribute('d'))
+    expect(symbol()).toEqual(ICONS.install)
+    expect(key().title).toBe('Install')
+    click(key())
+    event.choose('accepted')
+    await settle()
+    expect(symbol()).toEqual(ICONS.check)
   })
 })
 

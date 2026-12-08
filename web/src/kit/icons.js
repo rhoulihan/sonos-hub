@@ -55,6 +55,7 @@ export const ADAPTED = Object.freeze({
   unlink: 'link-horizontal-off',
   connect: 'plug',
   disconnect: 'plug',
+  install: 'download',
 })
 
 /** Ours, drawn for this app. */
@@ -203,4 +204,6 @@ export const ICONS = Object.freeze({
   discover: [circle(12, 12, 9.5), circle(12, 12, 5), 'M12 12l6.7-6.7', dot(12, 12)],
   connect: plug,
   disconnect: [...plug, 'M3 3l18 18'],
+  // INSTALL: into a tray.
+  install: ['M12 3v12', 'M7 10l5 5 5-5', 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'],
 })

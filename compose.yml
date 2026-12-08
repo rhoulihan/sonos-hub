@@ -15,3 +15,33 @@ services:
       options:
         max-size: 10m
         max-file: "3"
+
+  # HTTPS for the hub, so browsers can install it as an app (README: "HTTPS with Caddy +
+  # Cloudflare DNS"). Off unless .env sets COMPOSE_PROFILES=https. Caddy listens on ports 80 and
+  # 443 of the host and passes requests on to the hub on SONOS_HUB_PORT.
+  caddy:
+    profiles: [https]
+    build: caddy
+    image: sonos-hub-caddy
+    network_mode: host
+    restart: unless-stopped
+    # Names from .env (HUB_DOMAIN, HUB_HOST); the Cloudflare token from secrets/caddy.env only.
+    environment:
+      HUB_DOMAIN: ${HUB_DOMAIN:-}
+      HUB_HOST: ${HUB_HOST:-}
+      HUB_INTERNAL_PORT: ${SONOS_HUB_PORT:-8080}
+    env_file:
+      - path: secrets/caddy.env
+        required: true
+    volumes:
+      - caddy_data:/data # the certificate and the ACME account: kept, or Let's Encrypt is asked again
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:

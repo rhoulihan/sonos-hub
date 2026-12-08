@@ -62,13 +62,7 @@ class HostOriginGuard:
             await JSONResponse({"error": error}, status_code=status)(scope, receive, send)
 
     def _known(self, hostname: str | None) -> bool:
-        if not hostname:
-            return False
-        try:
-            ipaddress.ip_address(hostname)
-        except ValueError:
-            return hostname in self._names
-        return True
+        return answers_to(hostname, self._names)
 
     def _checks_origin(self, scope: Scope) -> bool:
         return (
@@ -76,6 +70,18 @@ class HostOriginGuard:
             or scope["method"] not in _UNCHECKED_METHODS
             or scope["path"] in self._checked_paths
         )
+
+
+def answers_to(hostname: str | None, names: Iterable[str]) -> bool:
+    """Whether the hub answers to a request for `hostname` (lowercased): an IP literal, or
+    `localhost` or one of `names`."""
+    if not hostname:
+        return False
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        return hostname in {"localhost", *names}
+    return True
 
 
 def _origin(headers: Headers) -> _HostPort | None:

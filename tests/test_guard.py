@@ -4,7 +4,9 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
 from starlette.websockets import WebSocketDisconnect
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
+from sonos_hub import main
 from sonos_hub.api import create_app
 from sonos_hub.guard import HostOriginGuard
 
@@ -126,6 +128,74 @@ def test_configured_host_names_are_allowed(settings, fake, store):
         own = {"Origin": "http://hub.local:8080"}
         assert c.post("/api/party", headers=own).status_code == 204
         assert c.get("/api/state", headers={"Host": "other.lan"}).status_code == 400
+
+
+# -- the secure address, through Caddy ---------------------------------------------------------
+
+SECURE = "sonos.home.example.com"
+
+
+@pytest.fixture
+def secure(settings, fake, store):
+    """The hub behind Caddy, as uvicorn runs it (main): Caddy, on 127.0.0.1, passes each request
+    on with its Host and X-Forwarded-Proto."""
+    settings = settings.model_copy(update={"allowed_hosts": ("sonos", SECURE)})
+    app = ProxyHeadersMiddleware(
+        create_app(fake, store, settings), trusted_hosts=main.TRUSTED_PROXY
+    )
+    with TestClient(app, base_url=f"http://{SECURE}", client=(main.TRUSTED_PROXY, 50000)) as c:
+        yield c
+
+
+HTTPS = {"X-Forwarded-Proto": "https"}
+
+
+def test_a_change_from_the_secure_page_is_allowed(secure, fake):
+    for origin in (f"https://{SECURE}", f"https://{SECURE}:443", f"HTTPS://{SECURE.upper()}"):
+        assert secure.post("/api/party", headers=HTTPS | {"Origin": origin}).status_code == 204
+    assert len(fake.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [f"http://{SECURE}", f"https://{SECURE}:8443", "https://evil.example", f"https://x.{SECURE}"],
+    ids=["http-page", "other-port", "other-site", "other-host"],
+)
+def test_a_change_to_the_secure_address_from_another_origin_is_forbidden(secure, fake, origin):
+    r = secure.post("/api/party", headers=HTTPS | {"Origin": origin})
+    assert (r.status_code, r.json()) == (403, {"error": "forbidden_origin"})
+    assert fake.calls == []
+
+
+def test_the_secure_pages_live_socket_is_allowed(secure):
+    headers = HTTPS | {"Origin": f"https://{SECURE}"}
+    with secure.websocket_connect(f"ws://{SECURE}/ws", headers=headers) as ws:
+        assert ws.receive_json()["type"] == "state"
+    assert _refused_ws(secure, **HTTPS, Origin=f"http://{SECURE}") == 1008
+
+
+def test_the_plain_http_names_still_work_through_caddy(secure, fake):
+    # The TV keeps http://sonos: Caddy passes it on from port 80 with X-Forwarded-Proto: http.
+    plain = {"Host": "sonos", "X-Forwarded-Proto": "http", "Origin": "http://sonos"}
+    assert secure.post("/api/party", headers=plain).status_code == 204
+    assert secure.post("/api/party", headers=plain | {"Origin": "https://sonos"}).status_code == 403
+
+
+def test_only_caddy_is_believed_about_the_scheme(settings, fake, store):
+    # From any other address X-Forwarded-Proto is ignored: the request stays http, and an https
+    # Origin is another origin.
+    settings = settings.model_copy(update={"allowed_hosts": (SECURE,)})
+    app = ProxyHeadersMiddleware(
+        create_app(fake, store, settings), trusted_hosts=main.TRUSTED_PROXY
+    )
+    with TestClient(app, base_url=f"http://{SECURE}", client=("192.168.1.30", 50000)) as c:
+        r = c.post("/api/party", headers=HTTPS | {"Origin": f"https://{SECURE}"})
+        assert r.status_code == 403
+
+
+def test_the_secure_host_is_refused_unless_allowed(settings, fake, store):
+    with TestClient(create_app(fake, store, settings), base_url=f"https://{SECURE}") as c:
+        assert c.get("/api/state").status_code == 400
 
 
 @pytest.mark.anyio

@@ -30,6 +30,8 @@ art and station logos. Nothing else leaves your home.
 - [Settings](#settings)
 - [Spotify](#spotify)
 - [A friendly address](#a-friendly-address)
+- [Install as an app](#install-as-an-app)
+- [HTTPS with Caddy + Cloudflare DNS](#https-with-caddy--cloudflare-dns)
 - [Deploy to a hub machine](#deploy-to-a-hub-machine)
 - [Security model](#security-model)
 - [Develop and test](#develop-and-test)
@@ -95,6 +97,9 @@ web app in front of it.
   Wi-Fi and phones that go to sleep. See [Finding speakers and staying up](#finding-speakers-and-staying-up).
 - **Safe on a shared network.** No accounts by design, but other web pages can't drive your speakers.
   See [Security model](#security-model).
+- **An app on every device.** With the hub on HTTPS, **Settings › Display › INSTALL** saves it as an
+  app on a PC, Mac, Android phone or iPhone: its own icon, and no browser around it. See
+  [Install as an app](#install-as-an-app).
 
 **Roadmap:**
 
@@ -274,8 +279,10 @@ All settings are environment variables, read from `.env` (see `.env.example`). A
 |---|---|---|
 | `SONOS_HUB_SUBNET` | `192.168.1.0/24` | Network scanned when multicast discovery finds nothing. IPv4, `/22` or smaller. |
 | `SONOS_HUB_PORT` | `8080` | Port for the web app and API. |
+| `SONOS_HUB_BIND` | `0.0.0.0` | Address the web app and API listen on. `127.0.0.1` behind Caddy, so Caddy is the only way in. See [HTTPS](#https-with-caddy--cloudflare-dns). |
 | `SONOS_HUB_EVENT_PORT` | `1401` | Port speakers send their change events to. |
 | `SONOS_HUB_ALLOWED_HOSTS` | *(none)* | Host names the hub answers to besides IP addresses and `localhost`, comma-separated, e.g. `sonos`. |
+| `SONOS_HUB_SECURE_URL` | *(none)* | The hub's HTTPS address, e.g. `https://sonos.home.example.com`: where **INSTALL** sends a browser that opened the hub over plain http. Its host must be in `SONOS_HUB_ALLOWED_HOSTS`. |
 | `SONOS_HUB_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. |
 | `SONOS_HUB_SPOTIFY_CLIENT_ID` | *(none)* | The Client ID of your Spotify developer app; empty leaves Spotify off. See [Spotify](#spotify). |
 | `SONOS_HUB_FAKE` | `false` | Demo mode: a simulated four-room home, no network access. |
@@ -286,7 +293,8 @@ The display's tempo lookup is set in the app instead, in **Settings › Display 
 first), and kept in `data/hub.db`. Two more there belong to each device, kept by its browser rather
 than the hub: **CONTRAST BOOST** (on at first: covers with more contrast in the display's dots)
 and **ICON KEYS** (off at first: symbols instead of words on the keys; a key named by data, such as
-a room or a day, keeps its words, and a screen reader still hears the words).
+a room or a day, keeps its words, and a screen reader still hears the words). **INSTALL**, beside
+them, saves the app on the device (see [Install as an app](#install-as-an-app)).
 
 ## Spotify
 
@@ -365,6 +373,96 @@ To open the hub as `http://sonos` from phones and the TV instead of an IP addres
 > `C:\Windows\System32\drivers\etc\hosts` from an administrator prompt. If you use the domain, add the
 > full name too: `SONOS_HUB_ALLOWED_HOSTS=sonos,sonos.home.arpa`.
 
+With [HTTPS through Caddy](#https-with-caddy--cloudflare-dns), Caddy serves port 80 for these names
+and the hub stays on port 8080: skip step 2.
+
+## Install as an app
+
+Installed, the hub opens like any other app: its own icon on the home screen, dock or Start menu,
+and no address bar or tabs around it. Browsers install only from a secure (https) page, so the hub
+needs [HTTPS](#https-with-caddy--cloudflare-dns) first. Then open
+`https://sonos.home.example.com` (your hub's secure address) and go to
+**Settings › Display › INSTALL**. The line beside the key says what to do in each browser:
+
+| Device | Browser | How |
+|---|---|---|
+| Windows PC, Mac, Linux | Chrome or Edge | **INSTALL**, then **Install**. Or the install icon at the right of the address bar. |
+| Mac | Safari 17 or later | **File › Add to Dock**. |
+| Android | Chrome | **INSTALL**, then **Install**. Or the menu's **Add to Home screen › Install**. |
+| iPhone, iPad | Safari (or any browser there) | **Share**, then **Add to Home Screen**, then **Add**. |
+
+Firefox installs no web apps on a PC; **INSTALL** says to open the hub in Chrome or Edge. Opened
+over plain http (`http://sonos`), **INSTALL** takes you to the secure address, at Settings, to
+install from there (`SONOS_HUB_SECURE_URL`). Once installed, **INSTALL** reads **INSTALLED**.
+
+The app is the same hub: nothing is cached on the device, and it needs the hub on your network as
+the browser did. The TV's browser can't install it, and needs nothing new: it keeps using
+`http://sonos`.
+
+## HTTPS with Caddy + Cloudflare DNS
+
+[Caddy](https://caddyserver.com/) runs beside the hub as a second container, `caddy` in
+`compose.yml`, built from `caddy/` with Cloudflare's DNS module. It serves the hub at a secure
+address such as `https://sonos.home.example.com`, with a free Let's Encrypt certificate for
+`*.home.example.com`. It keeps serving plain `http://sonos`, and the hub's IP address, on port 80,
+with no redirect: an older TV browser may not trust Let's Encrypt.
+
+The certificate comes by DNS: Caddy proves you own the domain by adding a record in Cloudflare
+through its API, so nothing on your network is opened to the internet, and the name needs no public
+DNS record. You need a domain whose DNS is on Cloudflare; `example.com` below stands for yours, and
+`home.example.com` for the part of it your home network uses.
+
+1. **Your router's local domain.** Set it to `home.example.com` (on most ASUS routers: LAN › DHCP
+   Server › Domain Name). The router then answers `sonos.home.example.com` with the hub machine's
+   address, as it answers `sonos` (see [A friendly address](#a-friendly-address)). Devices pick it
+   up when they reconnect.
+2. **A Cloudflare API token.** In the Cloudflare dashboard: **My Profile › API Tokens › Create
+   Token**, the **Edit zone DNS** template. Permissions: **Zone · DNS · Edit** and **Zone · Zone ·
+   Read**; Zone Resources: **Include › Specific zone › example.com**. Create it and copy it: it is
+   shown once.
+3. **The token, on the hub machine only.** It may change your domain's DNS, so it goes in
+   `~/sonos-hub/secrets/caddy.env`, which git, the Docker images and the deploy below all leave
+   out:
+
+   ```sh
+   cd ~/sonos-hub && mkdir -p secrets && chmod 700 secrets
+   read -rsp 'Cloudflare token: ' token && (umask 077 && printf 'CF_API_TOKEN=%s\n' "$token" > secrets/caddy.env); unset token
+   ```
+
+4. **The hub machine's `.env`.** Turn Caddy on, give it the names, and put the hub on port 8080 of
+   `127.0.0.1`, behind Caddy (if `SONOS_HUB_PORT=80` is there from before, this replaces it):
+
+   ```sh
+   COMPOSE_PROFILES=https
+   HUB_DOMAIN=home.example.com
+   HUB_HOST=sonos.home.example.com
+   SONOS_HUB_PORT=8080
+   SONOS_HUB_BIND=127.0.0.1
+   SONOS_HUB_ALLOWED_HOSTS=sonos,sonos.home.example.com
+   SONOS_HUB_SECURE_URL=https://sonos.home.example.com
+   ```
+
+5. **Start it**, and watch Caddy get the certificate (a minute or so; it says *certificate obtained
+   successfully*):
+
+   ```sh
+   docker compose up -d --build
+   docker compose logs -f caddy
+   ```
+
+Then open `https://sonos.home.example.com`. Caddy renews the certificate by itself; it keeps it in
+the `caddy_data` volume.
+
+- **Ports.** Caddy takes ports 80 and 443 on the hub machine. The hub itself now answers only on
+  `127.0.0.1:8080`, so `http://192.168.1.10:8080` stops working: use `http://sonos` or
+  `http://192.168.1.10`.
+- **Devices with DNS of their own** can't find the name, which only your router knows: Android's
+  Private DNS set to a provider, a browser's secure DNS set to one, iCloud Private Relay. Set them
+  back to automatic (or off) on your home network.
+- **The certificate is public.** Every Let's Encrypt certificate is published in Certificate
+  Transparency logs. A wildcard shows only `*.home.example.com`, not the hub's name.
+- **Without Cloudflare,** leave `COMPOSE_PROFILES` out: the hub runs alone, over http, as before.
+
 ## Deploy to a hub machine
 
 To develop on one machine and run on another: `HUB_SSH` is the hub machine's SSH alias or
@@ -379,7 +477,7 @@ ssh $HUB_SSH 'mkdir -p ~/sonos-hub/data && echo SONOS_HUB_SUBNET=192.168.1.0/24 
 rsync -a --exclude .git --exclude node_modules --exclude .venv --exclude data --exclude .env \
   --exclude .superpowers --exclude web/dist --exclude web/test-results \
   --exclude web/playwright-report --exclude __pycache__ --exclude .pytest_cache \
-  --exclude .ruff_cache --exclude tasks ./ $HUB_SSH:~/sonos-hub/
+  --exclude .ruff_cache --exclude tasks --exclude secrets ./ $HUB_SSH:~/sonos-hub/
 ssh $HUB_SSH 'cd ~/sonos-hub && docker compose up -d --build'
 ssh $HUB_SSH 'docker compose -f ~/sonos-hub/compose.yml ps'
 ```
@@ -417,6 +515,12 @@ song that plays, from Deezer (its title and artist go there; see
 cover art and station logos for the display. Its art pass-through fetches only images, and only from
 your speakers, Spotify's image servers and the hosts of your saved stations' logos (never another
 address on your network), so it is no open proxy.
+
+**HTTPS.** With [Caddy](#https-with-caddy--cloudflare-dns) the hub listens on `127.0.0.1` only, and
+Caddy is the way in, on ports 80 and 443. The hub believes Caddy alone about whether a request came
+over https (`X-Forwarded-Proto`, from `127.0.0.1`), so it can match an https page's `Origin`. The
+Cloudflare token stays in `secrets/` on the hub machine, and Caddy reads it as it uses it, so it is
+not written into Caddy's saved config.
 
 **Never port-forward the hub to the internet.**
 
@@ -490,7 +594,7 @@ src/sonos_hub/
   store.py          SQLite: speakers, stations, the Spotify sign-in, pair names, tempos, settings
   config.py         settings from SONOS_HUB_* environment variables
   model.py          rooms, groups, tracks, favorites, stations
-  main.py           wiring and the sonos-hub entry point
+  main.py           wiring and the sonos-hub entry point (uvicorn)
   log_limit.py      keeps repeated speaker warnings from flooding the log
 web/src/
   routes/           the display, Rooms, Picker (Music), Queue, Settings and their parts
@@ -499,7 +603,11 @@ web/src/
   lib/              API client, live WebSocket store, the display's messages and forms, this
                     device's preferences, formatting
   lib/dots/         the dot-matrix engine: font, text, dithering, frames, beat, canvas painter
-web/public/fonts/   Barlow Condensed and VT323, with their SIL OFL licences
+web/public/         icon.svg (the app icon's master) and the PNGs drawn from it, manifest.webmanifest,
+                    sw.js (the service worker: network only); fonts/: Barlow Condensed and VT323,
+                    with their SIL OFL licences
+web/scripts/        render-icons.mjs: the icon PNGs from icon.svg (npm run icons)
+caddy/              Caddy for HTTPS: its Dockerfile (with the Cloudflare DNS module) and Caddyfile
 web/test/           test helpers and the old-browser CSS guard
 web/e2e/            Playwright tests (each test starts its own demo-mode hub)
 tests/              pytest suites; tests/live/ for real speakers
