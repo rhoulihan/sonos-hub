@@ -216,7 +216,9 @@ The hub is one Python process:
   screen's bars lock to it.
 - **Art for the display.** A browser won't let a page read the pixels of an image from another
   address, so the display's cover art comes through the hub's art pass-through, `/api/art`. It
-  fetches only from your speakers, Spotify's image servers and your stations' logos.
+  fetches only from your speakers, Spotify's image servers and your stations' logos. On an https
+  page (the installed app) the lists' http art comes through it too: a secure page may not load an
+  http image, and a speaker serves its art over http only.
 - **SQLite** remembers speakers (by Sonos ID), your radio stations, the Spotify sign-in, the name a
   stereo pair's right speaker had before it was paired, song tempos, and the hub's own settings.
 
@@ -399,6 +401,10 @@ The app is the same hub: nothing is cached on the device, and it needs the hub o
 the browser did. The TV's browser can't install it, and needs nothing new: it keeps using
 `http://sonos`.
 
+A device's own settings (**ICON KEYS**, **CONTRAST BOOST** and the display mode **DISP** picks)
+are kept by its browser for each address: `http://sonos` and the installed app each keep their
+own, so set them again in the app.
+
 ## HTTPS with Caddy + Cloudflare DNS
 
 [Caddy](https://caddyserver.com/) runs beside the hub as a second container, `caddy` in
@@ -463,6 +469,28 @@ the `caddy_data` volume.
   Transparency logs. A wildcard shows only `*.home.example.com`, not the hub's name.
 - **Without Cloudflare,** leave `COMPOSE_PROFILES` out: the hub runs alone, over http, as before.
 
+### Turning HTTPS off
+
+1. **Stop and remove Caddy:**
+
+   ```sh
+   docker compose --profile https rm -sf caddy
+   ```
+
+2. **Put the hub's `.env` back.** Take out `COMPOSE_PROFILES`, `SONOS_HUB_BIND` and
+   `SONOS_HUB_SECURE_URL`, and set `SONOS_HUB_PORT=80` again for `http://sonos` (see
+   [A friendly address](#a-friendly-address)), or take it out for port 8080. `HUB_DOMAIN` and
+   `HUB_HOST` may stay: only Caddy reads them.
+3. **Start the hub** on its own again:
+
+   ```sh
+   docker compose up -d
+   ```
+
+Your speakers, stations, Spotify sign-in, tempos and settings in `data/` are untouched. Caddy's
+certificate stays in the `caddy_data` volume, for when you turn HTTPS back on. Apps installed from
+the secure address stop working: use `http://sonos`.
+
 ## Deploy to a hub machine
 
 To develop on one machine and run on another: `HUB_SSH` is the hub machine's SSH alias or
@@ -512,9 +540,10 @@ disconnect it.
 **What goes online.** Besides Spotify, the hub asks the internet for two things: the tempo of each
 song that plays, from Deezer (its title and artist go there; see
 [Tempo and privacy](#the-display), and **Settings › Display › TEMPO LOOKUP** to turn it off), and
-cover art and station logos for the display. Its art pass-through fetches only images, and only from
-your speakers, Spotify's image servers and the hosts of your saved stations' logos (never another
-address on your network), so it is no open proxy.
+cover art and station logos for the display (and, on the https app, for the lists). Its art
+pass-through fetches only images, and only from your speakers, Spotify's image servers and the
+hosts of your saved stations' logos (never another address on your network), so it is no open
+proxy.
 
 **HTTPS.** With [Caddy](#https-with-caddy--cloudflare-dns) the hub listens on `127.0.0.1` only, and
 Caddy is the way in, on ports 80 and 443. The hub believes Caddy alone about whether a request came
@@ -577,6 +606,7 @@ src/sonos_hub/
   api.py            REST routes, /ws WebSocket, error mapping, SPA serving
   guard.py          Host allowlist + Origin check
   art_proxy.py      the art pass-through: speaker, Spotify and station-logo images for the display
+                    (and, on an https page, the lists' http art)
   state_hub.py      the live model: coalesced refresh, reconcile, push to screens
   gateway.py        the SonosGateway contract and its errors
   soco_gateway.py   the real gateway (SoCo): snapshot, commands, offline back-off
