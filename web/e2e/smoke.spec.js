@@ -31,6 +31,22 @@ test.describe('cards', () => {
     await expect(card(page, 'Patio')).toContainText('Nothing playing')
   })
 
+  test('a tap on a strip selects it: SEL pressed, the display on its group', async ({
+    page,
+  }) => {
+    const sel = (coordinator) => card(page, coordinator).getByRole('button', { name: /^Select / })
+    const mirror = page.locator('.display .mirror')
+    await card(page, 'Patio').locator('.now').click() // its art and lines: no control there
+    await expect(sel('Patio')).toHaveAttribute('aria-pressed', 'true')
+    await expect(sel('Living Room')).toHaveAttribute('aria-pressed', 'false')
+    await expect(mirror).toHaveText('Nothing playing in Patio')
+
+    await title(page, 'Living Room').click() // its tape
+    await expect(sel('Living Room')).toHaveAttribute('aria-pressed', 'true')
+    await expect(sel('Patio')).toHaveAttribute('aria-pressed', 'false')
+    await expect(mirror).not.toHaveText('Nothing playing in Patio')
+  })
+
   test('strips stacked under 900 px; from 900 px, side by side, 300 px each', async ({ page }) => {
     const boxes = async () => [
       await page.getByRole('article').nth(0).boundingBox(),

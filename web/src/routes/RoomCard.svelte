@@ -1,6 +1,6 @@
 <script>
   // One group as a mixer channel strip: a tape label "CH <n> · <its rooms>", a green select LED
-  // lit while the display shows the group, what it plays, an LED ladder and a fader for the group
+  // lit while the display shows the group (its SEL key), what it plays, an LED ladder and a fader for the group
   // volume, the transport keys and MUTE, the play modes, GROUP… / MUSIC / QUEUE, and CONTROLS.
   // Each room's own volume and mute are in the group sheet (GROUP…).
   //
@@ -15,6 +15,10 @@
   // Chrome 69 has those); under reduced motion there is none. Sliding closed they take no taps,
   // and are hidden as the slide ends.
   //
+  // A tap anywhere on the strip selects it: its group goes on the display (focus.touch), as a
+  // request to the group does; for the keyboard, SEL is a key. A room no group lists selects
+  // nothing.
+  //
   // Offline is per room: with the coordinator offline the group's own controls are off (they go
   // to the coordinator), but its other rooms still work, MUTE among them (it goes to each room).
   // CONTROLS is off too, unless its controls are open already: it can still close them, and they
@@ -26,6 +30,7 @@
   import TapeLabel from '../kit/TapeLabel.svelte'
   import * as api from '../lib/api.js'
   import { controls } from '../lib/controls.svelte.js'
+  import { focus } from '../lib/focus.svelte.js'
   import { nowPlaying } from '../lib/format.js'
   import { groupTitle } from '../lib/groups.js'
   import Art from './Art.svelte'
@@ -62,6 +67,11 @@
   const muted = $derived(
     intended.mute ?? (answering.length > 0 && answering.every((room) => room.muted)),
   )
+
+  /** Put the group on the display. */
+  function select() {
+    if (group) focus.touch(coord)
+  }
 
   function send(request) {
     request.catch(onerror)
@@ -196,14 +206,27 @@
   }
 </script>
 
-<article class="strip" class:offline={!group} aria-labelledby="ch-{coord}">
+<!-- Pointer taps anywhere select the strip; the keyboard has SEL, a key, for the same. -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+<article
+  class="strip"
+  class:offline={!group}
+  aria-labelledby="ch-{coord}"
+  onclick={select}
+>
   <Panel>
     <div class="face">
       <div class="head">
         <!-- It takes focus that its controls had when they closed by themselves (not by Tab). -->
         <h2 class="name" id="ch-{coord}" tabindex="-1"><TapeLabel text={tape} wrap /></h2>
         {#if group}
-          <span class="sel" aria-hidden="true"><span class="silk">Sel</span><Led color="green" on={selected} /></span>
+          <button
+            type="button"
+            class="sel"
+            aria-label="Select {title}"
+            aria-pressed={selected ? 'true' : 'false'}
+            onclick={select}><span class="silk" aria-hidden="true">Sel</span><Led color="green" on={selected} /></button
+          >
         {:else if !reachable}
           <span class="tag">Offline</span>
         {/if}
@@ -375,12 +398,25 @@
     line-height: 1.4;
   }
 
-  /* The select LED, silkscreened SEL as on a mixer. */
+  /* The select LED, silkscreened SEL as on a mixer: a key, a 44 px touch target, its margins
+     taking back the height so the tape's line stays as it was. */
   .sel {
+    display: flex;
     flex: none;
-    margin-left: 10px;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 44px;
+    min-height: 44px;
+    margin: -14px -6px -14px 4px;
+    padding: 0 6px;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
     line-height: 1;
+    cursor: pointer;
   }
+
 
   .silk {
     margin-right: 5px;
