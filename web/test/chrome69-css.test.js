@@ -52,3 +52,33 @@ test.each(kitButtons)('%s: <button class="%s"> is not a flex or grid container',
   }
   expect(checked, `${file}: no rule for .${cls} found`).toBeGreaterThan(0)
 })
+
+// A browser without env() (or one that can't work out a value with it) drops the declaration
+// and keeps the one before it: so a declaration using env() follows one of the same property
+// without it, in the same rule.
+const stylesheets = [
+  ...components.map((file) => [file, compiledCss(file)]),
+  ['app.css', readFileSync(join(src, 'app.css'), 'utf8')],
+]
+
+test('there are env() uses to check', () => {
+  expect(stylesheets.filter(([, css]) => css.includes('env(')).length).toBeGreaterThan(0)
+})
+
+test.each(stylesheets)('%s: every env() declaration has a fallback before it', (file, css) => {
+  const rules = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  for (const [, selectors, body] of rules.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const declarations = body
+      .split(';')
+      .map((d) => d.split(':'))
+      .filter((d) => d.length > 1)
+      .map(([property, ...value]) => [property.trim(), value.join(':')])
+    declarations.forEach(([property, value], i) => {
+      if (!value.includes('env(')) return
+      const fallback = declarations
+        .slice(0, i)
+        .some(([p, v]) => p === property && !v.includes('env('))
+      expect(fallback, `${file}: ${selectors.trim()} { ${property} } has no fallback`).toBe(true)
+    })
+  }
+})

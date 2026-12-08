@@ -560,6 +560,7 @@
     position: sticky;
     top: 0;
     z-index: 2;
+    padding: 8px 8px 10px;
     padding: calc(8px + env(safe-area-inset-top)) 8px 10px;
     background: var(--bg);
   }

@@ -161,6 +161,7 @@
     max-width: 480px;
     max-height: 85vh;
     margin: 0 auto;
+    padding: 0;
     padding: 0 0 env(safe-area-inset-bottom);
     overflow: auto;
     border: none;

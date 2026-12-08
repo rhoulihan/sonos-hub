@@ -125,6 +125,7 @@
   }
 
   main {
+    padding: 16px 16px 24px;
     padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
   }
 </style>
