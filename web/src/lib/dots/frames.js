@@ -19,12 +19,13 @@ import {
 } from './buffer.js'
 import { ditherBayer } from './dither.js'
 import { foldText } from './font.js'
+import { ART_CELLS } from './layout.js'
 
 /**
  * The art's side in cells (a glyph's in dots; a cover's the painter draws at double density); now
  * playing's text starts at TEXT_X. Other screens indent MARGIN.
  */
-const ART = 32
+const ART = ART_CELLS
 const TEXT_X = 36
 const MARGIN = 2
 

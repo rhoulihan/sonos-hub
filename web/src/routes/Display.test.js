@@ -6,7 +6,7 @@ import { reactive } from '../../test/reactive.svelte.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
 import { MODE_KEY, display } from '../lib/display.svelte.js'
-import { loadArt } from '../lib/dots/art.js'
+import { artLevels, loadArt } from '../lib/dots/art.js'
 import { focus } from '../lib/focus.svelte.js'
 import * as frames from '../lib/dots/frames.js'
 import { createPainter } from '../lib/dots/painter.js'
@@ -278,21 +278,44 @@ describe('now playing', () => {
   /** What the display's painter was asked to paint last: [buf, art]. */
   const painted = () => lastCall(vi.mocked(createPainter).mock.results.at(-1).value.paint)
 
+  /** A picture's luma, as a load gives it: a ramp from dark to light. */
+  const picture = () => Float32Array.from({ length: 64 * 64 }, (_, i) => (i % 64) / 63)
+
   test('art that loads is painted (at double density); the frame leaves its cells', async () => {
-    const levels = new Uint8Array(64 * 64).fill(3)
-    vi.mocked(loadArt).mockResolvedValue(levels)
+    const luma = picture()
+    vi.mocked(loadArt).mockResolvedValue(luma)
     render({ state: playingHome(), shown: 'LR' })
     step()
     expect(painted()[1]).toBe(null) // still loading: the glyph, in the buffer
     await settle()
     step()
+    const levels = artLevels(luma, true) // the contrast boost is on unless turned off
     expect(lastCall(frames.nowPlayingFrame)[1].art).toBe(levels)
     expect(painted()[1]).toBe(levels)
   })
 
+  test('the contrast boost flipped: the art is dithered again and painted at once', async () => {
+    const luma = picture()
+    vi.mocked(loadArt).mockResolvedValue(luma)
+    render({ state: playingHome(), shown: 'LR' })
+    step()
+    await settle()
+    step()
+    expect(painted()[1]).toBe(artLevels(luma, true))
+    display.setContrastBoost(false)
+    step()
+    expect(painted()[1]).toBe(artLevels(luma, false))
+    expect([...painted()[1]]).not.toEqual([...artLevels(luma, true)])
+    display.setContrastBoost(true)
+    step()
+    expect(painted()[1]).toBe(artLevels(luma, true))
+    expect(loadArt).toHaveBeenCalledOnce() // not loaded again
+  })
+
   test('the art is painted only while now playing shows', async () => {
-    const levels = new Uint8Array(64 * 64).fill(3)
-    vi.mocked(loadArt).mockResolvedValue(levels)
+    const luma = picture()
+    vi.mocked(loadArt).mockResolvedValue(luma)
+    const levels = artLevels(luma, true)
     render({ state: playingHome(), shown: 'LR' })
     step()
     await settle()

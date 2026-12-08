@@ -2,7 +2,8 @@
   // Setup: a rack of modules. Discover speakers; set up rooms (RoomNames); the household's Sonos
   // alarms; connect Spotify; the hub's radio stations, to add, edit and delete; the display's
   // TEMPO LOOKUP (the hub's own setting: whether it sends a song's title and artist to Deezer for
-  // its tempo); and about the hub. `live` is the hub's live state, for the rooms.
+  // its tempo) and CONTRAST BOOST (this device's own: sharper cover art); and about the hub.
+  // `live` is the hub's live state, for the rooms.
   import { onMount } from 'svelte'
   import Key from '../kit/Key.svelte'
   import Panel from '../kit/Panel.svelte'
@@ -10,6 +11,7 @@
   import TapeLabel from '../kit/TapeLabel.svelte'
   import Toggle from '../kit/Toggle.svelte'
   import * as api from '../lib/api.js'
+  import { display } from '../lib/display.svelte.js'
   import { errorText, invalidFields, plural } from '../lib/format.js'
   import { trackMounted } from '../lib/mounted.js'
   import { toast } from '../lib/toast.svelte.js'
@@ -350,6 +352,20 @@
         </div>
       </Panel>
     {/if}
+    <!-- This device's own: there whether or not the hub's settings could be read. -->
+    <div class="setting-box">
+      <Panel>
+        <div class="module setting">
+          <Toggle
+            label="Contrast boost"
+            aria-describedby="boost-note"
+            checked={display.contrastBoost}
+            onchange={(on) => display.setContrastBoost(on)}
+          />
+          <p class="note" id="boost-note">Sharper cover art on this screen</p>
+        </div>
+      </Panel>
+    </div>
   </section>
 
   <section class="section">
@@ -545,6 +561,10 @@
     grid-gap: 8px;
     justify-content: start;
     margin-top: 16px;
+  }
+
+  .setting-box {
+    margin-top: 12px;
   }
 
   /* The switch, and what it does beside it. */

@@ -13,6 +13,7 @@ import {
   spectrumFrame,
   valueFrame,
 } from './frames.js'
+import { ART_CELLS } from './layout.js'
 
 /** `text` drawn alone into a fresh buffer the size of `buf`, as a picture of the same box. */
 function textPicture(buf, text, x, y, box, opts = {}) {
@@ -41,7 +42,7 @@ describe('glyphArt', () => {
     const note = glyphArt('note')
     const radio = glyphArt('radio')
     for (const art of [note, radio]) {
-      expect(art).toHaveLength(1024)
+      expect(art).toHaveLength(ART_CELLS * ART_CELLS) // the art cells, a dot each
       expect(new Set(art)).toEqual(new Set([0, 1]))
       const n = art.reduce((s, v) => s + v, 0)
       expect(n).toBeGreaterThan(60)

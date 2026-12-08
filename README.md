@@ -131,7 +131,9 @@ device remembers its choice:
 
 - **Now playing** (above): the cover art in finer dots, four to each of the display's own and in
   five brightnesses (a note or a radio when there's none), the rooms, the title, artist and album,
-  scrolling when they don't fit, and the time with a progress bar.
+  scrolling when they don't fit, and the time with a progress bar. **Settings › Display ›
+  CONTRAST BOOST** (on by default, kept by each device) darkens the art's middle tones so covers
+  stand out more.
 - **Spectrum** (below): bars that pulse on the song's beat. They stop when it pauses, drop at a new
   song and scale with the group's volume.
 - **Clock:** the time and the date.

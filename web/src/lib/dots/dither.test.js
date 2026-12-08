@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'vitest'
-import { BAYER4, autoContrast, ditherBayer, ditherLevels, lumaFromRGBA } from './dither.js'
+import {
+  BAYER4,
+  applyGamma,
+  autoContrast,
+  ditherBayer,
+  ditherLevels,
+  lumaFromRGBA,
+} from './dither.js'
 
 /** RGBA pixels, size × size, all one colour. */
 function solid(r, g, b, size = 32) {
@@ -172,5 +179,32 @@ describe('autoContrast: the 2nd to 98th percentile stretched to 0–1', () => {
     const luma = Float32Array.from([0.4, 0.6, 0.5, 0.45])
     autoContrast(luma)
     expect([...luma]).toEqual([...Float32Array.from([0.4, 0.6, 0.5, 0.45])])
+  })
+})
+
+describe('applyGamma: luminance to the power g, darkening the middle tones', () => {
+  test('0 and 1 stay; between them falls by the power', () => {
+    const out = applyGamma(Float32Array.from([0, 0.25, 0.5, 1]), 1.8)
+    expect(out).toBeInstanceOf(Float32Array)
+    expect(out[0]).toBe(0)
+    expect(out[1]).toBeCloseTo(0.25 ** 1.8)
+    expect(out[2]).toBeCloseTo(0.5 ** 1.8) // 0.287
+    expect(out[3]).toBe(1)
+  })
+
+  test('a copy: the input is not changed', () => {
+    const luma = Float32Array.from([0.5, 0.2])
+    const out = applyGamma(luma, 2)
+    expect(out).not.toBe(luma)
+    expect([...luma]).toEqual([...Float32Array.from([0.5, 0.2])])
+  })
+
+  test('out of range is clamped; NaN is dark', () => {
+    expect([...applyGamma(Float32Array.from([-0.5, 1.5, NaN]), 1.8)]).toEqual([0, 1, 0])
+  })
+
+  test('a gamma that is not a positive number leaves the picture as it is', () => {
+    const luma = Float32Array.from([0.25, 0.5])
+    for (const g of [1, 0, -2, NaN, undefined]) expect([...applyGamma(luma, g)]).toEqual([...luma])
   })
 })

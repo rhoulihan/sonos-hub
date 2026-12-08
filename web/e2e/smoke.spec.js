@@ -380,6 +380,27 @@ test.describe('errors', () => {
 test.describe('the display', () => {
   const display = (page) => page.locator('.display')
   const nav = (page) => page.getByRole('navigation')
+  /**
+   * The art cells (as wide as the display is tall) as painted: `sun` over `sea`, the sunrise's
+   * bright middle over its dark lower left (where the note glyph, shown until the art has
+   * loaded, has its note head), and `sum`, all their pixels added up.
+   */
+  const artCells = (page) =>
+    page.locator('.display canvas').evaluate((canvas) => {
+      const ctx = canvas.getContext('2d')
+      const side = canvas.height
+      const mean = (u0, v0, u1, v1) => {
+        const box = [u0 * side, v0 * side, (u1 - u0) * side, (v1 - v0) * side].map(Math.round)
+        const { data } = ctx.getImageData(...box)
+        let sum = 0
+        for (let i = 1; i < data.length; i += 4) sum += data[i] // green: amber's brightness
+        return sum / (data.length / 4)
+      }
+      const sun = mean(0.4, 0.42, 0.6, 0.5)
+      const sea = mean(0.05, 0.8, 0.25, 0.95)
+      const sum = ctx.getImageData(0, 0, side, side).data.reduce((total, v) => total + v, 0)
+      return { sunOverSea: sun / Math.max(1, sea), sum }
+    })
 
   test('DISP cycles now playing, spectrum and clock on a group; this device keeps the choice', async ({
     page,
@@ -491,23 +512,27 @@ test.describe('the display', () => {
     const patio = await hub.room('Patio')
     await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
     await expect(display(page)).toHaveAttribute('data-layer', 'group')
-    // The art cells are as wide as the display is tall. The sunrise is bright where its sun is
-    // and dark in its lower left, where the sea is (and where the note glyph, shown until the
-    // art has loaded, has its note head).
-    const contrast = () =>
-      page.locator('.display canvas').evaluate((canvas) => {
-        const ctx = canvas.getContext('2d')
-        const side = canvas.height
-        const mean = (u0, v0, u1, v1) => {
-          const box = [u0 * side, v0 * side, (u1 - u0) * side, (v1 - v0) * side].map(Math.round)
-          const { data } = ctx.getImageData(...box)
-          let sum = 0
-          for (let i = 1; i < data.length; i += 4) sum += data[i] // green: amber's brightness
-          return sum / (data.length / 4)
-        }
-        return mean(0.4, 0.42, 0.6, 0.5) / Math.max(1, mean(0.05, 0.8, 0.25, 0.95))
-      })
-    await expect.poll(contrast).toBeGreaterThan(3)
+    await expect.poll(async () => (await artCells(page)).sunOverSea).toBeGreaterThan(3)
+  })
+
+  test("CONTRAST BOOST redraws this screen's art at once, and this device keeps it", async ({
+    page,
+    hub,
+  }) => {
+    const patio = await hub.room('Patio')
+    await hub.request('POST', `/api/groups/${patio.uuid}/favorite`, { id: 'FV:2/1' })
+    await expect.poll(async () => (await artCells(page)).sunOverSea).toBeGreaterThan(3)
+    await button(nav(page), 'Setup').click()
+    const boost = page.getByRole('switch', { name: 'Contrast boost' })
+    await expect(boost).toBeChecked() // on unless this device turned it off
+    await expect(boost).toHaveAccessibleDescription('Sharper cover art on this screen')
+    const boosted = (await artCells(page)).sum
+    await boost.click()
+    await expect(boost).not.toBeChecked()
+    // Off: the middle tones are brighter, so more light in the art cells.
+    await expect.poll(async () => (await artCells(page)).sum).toBeGreaterThan(boosted)
+    await page.reload()
+    await expect(page.getByRole('switch', { name: 'Contrast boost' })).not.toBeChecked()
   })
 
   test("a strip's group sheet puts its group on the display: its select LED lights", async ({

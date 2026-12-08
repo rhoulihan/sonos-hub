@@ -69,3 +69,18 @@ export function autoContrast(luma) {
   for (let i = 0; i < n; i++) out[i] = Math.min(Math.max((luma[i] - lo) / span, 0), 1)
   return out
 }
+
+/**
+ * Each luminance to the power `g`, clamped to 0–1 (NaN is dark): g > 1 darkens the middle tones
+ * and leaves black and white, so dark covers stand out from their background. A copy; a `g` that
+ * is not a positive number leaves the picture as it is.
+ */
+export function applyGamma(luma, g) {
+  const out = Float32Array.from(luma)
+  if (!(g > 0)) return out
+  for (let i = 0; i < out.length; i++) {
+    const v = out[i]
+    out[i] = v > 0 ? Math.min(v, 1) ** g : 0 // NaN > 0 is false
+  }
+  return out
+}

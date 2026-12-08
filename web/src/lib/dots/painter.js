@@ -6,15 +6,12 @@
  * picture and size, then copied whole into each frame. The painter paints only when some dot's
  * level or the art changed. A canvas with no 2D context (jsdom) is never painted.
  */
+import { ART_CELLS, ART_DOTS } from './layout.js'
 
 /** The display is 32 dots tall. */
 export const DOT_ROWS = 32
 /** Brightness levels a lit dot can show. */
 export const LEVELS = 5
-/** The art's cells: columns and rows 0 to ART_CELLS − 1. */
-export const ART_CELLS = 32
-/** The art's side in dots: two to a cell. */
-export const ART_DOTS = 2 * ART_CELLS
 
 /** Each level's opacity (level 0 is dark). */
 const LEVEL_ALPHA = [0, 0.3, 0.46, 0.62, 0.8, 1]
@@ -57,10 +54,11 @@ export function createPainter(canvas, { color = '#ffb22e', well = '#050302' } = 
   let shownArt = null // the art painted last
   let next = null
   // The art layer, made on the first art after a resize: its sprites and dark dots at half the
-  // pitch, and the layer itself, holding `layerArt`.
+  // pitch, and the layer itself (and its context), holding `layerArt`.
   let fineSprites = null
   let fineBase = null
   let layer = null
+  let layerCtx = null
   let layerArt = null
 
   /** A canvas w × h device px. */
@@ -109,19 +107,21 @@ export function createPainter(canvas, { color = '#ffb22e', well = '#050302' } = 
 
   /**
    * The art layer holding `art`: the art cells' well with ART_DOTS × ART_DOTS dark dots, and a
-   * sprite on each lit one, all at half the pitch. Drawn again only for another picture or size.
+   * sprite on each lit one, all at half the pitch; whole device px, rounded up, so it covers the
+   * cells. Drawn again only for another picture or size.
    * Sprites go where they fall, unrounded: at a pitch of 2–4 device px, rounding would bunch them.
    */
   function artLayer(art) {
     if (art === layerArt) return layer
     const fine = pitch / 2
     if (!layer) {
-      const side = Math.floor(pitch * ART_CELLS)
+      const side = Math.ceil(pitch * ART_CELLS)
       fineSprites = LEVEL_ALPHA.map((_, k) => (k ? sprite(k, fine) : null))
       fineBase = darkDots(side, side, ART_DOTS, ART_DOTS, fine)
       layer = offscreen(side, side)
+      layerCtx = layer.getContext('2d')
     }
-    const l = layer.getContext('2d')
+    const l = layerCtx
     if (!l) return layer
     l.drawImage(fineBase, 0, 0)
     for (let i = 0; i < art.length; i++) {
@@ -162,7 +162,7 @@ export function createPainter(canvas, { color = '#ffb22e', well = '#050302' } = 
       canvas.style.height = `${h / dpr}px`
       shown = null
       next = new Uint8Array(cols * DOT_ROWS)
-      layer = layerArt = fineSprites = fineBase = null // made again for the new pitch
+      layer = layerCtx = layerArt = fineSprites = fineBase = null // made again for the new pitch
       if (!ctx) return
       sprites = LEVEL_ALPHA.map((_, k) => (k ? sprite(k, pitch) : null))
       base = darkDots(w, h, cols, DOT_ROWS, pitch)

@@ -20,14 +20,14 @@
   // by its turn in the rotation. Errors go to a role="alert" region. The canvas repaints at most
   // 20 times a second (10 on the TV), only when its dots change, never while the page is hidden,
   // and with still frames under prefers-reduced-motion. Now playing's cover art is the painter's
-  // own layer, at double density, drawn again only for another picture or size.
+  // own layer, at double density, drawn again only for another picture, size or contrast boost.
   import { onMount, untrack } from 'svelte'
   import Key from '../kit/Key.svelte'
   import Panel from '../kit/Panel.svelte'
   import Rack from '../kit/Rack.svelte'
   import { tapBeat } from '../lib/api.js'
   import { display, layer as layerOf } from '../lib/display.svelte.js'
-  import { createArtCache, loadArt } from '../lib/dots/art.js'
+  import { artLevels, createArtCache, loadArt } from '../lib/dots/art.js'
   import { hubTime, tapTempo, tapTimeMs, trackPosition } from '../lib/dots/beat.js'
   import { clear, createBuffer } from '../lib/dots/buffer.js'
   import {
@@ -216,7 +216,9 @@
     } else if (display.mode === 'clock') {
       clockFrame(buf, clockDate(now), t)
     } else {
-      cover = art.get(track?.art_url) ?? null // the glyph until it loads, and if it fails
+      // The glyph until the art loads, and if it fails. Its levels follow this device's contrast
+      // boost: a flip dithers it again (once) and the painter draws the new levels.
+      cover = artLevels(art.get(track?.art_url), display.contrastBoost)
       nowPlayingFrame(
         buf,
         {

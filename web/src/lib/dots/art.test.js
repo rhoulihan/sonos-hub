@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { ART_SIZE, artLevels, artUrl, createArtCache } from './art.js'
+import { ART_GAMMA, artLevels, artLuma, artUrl, createArtCache } from './art.js'
+import { applyGamma, ditherLevels } from './dither.js'
+import { ART_DOTS } from './layout.js'
 
-const DOTS = new Uint8Array(4096).fill(4)
+const DOTS = new Float32Array(4096).fill(0.5) // what a load gives the cache: the picture's luma
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 test('art loads through the hub, which serves it same-origin for the canvas to read', () => {
@@ -13,14 +15,25 @@ test('art loads through the hub, which serves it same-origin for the canvas to r
   )
 })
 
-test("the hub's own art (a path, as FAKE mode's covers are) is already same-origin", () => {
+test("FAKE mode's covers are the hub's own: loaded as they are", () => {
   expect(artUrl('/api/fake-art/sunrise.png')).toBe('/api/fake-art/sunrise.png')
-  // Another host, however it is spelled, still goes through the hub (which refuses it).
-  expect(artUrl('//example.com/a.png')).toBe('/api/art?u=%2F%2Fexample.com%2Fa.png')
-  expect(artUrl('/\\example.com/a.png')).toBe('/api/art?u=%2F%5Cexample.com%2Fa.png')
+  expect(artUrl('/api/fake-art/record.png')).toBe('/api/fake-art/record.png')
 })
 
-describe('artLevels: the middle square, at 64 × 64, in five levels', () => {
+test('any other path, or another host however spelled, goes through /api/art as before', () => {
+  for (const url of [
+    '/api/state',
+    '/cover.png',
+    '/api/fake-art/../state',
+    '/api/fake-art/sunrise.png?x=1',
+    '//example.com/a.png',
+    '/\\example.com/a.png',
+  ]) {
+    expect(artUrl(url)).toBe(`/api/art?u=${encodeURIComponent(url)}`)
+  }
+})
+
+describe('artLuma: the middle square, at 64 × 64, stretched in contrast', () => {
   /**
    * A stand-in document whose canvases record drawImage and give a picture (a diagonal ramp, dim:
    * 30–110 of 255) to getImageData.
@@ -56,27 +69,26 @@ describe('artLevels: the middle square, at 64 × 64, in five levels', () => {
     return { doc, draws, contexts }
   }
 
-  test('a 128 × 128 source becomes 64 × 64 levels, smoothed in one step', () => {
+  test('a 128 × 128 source becomes 64 × 64, smoothed in one step', () => {
     const { doc, draws } = fakeDoc()
     const img = { naturalWidth: 128, naturalHeight: 128 }
-    const levels = artLevels(img, doc)
-    expect(ART_SIZE).toBe(64)
-    expect(levels).toBeInstanceOf(Uint8Array)
-    expect(levels).toHaveLength(64 * 64)
+    const luma = artLuma(img, doc)
+    expect(ART_DOTS).toBe(64)
+    expect(luma).toBeInstanceOf(Float32Array)
+    expect(luma).toHaveLength(64 * 64)
     expect(draws).toHaveLength(1)
     expect(draws[0].args).toEqual([img, 0, 0, 128, 128, 0, 0, 64, 64])
     expect(draws[0].ctx.imageSmoothingEnabled).toBe(true)
     expect(draws[0].ctx.imageSmoothingQuality).toBe('high')
-    // The dim ramp, stretched: every level from dark to full.
-    expect(new Set(levels)).toEqual(new Set([0, 1, 2, 3, 4]))
-    expect(levels[0]).toBe(0)
-    expect(levels[4095]).toBe(4)
+    // The dim ramp (30–110 of 255), stretched: dark to full.
+    expect(luma[0]).toBe(0)
+    expect(luma[4095]).toBe(1)
   })
 
   test('a larger source is cropped square and halved step by step to under twice 64', () => {
     const { doc, draws } = fakeDoc()
     const img = { naturalWidth: 640, naturalHeight: 480 }
-    expect(artLevels(img, doc)).toHaveLength(4096)
+    expect(artLuma(img, doc)).toHaveLength(4096)
     const steps = draws.map(({ ctx, args: [source, ...rest] }) => [
       source === img ? 'img' : source.width,
       ...rest,
@@ -92,7 +104,7 @@ describe('artLevels: the middle square, at 64 × 64, in five levels', () => {
 
   test('an odd side is halved rounding up', () => {
     const { doc, draws } = fakeDoc()
-    artLevels({ naturalWidth: 301, naturalHeight: 301 }, doc)
+    artLuma({ naturalWidth: 301, naturalHeight: 301 }, doc)
     expect(draws.map(({ args }) => args.slice(7))).toEqual([
       [151, 151],
       [76, 76],
@@ -100,13 +112,58 @@ describe('artLevels: the middle square, at 64 × 64, in five levels', () => {
     ])
   })
 
-  test('no canvas (jsdom), or an empty image: it throws, so the load fails; the glyph shows', () => {
+  test('no canvas (jsdom), or an empty image: it throws (the load fails: the glyph)', () => {
     const img = { naturalWidth: 128, naturalHeight: 128 }
-    expect(() => artLevels(img, fakeDoc({ context: false }).doc)).toThrow('no canvas')
-    expect(() => artLevels({ naturalWidth: 0, naturalHeight: 0 }, fakeDoc().doc)).toThrow()
+    expect(() => artLuma(img, fakeDoc({ context: false }).doc)).toThrow('no canvas')
+    expect(() => artLuma({ naturalWidth: 0, naturalHeight: 0 }, fakeDoc().doc)).toThrow()
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null) // jsdom's, unlogged
-    expect(() => artLevels(img, document)).toThrow('no canvas')
+    expect(() => artLuma(img, document)).toThrow('no canvas')
     vi.restoreAllMocks()
+  })
+})
+
+describe('artLevels: five levels, with or without the contrast boost', () => {
+  /** A diagonal ramp, 0 at the top left to 1 at the bottom right, as artLuma gives. */
+  function ramp() {
+    const luma = new Float32Array(64 * 64)
+    for (let i = 0; i < luma.length; i++) luma[i] = ((i % 64) + Math.floor(i / 64)) / 126
+    return luma
+  }
+  const sum = (a) => a.reduce((s, v) => s + v, 0)
+
+  test('every level 0–4 on a ramp, boost or not', () => {
+    for (const boost of [true, false]) {
+      const levels = artLevels(ramp(), boost)
+      expect(levels).toBeInstanceOf(Uint8Array)
+      expect(levels).toHaveLength(64 * 64)
+      expect(new Set(levels)).toEqual(new Set([0, 1, 2, 3, 4]))
+      expect(levels[0]).toBe(0)
+      expect(levels[4095]).toBe(4)
+    }
+  })
+
+  test('the boost is gamma 1.8 before dithering: middle tones darker, so more contrast', () => {
+    const luma = ramp()
+    expect(ART_GAMMA).toBe(1.8)
+    expect([...artLevels(luma, true)]).toEqual([...ditherLevels(applyGamma(luma, 1.8), 64, 5)])
+    expect([...artLevels(luma, false)]).toEqual([...ditherLevels(luma, 64, 5)])
+    expect([...artLevels(luma, true)]).not.toEqual([...artLevels(luma, false)])
+    expect(sum(artLevels(luma, true))).toBeLessThan(sum(artLevels(luma, false)))
+  })
+
+  test('worked out once a picture and boost: the same array, the painter keeps its layer', () => {
+    const luma = ramp()
+    const on = artLevels(luma, true)
+    const off = artLevels(luma, false)
+    expect(artLevels(luma, true)).toBe(on)
+    expect(artLevels(luma, false)).toBe(off)
+    expect(off).not.toBe(on)
+    expect(artLevels(ramp(), true)).not.toBe(on) // another picture
+  })
+
+  test('no picture: null', () => {
+    expect(artLevels(null, true)).toBe(null)
+    expect(artLevels(undefined, false)).toBe(null)
   })
 })
 

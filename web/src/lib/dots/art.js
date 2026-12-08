@@ -1,33 +1,37 @@
 /**
  * Cover art as dots for the display: the hub's same-origin pass-through (GET /api/art) lets a
- * canvas read the pixels, which are cropped square, smoothed down to 64 × 64, stretched in
- * contrast and ordered-dithered to five brightness levels. The painter draws them over the art's
- * 32 × 32 cells at double density.
+ * canvas read the pixels, which are cropped square, smoothed down to 64 × 64 and stretched in
+ * contrast (artLuma, kept in the cache), then ordered-dithered to five brightness levels, after a
+ * gamma when this device's contrast boost is on (artLevels). The painter draws them over the
+ * art's 32 × 32 cells at double density.
  */
-import { autoContrast, ditherLevels, lumaFromRGBA } from './dither.js'
+import { applyGamma, autoContrast, ditherLevels, lumaFromRGBA } from './dither.js'
+import { ART_DOTS } from './layout.js'
 
-/** The art's side in dots: two to each of its 32 cells on the display. */
-export const ART_SIZE = 64
 /** Brightness levels an art dot can show: 0 (dark) to 4. */
 export const ART_LEVELS = 5
+/** The contrast boost's gamma: middle tones darker, so a cover stands out from its background. */
+export const ART_GAMMA = 1.8
 /** How many pictures the cache keeps. */
 const KEEP = 32
 /** How long art that failed shows the glyph before it is tried again. */
 const RETRY_MS = 5 * 60 * 1000
 
-/**
- * Where the display loads the art at `url` from: through the hub, or as it is if it is a path on
- * the hub already (FAKE mode's covers). `//host` and `/\host` are other hosts, not paths.
- */
-export const artUrl = (url) =>
-  /^\/(?![/\\])/.test(url) ? url : `/api/art?u=${encodeURIComponent(url)}`
+/** FAKE mode's covers, which the hub draws itself: /api/fake-art/<name>.png. */
+const FAKE_ART = /^\/api\/fake-art\/[a-z]+\.png$/
 
 /**
- * A cache of art by URL, kept for the KEEP used last. get(url) is the art's levels (a Uint8Array
- * of 64 × 64, 0–4), null for no art or art that failed (the glyph shows), or undefined while it
- * loads. The first get of a URL starts its load. Art that failed is tried again by the first get
- * RETRY_MS after (the glyph stays while it loads); art that loaded is kept, the same array each
- * get, so the painter can tell it is the same picture.
+ * Where the display loads the art at `url` from: FAKE mode's covers as they are (already the
+ * hub's own), anything else through the hub's pass-through.
+ */
+export const artUrl = (url) => (FAKE_ART.test(url) ? url : `/api/art?u=${encodeURIComponent(url)}`)
+
+/**
+ * A cache of art by URL, kept for the KEEP used last. get(url) is what `load` gave (the art's
+ * luma, from artLuma), null for no art or art that failed (the glyph shows), or undefined while
+ * it loads. The first get of a URL starts its load. Art that failed is tried again by the first
+ * get RETRY_MS after (the glyph stays while it loads); art that loaded is kept, the same array
+ * each get, so its levels are worked out once (artLevels).
  */
 export function createArtCache({ load, max = KEEP }) {
   const kept = new Map()
@@ -75,15 +79,15 @@ export function createArtCache({ load, max = KEEP }) {
 }
 
 /**
- * Load the art at `url` (through the hub) as levels: resolves to 64 × 64 levels (artLevels), or
- * rejects if it can't be had (the hub gives up on a slow speaker after 5 s).
+ * Load the art at `url` (through the hub): resolves to its 64 × 64 luma (artLuma), or rejects if
+ * it can't be had (the hub gives up on a slow speaker after 5 s).
  */
 export function loadArt(url, doc = document) {
   return new Promise((resolve, reject) => {
     const img = new Image()
     img.onload = () => {
       try {
-        resolve(artLevels(img, doc))
+        resolve(artLuma(img, doc))
       } catch (error) {
         reject(error)
       }
@@ -94,25 +98,42 @@ export function loadArt(url, doc = document) {
 }
 
 /**
- * The middle square of `img` as ART_SIZE × ART_SIZE levels, 0 to ART_LEVELS − 1. It is scaled
- * down with high-quality smoothing, halving while it is more than twice the size (one big step
- * would skip most of its pixels), then its luminance is stretched (autoContrast) and dithered.
- * Throws with no 2D canvas or an empty image.
+ * The middle square of `img` as ART_DOTS × ART_DOTS luminance, 0–1, stretched (autoContrast). It
+ * is scaled down with high-quality smoothing, halving while it is more than twice the size (one
+ * big step would skip most of its pixels). Throws with no 2D canvas or an empty image.
  */
-export function artLevels(img, doc = document) {
+export function artLuma(img, doc = document) {
   const w = img.naturalWidth
   const h = img.naturalHeight
   let side = Math.min(w, h)
   if (!side) throw new Error('empty image')
   let from = { source: img, x: (w - side) / 2, y: (h - side) / 2 }
-  while (side > 2 * ART_SIZE) {
+  while (side > 2 * ART_DOTS) {
     const half = Math.ceil(side / 2)
     from = { source: scaled(doc, from, side, half).canvas, x: 0, y: 0 }
     side = half
   }
-  const ctx = scaled(doc, from, side, ART_SIZE)
-  const { data } = ctx.getImageData(0, 0, ART_SIZE, ART_SIZE)
-  return ditherLevels(autoContrast(lumaFromRGBA(data, ART_SIZE)), ART_SIZE, ART_LEVELS)
+  const ctx = scaled(doc, from, side, ART_DOTS)
+  const { data } = ctx.getImageData(0, 0, ART_DOTS, ART_DOTS)
+  return autoContrast(lumaFromRGBA(data, ART_DOTS))
+}
+
+// Each picture's levels, [boost off, boost on], worked out the first time they are asked for.
+const levelsOf = new WeakMap()
+
+/**
+ * The art's levels (ART_DOTS × ART_DOTS, 0 to ART_LEVELS − 1) for `luma` (artLuma's), dithered
+ * after a gamma of ART_GAMMA with the contrast `boost`, as they are without. The same array each
+ * time for one picture and boost, so the painter keeps its layer and a flip of the boost costs
+ * one dither. Null for no picture.
+ */
+export function artLevels(luma, boost) {
+  if (!luma) return null
+  let both = levelsOf.get(luma)
+  if (!both) levelsOf.set(luma, (both = [null, null]))
+  const k = boost ? 1 : 0
+  both[k] ??= ditherLevels(boost ? applyGamma(luma, ART_GAMMA) : luma, ART_DOTS, ART_LEVELS)
+  return both[k]
 }
 
 /** The square `side` at (from.x, from.y) of from.source, smoothed onto a new canvas `to` square. */

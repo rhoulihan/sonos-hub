@@ -4,6 +4,7 @@ import { fakeLive } from '../../test/fake-live.svelte.js'
 import { deferred, home } from '../../test/home.js'
 import * as api from '../lib/api.js'
 import { ApiError } from '../lib/api.js'
+import { BOOST_KEY, display } from '../lib/display.svelte.js'
 import { toast as appToast } from '../lib/toast.svelte.js'
 import Settings from './Settings.svelte'
 
@@ -56,7 +57,13 @@ const text = (element) => element.textContent.replace(/\s+/g, ' ').trim()
 /** The section headed `name`. */
 const section = (name) =>
   [...target.querySelectorAll('section > h2')].find((h) => text(h) === name).closest('section')
-const tempo = () => section('Display').querySelector('[role="switch"]')
+/** The Display section's switch whose printed name is `name`, or null. */
+const switchNamed = (name) =>
+  [...section('Display').querySelectorAll('[role="switch"]')].find(
+    (s) => text(s.querySelector('.name')) === name,
+  ) ?? null
+const tempo = () => switchNamed('Tempo lookup')
+const boost = () => switchNamed('Contrast boost')
 const toast = () => appToast.text // App.svelte shows it
 
 function click(element) {
@@ -74,6 +81,8 @@ beforeEach(() => {
   target = document.createElement('div')
   document.body.append(target)
   appToast.clear()
+  localStorage.clear()
+  display.reset()
   api.discover.mockReset()
   api.getStations.mockReset().mockResolvedValue([EXAMPLE, TEST])
   api.addStation.mockReset().mockImplementation(async (s) => ({ id: 3, ...s }))
@@ -100,6 +109,7 @@ function leave() {
 afterEach(() => {
   if (component) unmount(component)
   target.remove()
+  display.reset()
   vi.restoreAllMocks()
 })
 
@@ -171,6 +181,40 @@ describe('the display: TEMPO LOOKUP', () => {
     click(button('Try again'))
     await settle()
     expect(tempo().getAttribute('aria-checked')).toBe('true')
+  })
+})
+
+describe('the display: CONTRAST BOOST, per device', () => {
+  test('a switch, on by default, with what it does', async () => {
+    await render()
+    expect(boost().getAttribute('aria-checked')).toBe('true')
+    const note = target.querySelector(`#${boost().getAttribute('aria-describedby')}`)
+    expect(text(note)).toBe('Sharper cover art on this screen')
+  })
+
+  test('a flip changes this screen at once, remembered here; the hub is not asked', async () => {
+    await render()
+    click(boost())
+    expect(boost().getAttribute('aria-checked')).toBe('false')
+    expect(display.contrastBoost).toBe(false)
+    expect(localStorage.getItem(BOOST_KEY)).toBe('off')
+    click(boost())
+    expect(display.contrastBoost).toBe(true)
+    expect(localStorage.getItem(BOOST_KEY)).toBe('on')
+    expect(api.patchSettings).not.toHaveBeenCalled()
+  })
+
+  test('off on this device: off here', async () => {
+    display.setContrastBoost(false)
+    await render()
+    expect(boost().getAttribute('aria-checked')).toBe('false')
+  })
+
+  test("there even while the hub's settings can't be read", async () => {
+    api.getSettings.mockRejectedValueOnce(new ApiError(0, 'network'))
+    await render()
+    expect(tempo()).toBeNull()
+    expect(boost()).not.toBeNull()
   })
 })
 

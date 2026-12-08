@@ -1,7 +1,8 @@
 /**
  * What the display (Display.svelte) is asked to show besides messages (lib/toast.svelte.js) and
  * the group it follows (lib/focus.js): a screen's context lines, a knob's readout, a one-field
- * form, and its mode while a group is shown. Any screen may set them.
+ * form, its mode while a group is shown, and this device's contrast boost for cover art. Any
+ * screen may set them.
  */
 import { errorText } from './format.js'
 import { toast } from './toast.svelte.js'
@@ -10,6 +11,8 @@ import { toast } from './toast.svelte.js'
 export const MODES = Object.freeze(['now', 'spectrum', 'clock'])
 /** Where this device remembers the mode. */
 export const MODE_KEY = 'sh1400.displayMode'
+/** Where this device remembers its contrast boost: 'on' or 'off'. */
+export const BOOST_KEY = 'sh1400.contrastBoost'
 /** How long a readout stays after the last showValue. */
 export const VALUE_MS = 1500
 
@@ -37,6 +40,15 @@ function storedMode() {
   }
 }
 
+/** The remembered contrast boost: on unless this device turned it off (storage that throws: on). */
+function storedBoost() {
+  try {
+    return localStorage.getItem(BOOST_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
 // Raw: each is replaced whole, never changed in place, and a form is known by its identity.
 let context = $state.raw(null)
 let value = $state.raw(null)
@@ -46,6 +58,7 @@ let refusal = $state.raw(null) // {form, text}: why the open form's save was ref
 let focusRequest = $state(0)
 let busyForm = $state.raw(null) // the form whose save is under way
 let mode = $state(storedMode())
+let contrastBoost = $state(storedBoost())
 
 export const display = {
   /** Up to three lines a screen gives (Music: source and rooms; Queue: track counts), or null. */
@@ -179,7 +192,25 @@ export const display = {
     }
   },
 
-  /** Back to the start: nothing set, mode 'now' (between tests). */
+  /**
+   * Whether cover art gets the contrast boost (art.js artLevels: a gamma before dithering, so it
+   * stands out more): on unless this device turned it off. Per device, so the TV and a phone may
+   * differ.
+   */
+  get contrastBoost() {
+    return contrastBoost
+  },
+  /** Turn the contrast boost on or off, remembered on this device. */
+  setContrastBoost(on) {
+    contrastBoost = Boolean(on)
+    try {
+      localStorage.setItem(BOOST_KEY, contrastBoost ? 'on' : 'off')
+    } catch {
+      // private mode or storage full: it holds until the page reloads
+    }
+  },
+
+  /** Back to the start: nothing set, mode 'now', the contrast boost on (between tests). */
   reset() {
     context = null
     value = null
@@ -189,6 +220,7 @@ export const display = {
     focusRequest = 0
     busyForm = null
     mode = 'now'
+    contrastBoost = true
   },
 }
 
