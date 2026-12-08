@@ -5,7 +5,8 @@ import { reactive } from '../../test/reactive.svelte.js'
 import { prefs } from '../lib/prefs.svelte.js'
 import Fader from './Fader.svelte'
 import Icon from './Icon.svelte'
-import { ICONS } from './icons.js'
+import { ADAPTED, DRAWN, ICONS } from './icons.js'
+import iconsLicence from './icons.LICENSE?raw'
 import Key from './Key.svelte'
 import keySource from './Key.svelte?raw'
 import Knob from './Knob.svelte'
@@ -252,6 +253,23 @@ describe('Icon', () => {
     }
   })
 
+  test('each symbol says where it comes from: adapted from Lucide or Feather, or drawn here', () => {
+    for (const name of Object.keys(ICONS)) {
+      expect(name in ADAPTED !== DRAWN.includes(name), name).toBe(true) // one or the other
+    }
+    expect(Object.keys(ADAPTED).filter((name) => !(name in ICONS))).toEqual([])
+    expect(DRAWN.filter((name) => !(name in ICONS))).toEqual([])
+    for (const source of Object.values(ADAPTED)) expect(source).toMatch(/^[a-z0-9-]+$/)
+  })
+
+  test("Lucide's licence beside them, its Feather notice included", () => {
+    expect(iconsLicence).toMatch(
+      /^ISC License\n\nCopyright \(c\) \d{4} Lucide Icons and Contributors/,
+    )
+    expect(iconsLicence).toContain('The following Lucide icons are derived from the Feather project')
+    expect(iconsLicence).toContain('Copyright (c) 2013-present Cole Bemis')
+  })
+
   test("'busy' turns, as the spinners do: a request under way (LOAD MORE, CONNECT)", () => {
     render(Icon, { name: 'busy' })
     expect(target.querySelector('svg').classList.contains('spin')).toBe(true)
@@ -269,6 +287,14 @@ describe('Icon', () => {
 describe('Key: ICON KEYS', () => {
   const button = () => target.querySelector('button')
   const legend = () => button().querySelector('.legend')
+  /** Its accessible name: its aria-label, else its text, leaving out what is hidden from all
+   * (the hidden attribute) or from screen readers (aria-hidden). */
+  const named = (key) => {
+    if (key.hasAttribute('aria-label')) return key.getAttribute('aria-label')
+    const spoken = key.cloneNode(true)
+    for (const gone of spoken.querySelectorAll('[hidden], [aria-hidden="true"]')) gone.remove()
+    return spoken.textContent
+  }
 
   test('off (the default): the words, as ever, even with an icon given', () => {
     render(Key, { icon: 'mute', led: 'red', children: snippet('<span>Mute</span>') })
@@ -286,13 +312,25 @@ describe('Key: ICON KEYS', () => {
     expect(svg).not.toBeNull()
     expect([...svg.querySelectorAll('path')].map((p) => p.getAttribute('d'))).toEqual(ICONS.mute)
     expect(legend().textContent).toBe('') // nothing to read on the key's face
-    expect(button().getAttribute('aria-label')).toBe('Mute')
+    expect(named(button())).toBe('Mute')
     expect(button().title).toBe('Mute')
-    // The words stay in the key, unseen and unspoken (its aria-label speaks them).
-    const words = button().querySelector('[hidden]')
+    // The words stay in the key, unseen but read out (visually hidden): they name it.
+    const words = button().querySelector('.words')
     expect(words.textContent).toBe('Mute')
+    expect(words.hasAttribute('hidden')).toBe(false)
+    expect(button().hasAttribute('aria-label')).toBe(false)
     expect(words.contains(svg)).toBe(false)
+    const at = keySource.indexOf('  .words {')
+    expect(keySource.slice(at, keySource.indexOf('}', at))).toMatch(/clip: rect\(0 0 0 0\);/)
     expect(button().querySelector('.led')).not.toBeNull() // the LED as before
+  })
+
+  test('on: its name is there from the first render, before any effect has run', () => {
+    prefs.setIconKeys(true)
+    const props = { icon: 'mute', children: snippet('<span>Mute</span>') }
+    component = mount(Key, { target, props })
+    // No flushSync: what the render alone gives.
+    expect(named(button())).toBe('Mute')
   })
 
   test('on: a label given is the name and the hover text; a title given stays the title', () => {
@@ -302,7 +340,7 @@ describe('Key: ICON KEYS', () => {
       label: 'Shuffle',
       children: snippet('<span>Shuf</span>'),
     })
-    expect(button().getAttribute('aria-label')).toBe('Shuffle')
+    expect(named(button())).toBe('Shuffle')
     expect(button().title).toBe('Shuffle')
     unmount(component)
     render(Key, {
@@ -311,7 +349,7 @@ describe('Key: ICON KEYS', () => {
       title: 'Display: Clock',
       children: snippet('<span>Disp</span>'),
     })
-    expect(button().getAttribute('aria-label')).toBe('Display mode')
+    expect(named(button())).toBe('Display mode')
     expect(button().title).toBe('Display: Clock')
   })
 
@@ -328,7 +366,7 @@ describe('Key: ICON KEYS', () => {
     render(Key, { href: '#/queue/LR', icon: 'queue', children: snippet('<span>Queue</span>') })
     const link = target.querySelector('a')
     expect(link.querySelector('.legend svg')).not.toBeNull()
-    expect(link.getAttribute('aria-label')).toBe('Queue')
+    expect(named(link)).toBe('Queue')
     expect(link.title).toBe('Queue')
   })
 
@@ -338,7 +376,7 @@ describe('Key: ICON KEYS', () => {
     prefs.setIconKeys(true)
     flushSync()
     expect(legend().querySelector('svg')).not.toBeNull()
-    expect(button().getAttribute('aria-label')).toBe('Mute')
+    expect(named(button())).toBe('Mute')
     prefs.setIconKeys(false)
     flushSync()
     expect(button().querySelector('svg')).toBeNull()
@@ -347,14 +385,14 @@ describe('Key: ICON KEYS', () => {
     expect(button().hasAttribute('title')).toBe(false)
   })
 
-  test('words that change (RECONNECT for CONNECT): its name follows', async () => {
+  test('words that change (RECONNECT for CONNECT): its name follows, and its hover text', async () => {
     prefs.setIconKeys(true)
     render(Key, { icon: 'connect', children: snippet('<span>Connect</span>') })
-    expect(button().getAttribute('aria-label')).toBe('Connect')
-    button().querySelector('[hidden] span').firstChild.nodeValue = 'Reconnect' // as Svelte does
+    expect(named(button())).toBe('Connect')
+    button().querySelector('.words span').firstChild.nodeValue = 'Reconnect' // as Svelte does
+    expect(named(button())).toBe('Reconnect') // at once: the words name the key
     await Promise.resolve() // the mutation is noticed
     flushSync()
-    expect(button().getAttribute('aria-label')).toBe('Reconnect')
     expect(button().title).toBe('Reconnect')
   })
 
@@ -368,15 +406,23 @@ describe('Key: ICON KEYS', () => {
     expect(ds).toEqual(ICONS['repeat-one'])
   })
 
-  test('under an LED, the symbol sits 2 px low: in a 44 px key the lamp stays clear of it', () => {
+  test('every symbol is centred, LED or none, so a row lines up; an LED goes up into its corner', () => {
     prefs.setIconKeys(true)
     render(Key, { icon: 'music', led: 'amber', children: snippet('<span>Music</span>') })
-    expect(legend().classList.contains('low')).toBe(true)
-    unmount(component)
-    render(Key, { icon: 'display', children: snippet('<span>Disp</span>') })
     expect(legend().classList.contains('low')).toBe(false)
-    const at = keySource.indexOf('  .legend.low {')
-    expect(keySource.slice(at, keySource.indexOf('}', at))).toMatch(/padding-top: 4px;/)
+    expect(button().querySelector('.lamp').classList.contains('corner')).toBe(true)
+    unmount(component)
+    prefs.setIconKeys(false)
+    render(Key, { icon: 'music', led: 'amber', children: snippet('<span>Music</span>') })
+    expect(button().querySelector('.lamp').classList.contains('corner')).toBe(false) // words
+    const rule = (selector) => {
+      const at = keySource.indexOf(`  ${selector} {`)
+      return at < 0 ? '' : keySource.slice(at, keySource.indexOf('}', at))
+    }
+    expect(rule('.legend.low')).toBe('') // no symbol sits low
+    // 3 to 9 px down: 2 px above a symbol drawn from 11 px down in a 44 px key.
+    expect(rule('.lamp.corner')).toMatch(/top: 3px;/)
+    expect(rule('.lamp.corner')).toMatch(/right: 4px;/)
   })
 
   test('room for the symbol in a 44 px key: an icon key is padded less', () => {

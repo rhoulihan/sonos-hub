@@ -90,10 +90,15 @@ test.describe('the console and the phone', () => {
       const well = display.querySelector('.panel').getBoundingClientRect()
       const keys = [...display.querySelectorAll('button')].map((key) => {
         const { x, y, width, height, right } = key.getBoundingClientRect()
+        // What shows: the legend (words or a symbol) and the LED; not an icon key's unseen words.
         const ink = document.createRange()
-        ink.selectNodeContents(key)
-        const inked = ink.getBoundingClientRect()
-        const margin = Math.min(inked.left - x, right - inked.right)
+        ink.selectNodeContents(key.querySelector('.legend'))
+        const parts = [ink.getBoundingClientRect()]
+        const lamp = key.querySelector('.lamp')
+        if (lamp) parts.push(lamp.getBoundingClientRect())
+        const left = Math.min(...parts.map((r) => r.left))
+        const inkRight = Math.max(...parts.map((r) => r.right))
+        const margin = Math.min(left - x, right - inkRight)
         return { name: key.textContent.trim(), x, y, width, height, margin }
       })
       return { well: { x: well.x, right: well.right, bottom: well.bottom }, keys }
@@ -193,11 +198,12 @@ test.describe('the console and the phone', () => {
     await button(page.getByRole('navigation'), 'Rooms').click()
     await expect(page.getByRole('article')).not.toHaveCount(0)
 
-    /** The display's keys: each a symbol, no words on show, its name and hover text the words. */
+    /** The display's keys: each a symbol, no words on show, its name and hover text the words
+     * (an icon key keeps its words, visually hidden: they name it). */
     const symbols = () =>
       page.locator('.display .keys .key').evaluateAll((keys) =>
         keys.map((key) => ({
-          name: key.getAttribute('aria-label'),
+          name: key.getAttribute('aria-label') ?? key.textContent.trim(),
           title: key.title,
           symbol: Boolean(key.querySelector('.legend svg')),
           words: key.querySelector('.legend').innerText.trim(),
@@ -210,11 +216,19 @@ test.describe('the console and the phone', () => {
       await oneRow(page) // one line, 44 px keys or more, each symbol inside its key
       const keys = await symbols()
       expect(keys.map((key) => key.name)).toEqual(NAMES)
+      for (const name of NAMES) {
+        await expect(button(page.locator('.display .keys'), name), name).toHaveCount(1) // as spoken
+      }
       for (const key of keys) {
         expect(key.symbol, key.name).toBe(true)
         expect(key.words, key.name).toBe('')
         expect(key.title, key.name).not.toBe('')
       }
+      // One line of symbols: each at the same height, with an LED or without.
+      const tops = await page
+        .locator('.display .keys .legend svg')
+        .evaluateAll((svgs) => svgs.map((svg) => svg.getBoundingClientRect().top))
+      expect(new Set(tops).size, `symbol tops ${tops}`).toBe(1)
       // A strip's keys too: MUTE, the play modes, GROUP…, MUSIC, QUEUE and CONTROLS.
       const strip = card(page, 'Living Room')
       const keyed = (role, name) => strip.getByRole(role, { name, exact: true }).locator('.legend svg')
@@ -240,6 +254,13 @@ test.describe('the console and the phone', () => {
     ])
     await button(page.locator('.display'), 'Cancel').click()
 
+    // A tab of symbols still names its panel: Music's sources.
+    await button(page.getByRole('navigation'), 'Rooms').click()
+    await card(page, 'Living Room').getByRole('link', { name: 'Music', exact: true }).click()
+    await page.getByRole('tab', { name: 'Radio', exact: true }).click()
+    await expect(page.getByRole('tabpanel', { name: 'Radio', exact: true })).toBeVisible()
+
+    await button(page.getByRole('navigation'), 'Setup').click()
     await page.reload()
     await expect(page.getByRole('switch', { name: 'Icon keys' })).toBeChecked()
     await expect(button(page.getByRole('navigation'), 'Setup').locator('.legend svg')).toHaveCount(1)

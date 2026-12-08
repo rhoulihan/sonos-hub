@@ -19,9 +19,10 @@
   // (0.12em unless set), as the display's key row does on a phone.
   // `icon` (when given) names its symbol (icons.js), shown instead of the legend while this device
   // has ICON KEYS on (lib/prefs.svelte.js): a key whose legend is data (a room, a day) has none.
-  // The words stay in the key, hidden, and say what it is: its aria-label (unless `label` gives
-  // one) and its hover text (unless `title` does) are the label or the words, which it keeps
-  // reading as they change (CONNECT to RECONNECT).
+  // The words stay in the key, unseen but read out (visually hidden), so unless `label` names it
+  // they do, as words on its face would: from its first render, as they change (CONNECT to
+  // RECONNECT), and for whatever a key names (a tab names its panel). Its hover text (unless
+  // `title` gives one) is the label or the words, read as they change.
   import { prefs } from '../lib/prefs.svelte.js'
   import Icon from './Icon.svelte'
   import Led from './Led.svelte'
@@ -46,9 +47,8 @@
 
   const off = $derived(ariaDisabled === true || ariaDisabled === 'true')
   const iconic = $derived(Boolean(icon) && prefs.iconKeys)
-  let words = $state('') // the legend's words, while the symbol shows
-  const name = $derived(label ?? (iconic && words ? words : undefined))
-  const hover = $derived(title ?? (iconic ? name : undefined))
+  let words = $state('') // the legend's words, while the symbol shows: for the hover text
+  const hover = $derived(title ?? (iconic ? (label ?? (words || undefined)) : undefined))
 
   /** An attachment: keeps `words` the hidden legend's text, as it changes. */
   function read(node) {
@@ -61,11 +61,12 @@
 </script>
 
 <!-- No whitespace between the parts: the key's text is its legend alone. -->
-{#snippet face()}{#if iconic}<span class="legend" class:low={led}><Icon name={icon} /></span><span
-      hidden
+{#snippet face()}{#if iconic}<span class="legend"><Icon name={icon} /></span><span
+      class="words"
       {@attach read}>{@render children?.()}</span
-    >{:else}<span class="legend">{@render children?.()}</span>{/if}{#if led}<span class="lamp"
-      ><Led color={led} on={lit} /></span
+    >{:else}<span class="legend">{@render children?.()}</span>{/if}{#if led}<span
+      class="lamp"
+      class:corner={iconic}><Led color={led} on={lit} /></span
     >{/if}{/snippet}
 
 {#if href && !disabled}
@@ -78,7 +79,7 @@
     {href}
     aria-disabled={ariaDisabled}
     aria-current={current}
-    aria-label={name}
+    aria-label={label}
     {onclick}
     title={hover}>{@render face()}</a
   >
@@ -93,7 +94,7 @@
     aria-disabled={ariaDisabled}
     aria-pressed={pressed}
     aria-current={current}
-    aria-label={name}
+    aria-label={label}
     {disabled}
     {onclick}
     title={hover}>{@render face()}</button
@@ -179,9 +180,19 @@
     justify-content: center;
   }
 
-  /* A symbol under an LED sits 2 px low, so a key 44 px wide keeps the lamp clear of it. */
-  .legend.low {
-    padding-top: 4px;
+  /* An icon key's words: read out, not seen; at its middle, inside the symbol's box. */
+  .words {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
   }
 
   .lamp {
@@ -189,5 +200,13 @@
     top: 5px;
     right: 6px;
     line-height: 0;
+  }
+
+  /* Over a symbol, further into its corner. A symbol is centred, as in every key, so a row lines
+     up; in a key 44 px wide its drawing starts 11 px down, and the lamp (3 to 9 px down) stays
+     2 px above it. */
+  .lamp.corner {
+    top: 3px;
+    right: 4px;
   }
 </style>

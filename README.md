@@ -537,7 +537,10 @@ Built on [SoCo](https://github.com/SoCo/SoCo), [FastAPI](https://fastapi.tiangol
 [Deezer](https://www.deezer.com/)'s public API. The fonts
 [Barlow Condensed](https://fonts.google.com/specimen/Barlow+Condensed) and
 [VT323](https://fonts.google.com/specimen/VT323) are bundled under the SIL Open Font License (see
-`web/public/fonts`). Not affiliated with or endorsed by Sonos, Inc. or Deezer; "Sonos" is a trademark
-of Sonos, Inc.
+`web/public/fonts`). Most of the key symbols (ICON KEYS) are adapted from
+[Lucide](https://lucide.dev) icons (ISC License), some of them derived from
+[Feather](https://feathericons.com) (MIT License); see `web/src/kit/icons.js` and
+`web/src/kit/icons.LICENSE`. Not affiliated with or endorsed by Sonos, Inc. or Deezer; "Sonos" is
+a trademark of Sonos, Inc.
 
 [MIT](LICENSE)

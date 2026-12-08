@@ -123,9 +123,27 @@ async function settle() {
 
 const text = (element) => element.textContent.replace(/\s+/g, ' ').trim()
 const keys = (root = target) => [...root.querySelectorAll('button.key, a.key')]
-/** A key by its name: its aria-label, or the words on it. */
-const key = (name, root = target) =>
-  keys(root).find((k) => (k.getAttribute('aria-label') ?? text(k)) === name)
+/**
+ * A key's accessible name: its aria-label, else its text, leaving out what is hidden from all (the
+ * hidden attribute) or from screen readers (aria-hidden). An icon key's words are only visually
+ * hidden: they name it, from its first render.
+ */
+function nameOf(k) {
+  if (k.hasAttribute('aria-label')) return k.getAttribute('aria-label')
+  const spoken = k.cloneNode(true)
+  for (const gone of spoken.querySelectorAll('[hidden], [aria-hidden="true"]')) gone.remove()
+  return text(spoken)
+}
+
+/** Each tab panel is named by its tab: by the tab's words, symbol or not. */
+function panelNames() {
+  return [...target.querySelectorAll('[role="tabpanel"]')].map((panel) =>
+    nameOf(document.getElementById(panel.getAttribute('aria-labelledby'))),
+  )
+}
+
+/** A key by its name. */
+const key = (name, root = target) => keys(root).find((k) => nameOf(k) === name)
 
 async function press(name) {
   const found = key(name)
@@ -143,18 +161,18 @@ function wordy() {
       const words = text(legend)
       return /[A-Za-z]/.test(words) && !isData(words) // '⋯' is no words
     })
-    .map((k) => k.getAttribute('aria-label') ?? text(k))
+    .map(nameOf)
 }
 
-/** Each key has a name to say: its aria-label, or the words on its face. */
+/** Each key has a name to say, from its first render. */
 function nameless() {
-  return keys().filter((k) => !(k.getAttribute('aria-label') || text(k.querySelector('.legend'))))
+  return keys().filter((k) => !nameOf(k))
 }
 
 /** The display's key row: each key's name and the symbol it shows ('' for words). */
 function displayRow() {
   return keys(target.querySelector('.display .keys')).map((k) => [
-    k.getAttribute('aria-label'),
+    nameOf(k),
     k.querySelector('.legend svg') ? symbol(k) : '',
   ])
 }
@@ -262,13 +280,16 @@ describe("the owner's ask: every key under the display shows a symbol", () => {
     prefs.setIconKeys(false)
     flushSync()
     expect(displayRow()).toEqual([
-      [null, ''],
-      [null, ''],
-      [null, ''],
-      [null, ''],
+      ['Rooms', ''],
+      ['Music', ''],
+      ['Queue', ''],
+      ['Setup', ''],
       ['Display mode', ''],
       ['Tap tempo', ''],
     ])
+    for (const k of keys(target.querySelector('.display .keys'))) {
+      expect(k.hasAttribute('aria-labelledby')).toBe(false) // named by the words on its face
+    }
     expect(keys(target.querySelector('.display .keys')).map((k) => text(k))).toEqual([
       'Rooms',
       'Music',
@@ -309,6 +330,10 @@ describe('every page: each action and mode key a symbol, data keys their words',
     await render('#/pick/LR')
     allSymbols()
     await press('Spotify')
+    // Its panels named by their tabs, as with words.
+    expect(panelNames().sort()).toEqual(
+      ['Albums', 'Faves', 'Liked', 'Lists', 'Radio', 'Recent', 'Search', 'Spotify'].sort(),
+    )
     await press('Lists')
     expect(key('Load more')).toBeTruthy()
     // The first ⋯ key in the list on show (Lists), not in a hidden one.

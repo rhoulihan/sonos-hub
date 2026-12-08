@@ -1,9 +1,71 @@
 /**
- * The keys' symbols, for ICON KEYS (Key's `icon`, drawn by Icon.svelte): original line drawings
- * on a 24 × 24 grid, each a list of SVG path data stroked 2 px wide with round caps and joins, no
- * fill, so they all have one weight and take the key's text colour. They stay inside 2–22, clear
- * of the edges. No brand marks: SPOTIFY is a generic stream of sound.
+ * The keys' symbols, for ICON KEYS (Key's `icon`, drawn by Icon.svelte): line drawings on a
+ * 24 × 24 grid, each a list of SVG path data stroked 2 px wide with round caps and joins, no fill,
+ * so they all have one weight and take the key's text colour. They stay inside 2–22, clear of the
+ * edges. No brand marks: SPOTIFY is a generic stream of sound.
+ *
+ * Most are adapted from Lucide's icons (https://lucide.dev, ISC License), whose set includes icons
+ * derived from Feather (https://feathericons.com, MIT License): ADAPTED names the icon each comes
+ * from. Lucide's licence, with Feather's notice, is in icons.LICENSE beside this file. The rest,
+ * DRAWN, were drawn for this app.
  */
+
+/**
+ * Ours, adapted from Lucide (or Feather, through Lucide): our name -> the Lucide icon's name, as
+ * Lucide names it now (its music, link-2, link-2-off and trash-2 are now eighth-notes,
+ * link-horizontal, link-horizontal-off and trash).
+ */
+export const ADAPTED = Object.freeze({
+  rooms: 'speaker',
+  music: 'eighth-notes',
+  queue: 'list-video',
+  display: 'monitor',
+  close: 'x',
+  check: 'check',
+  enter: 'corner-down-left',
+  mute: 'volume-x',
+  shuffle: 'shuffle',
+  repeat: 'repeat',
+  'repeat-one': 'repeat-1',
+  sleep: 'moon',
+  power: 'power',
+  link: 'link-horizontal',
+  sliders: 'sliders-vertical',
+  house: 'house',
+  edit: 'pencil',
+  rename: 'pen-line',
+  trash: 'trash',
+  reset: 'rotate-ccw',
+  retry: 'refresh-cw',
+  add: 'plus',
+  more: 'chevrons-down',
+  play: 'play',
+  'play-next': 'skip-forward',
+  'queue-add': 'list-plus',
+  external: 'external-link',
+  busy: 'loader-circle',
+  stream: 'audio-lines',
+  recent: 'clock',
+  playlist: 'list-music',
+  album: 'disc',
+  search: 'search',
+  autoplay: 'circle-play',
+  pair: 'speaker',
+  unlink: 'link-horizontal-off',
+  connect: 'plug',
+  disconnect: 'plug',
+})
+
+/** Ours, drawn for this app. */
+export const DRAWN = Object.freeze([
+  'setup', // a gear worked out below
+  'tempo', // a metronome
+  'crossfade',
+  'star', // worked out below
+  'radio', // a radio set
+  'heart',
+  'discover', // a radar
+])
 
 /** A circle as path data. */
 const circle = (cx, cy, r) =>
