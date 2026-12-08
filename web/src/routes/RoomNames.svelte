@@ -1,11 +1,11 @@
 <script>
   // Settings › Rooms: every room, its name on tape, with its model and whether it is online;
   // RENAME, which renames the room on the speakers themselves, so the Sonos app shows the new
-  // name too; SETTINGS…, its channel setup in a sheet (RoomSettings); and PAIR… (Pairing), which
-  // makes it and another room of its model one stereo pair, or SEPARATE, which makes a pair two
-  // rooms again, once confirmed. PAIR… is there only for a room of one speaker that has another
-  // of its model: a home theatre (a room of several speakers, no stereo pair) has neither. A
-  // room's keys share one row (.actions). A separation the hub couldn't keep from leaving both
+  // name too; and PAIR… (Pairing), which makes it and another room of its model one stereo pair,
+  // or SEPARATE, which makes a pair two rooms again, once confirmed. PAIR… is there only for a
+  // room of one speaker that has another of its model: a home theatre (a room of several
+  // speakers, no stereo pair) has neither. A room's keys share one row (.actions). (Its sound and
+  // speaker settings are on its channel strip on Rooms, under CONTROLS: RoomControls.) A separation the hub couldn't keep from leaving both
   // rooms one name says so, and opens RENAME on the right one as soon as the state has it online,
   // unless the user has moved on meanwhile: opened another sheet or panel, or moved focus anywhere.
   //
@@ -30,12 +30,11 @@
   import { ApiError } from '../lib/api.js'
   import { display } from '../lib/display.svelte.js'
   import { errorText, invalidFields } from '../lib/format.js'
-  import { groupCards, roomsByName } from '../lib/groups.js'
+  import { roomsByName } from '../lib/groups.js'
   import { trackMounted } from '../lib/mounted.js'
   import { toast } from '../lib/toast.svelte.js'
   import Confirm from './Confirm.svelte'
   import Pairing from './Pairing.svelte'
-  import RoomSettings from './RoomSettings.svelte'
 
   let { live } = $props()
 
@@ -57,9 +56,6 @@
   let problem = '' // the message the form's last refused save said
   const renameButtons = {} // uuid -> its Rename key
   let renamed = $state(null) // {uuid, name}: a rename the live state doesn't show yet
-  let sheet = $state() // the RoomSettings sheet
-  const settingsButtons = {} // uuid -> its Settings… key
-  let opener = null // the uuid whose Settings… opened the sheet
   let pairing = $state(null) // the uuid of the room whose Pair… is open
   const pairButtons = {} // uuid -> its Pair… key
   let pairingPanel = $state()
@@ -79,12 +75,6 @@
     [room.model, room.stereo_pair && 'Stereo pair', room.online ? 'Online' : 'Offline']
       .filter(Boolean)
       .join(' · ')
-  /** The strip on Rooms the room is on (CH <n>): its group's place there. */
-  function channelOf(uuid) {
-    const at = groupCards(live.state).findIndex((card) => card.rooms.some((r) => r.uuid === uuid))
-    return at < 0 ? null : at + 1
-  }
-
   /** An attachment: `node` is buttons[uuid] while it is drawn. */
   const keep = (buttons, uuid) => (node) => {
     buttons[uuid] = node
@@ -327,18 +317,6 @@
     else if (reply.same_name && reply.room && movedOnAt === seen) renameWhenShown = reply.room
     else renameButtons[room.uuid]?.focus()
   }
-
-  function openSettings(room) {
-    renameWhenShown = null
-    opener = room.uuid
-    sheet.open({ ...room, channel: channelOf(room.uuid) })
-  }
-
-  /** The sheet has closed: focus goes back to the key that opened it, if it is still there. */
-  function settingsClosed() {
-    const button = mounted() && settingsButtons[opener]
-    if (button && !button.disabled) button.focus()
-  }
 </script>
 
 <svelte:document onfocusin={movedOn} onpointerdown={movedOn} />
@@ -378,16 +356,6 @@
                   disabled={!room.online}
                   {@attach keep(renameButtons, room.uuid)}
                   onclick={() => open(room)}>Rename</Key
-                >
-              </span>
-              <span class="act">
-                <Key
-                  size="sm"
-                  label="Settings for {room.name}"
-                  aria-describedby={offline}
-                  disabled={!room.online}
-                  {@attach keep(settingsButtons, room.uuid)}
-                  onclick={() => openSettings(room)}>Settings…</Key
                 >
               </span>
               {#if room.stereo_pair}
@@ -440,8 +408,6 @@
     </ul>
   </Panel>
 {/if}
-
-<RoomSettings bind:this={sheet} rooms={rooms ?? []} onclose={settingsClosed} />
 
 <style>
   .hint {

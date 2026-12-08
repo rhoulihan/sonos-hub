@@ -1,22 +1,34 @@
 <script>
   // One group as a mixer channel strip: a tape label "CH <n> · <its rooms>", a green select LED
   // lit while the display shows the group, what it plays, an LED ladder and a fader for the group
-  // volume, the transport keys and MUTE, the play modes, and GROUP… / MUSIC / QUEUE. Each room's
-  // own volume and mute are in the group sheet (GROUP…).
+  // volume, the transport keys and MUTE, the play modes, GROUP… / MUSIC / QUEUE, and CONTROLS.
+  // Each room's own volume and mute are in the group sheet (GROUP…).
+  //
+  // CONTROLS slides the room controls (RoomControls) open inside the strip, under its keys, its
+  // LED lit while they are open: no modal, so the display stays in sight. One strip's are open at
+  // a time across the page (lib/controls.svelte.js): opening them closes any other's. They stay
+  // open while the strip does, following its coordinator as its group changes; the strip gone
+  // (its coordinator joined another group) or left without a group, they close. Focus goes into
+  // them as they open; Escape closes them, and focus goes back to CONTROLS. The slide takes
+  // 200 ms (max-height and opacity: Chrome 69 has those); under reduced motion there is none.
   //
   // Offline is per room: with the coordinator offline the group's own controls are off (they go
   // to the coordinator), but its other rooms still work, MUTE among them (it goes to each room).
-  // A room no group lists (`card.group` null) only says it's offline.
+  // CONTROLS is off too, unless its controls are open already: it can still close them, and they
+  // say why a change fails. A room no group lists (`card.group` null) only says it's offline.
+  import { onDestroy, tick, untrack } from 'svelte'
   import Key from '../kit/Key.svelte'
   import Led from '../kit/Led.svelte'
   import Panel from '../kit/Panel.svelte'
   import TapeLabel from '../kit/TapeLabel.svelte'
   import * as api from '../lib/api.js'
+  import { controls } from '../lib/controls.svelte.js'
   import { nowPlaying } from '../lib/format.js'
   import { groupTitle } from '../lib/groups.js'
   import Art from './Art.svelte'
   import GroupSheet from './GroupSheet.svelte'
   import PlayModes from './PlayModes.svelte'
+  import RoomControls from './RoomControls.svelte'
   import VolumeSlider from './VolumeSlider.svelte'
 
   // `channel`: the strip's 1-based place on Rooms. `selected`: the display shows this group.
@@ -79,6 +91,94 @@
   async function allAnswered(requests) {
     const refused = (await Promise.allSettled(requests)).find((r) => r.status === 'rejected')
     if (refused) throw refused.reason
+  }
+
+  // -- CONTROLS ---------------------------------------------------------------
+
+  const SLIDE_MS = 200
+  const open = $derived(Boolean(group) && controls.open === coord)
+  let drawer = $state() // the panel's box, which slides
+  let controlsKey = null // the CONTROLS key
+  let drawn = $state(false) // the controls are drawn: open, or sliding closed
+  let opened = $state(0) // counts openings: each draws them afresh, so they read the room again
+  let expanded = $state(false) // sliding open, or open
+  let settled = $state(false) // open, the slide done: no limit on its height
+  let slideTimer = null
+
+  // Left without a group (its coordinator out of the topology): nothing to control.
+  $effect(() => {
+    if (!group) untrack(() => controls.hide(coord))
+  })
+  // The strip gone (its coordinator joined another group), or the page.
+  onDestroy(() => {
+    clearTimeout(slideTimer)
+    controls.hide(coord)
+  })
+
+  // Opened here, or closed from anywhere (another strip's opened, this group gone).
+  $effect(() => {
+    const opening = open
+    untrack(() => (opening ? slideOpen() : slideClosed()))
+  })
+
+  /** Whether the page asks for no animation: then the slide is none. */
+  const still = () => Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+
+  /** `done` once the slide has had its time (at once with none). */
+  function afterSlide(done) {
+    clearTimeout(slideTimer)
+    if (still()) done()
+    else slideTimer = setTimeout(done, SLIDE_MS)
+  }
+
+  function slideOpen() {
+    if (drawer) drawer.style.maxHeight = '' // a closing slide's own, if one was under way
+    opened += 1
+    drawn = true
+    expanded = true
+    settled = false
+    afterSlide(() => (settled = true))
+  }
+
+  function slideClosed() {
+    if (!drawn) return
+    // Settled, it has no height limit to slide from: pin its height, then slide that to 0.
+    if (settled && drawer) {
+      drawer.style.maxHeight = `${drawer.scrollHeight}px`
+      void drawer.offsetHeight // the browser takes the pinned height before the 0
+      drawer.style.maxHeight = '0px'
+    }
+    expanded = false
+    settled = false
+    afterSlide(() => {
+      drawn = false
+      if (drawer) drawer.style.maxHeight = ''
+    })
+  }
+
+  async function toggleControls() {
+    if (open) {
+      controls.hide(coord)
+      return
+    }
+    controls.show(coord)
+    await tick()
+    drawer?.focus()
+  }
+
+  /** Escape on CONTROLS, or anywhere in the open controls: they close, focus on CONTROLS. */
+  function escape(event) {
+    if (event.key !== 'Escape' || !open) return
+    controls.hide(coord)
+    controlsKey?.focus()
+  }
+
+  /** An attachment: the CONTROLS key's button, while it is drawn. */
+  const keepControlsKey = (node) => {
+    controlsKey = node
+    return () => {
+      if (controlsKey === node) controlsKey = null
+    }
   }
 </script>
 
@@ -169,8 +269,45 @@
           <Key href="#/pick/{encodeURIComponent(coord)}" disabled={!reachable}>Music</Key>
           <Key href="#/queue/{encodeURIComponent(coord)}" disabled={!reachable}>Queue</Key>
         </div>
+
+        <!-- Its own row, across the strip: the panel slides open under it. -->
+        <div class="keys wide">
+          <Key
+            led="amber"
+            lit={open}
+            label="Room controls for {title}"
+            aria-expanded={open}
+            aria-controls="controls-{coord}"
+            disabled={!reachable && !open}
+            onclick={toggleControls}
+            onkeydown={escape}
+            {@attach keepControlsKey}>Controls</Key
+          >
+        </div>
       {/if}
     </div>
+
+    {#if group}
+      <!-- A region while it is drawn, named by the strip's tape; Escape anywhere in it closes it. -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
+        class="drawer"
+        class:open={expanded}
+        class:settled
+        id="controls-{coord}"
+        role={drawn ? 'region' : undefined}
+        aria-labelledby={drawn ? `ch-${coord}` : undefined}
+        tabindex="-1"
+        bind:this={drawer}
+        onkeydown={escape}
+      >
+        {#if drawn}
+          {#key opened}
+            <RoomControls {rooms} choices={card.rooms} active={open} />
+          {/key}
+        {/if}
+      </div>
+    {/if}
   </Panel>
 </article>
 
@@ -317,6 +454,43 @@
 
   .keys.actions {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .keys.wide {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The room controls' box: closed, no height and clear; open, as tall as they are. Sliding, its
+     max-height goes to 800 px (taller than the controls drawn so far: they are as tall as they
+     are, and the transition takes the 200 ms whatever the height) and back to 0; once settled it
+     has no limit, so the controls can grow (AUTOPLAY's settings). Focus on it is no target. */
+  .drawer {
+    max-height: 0;
+    overflow: hidden;
+    opacity: 0;
+    transition:
+      max-height 200ms ease,
+      opacity 200ms ease;
+  }
+
+  .drawer.open {
+    max-height: 800px;
+    opacity: 1;
+  }
+
+  .drawer.settled {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .drawer:focus {
+    outline: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .drawer {
+      transition: none;
+    }
   }
 
   .modes {

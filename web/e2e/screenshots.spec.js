@@ -171,15 +171,28 @@ test.describe('phone', () => {
     await shoot(page, 'settings-rooms.png')
   })
 
-  test('room settings', async ({ page, hub }) => {
+  test('room controls', async ({ page, hub }) => {
     await liven(hub)
     await rooms(page)
-    await openSettings(page)
-    await page.getByRole('button', { name: 'Settings for Patio', exact: true }).click()
-    // Patio is the FAKE home's Connect:Amp, so its sheet has a line-in too.
-    const sheet = page.getByRole('dialog', { name: 'Patio settings' })
-    await expect(sheet.getByRole('slider', { name: 'Bass' })).toHaveAttribute('aria-valuenow', '0')
-    await expect(sheet.getByRole('slider', { name: 'Source level' })).toBeVisible()
+    // Living Room's strip with CONTROLS open: a key for each room of its group, Den picked, then
+    // its knobs and switches. BASS turned by a finger, so the display shows its value.
+    const living = card(page, 'Living Room')
+    const key = living.getByRole('button', { name: /^Room controls for / })
+    await key.click()
+    const panel = living.getByRole('region', { name: /^CH \d+ · / })
+    await expect(living.locator('.drawer.settled')).toHaveCount(1)
+    await panel.getByRole('button', { name: 'Den', exact: true }).click()
+    await expect(panel.locator('.room')).toHaveText('Den')
+    const bass = panel.getByRole('slider', { name: 'Bass' })
+    await expect(bass).toHaveAttribute('aria-valuenow', '0')
+    await scrollToTop(key)
+    const box = await bass.boundingBox()
+    const [x, y] = [box.x + box.width / 2, box.y + 32]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y - 24, { steps: 3 }) // 8 px a step: +3
+    await page.mouse.up()
+    await expect(page.locator('.display .mirror')).toHaveText('DEN · BASS: +3')
     await shoot(page, 'room-settings.png')
   })
 

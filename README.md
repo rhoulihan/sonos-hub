@@ -54,10 +54,11 @@ web app in front of it.
 **Today (plans 1 and 3):**
 
 - **A studio rack.** Each group is a channel strip, with a fader and an LED ladder for its volume and
-  keys with LEDs; room settings are knobs and bat-handle toggles. An amber dot-matrix display at the
-  top of every screen shows what's playing, the hub's messages and short entries. On the key row
-  under it, the selector keys **ROOMS**, **MUSIC**, **QUEUE** and **SETUP** sit at the left and
-  **DISP** and **TAP** at the right, on a phone and on a PC. See [The display](#the-display).
+  keys with LEDs; its **CONTROLS** key slides the room settings open inside the strip, as knobs and
+  bat-handle toggles. An amber dot-matrix display at the top of every screen shows what's playing,
+  the hub's messages and short entries. On the key row under it, the selector keys **ROOMS**,
+  **MUSIC**, **QUEUE** and **SETUP** sit at the left and **DISP** and **TAP** at the right, on a
+  phone and on a PC. See [The display](#the-display).
 - **Live rooms and groups.** Every open screen updates within about half a second of any change — made
   in this app, in the Sonos app, or on the speaker itself.
 - **Control.** Play/pause, previous/next, group volume, per-room volume and mute. Keys answer the
@@ -75,9 +76,11 @@ web app in front of it.
 - **Rooms.** Rename a room (typed into the display) on the speakers themselves, so the Sonos app
   shows the new name too. Pair two speakers of the same model into a stereo pair, and separate them
   again.
-- **Room settings.** Bass, treble and balance (knobs: drag up or down, or use the arrow keys),
-  loudness, the status light, the touch-control lock, and a line-in's name and level — read from and
-  written to the speaker, so the Sonos app agrees.
+- **Room settings.** Under each strip's **CONTROLS** key: bass, treble and balance (knobs: drag up
+  or down, or use the arrow keys), loudness, the status light, the touch-control lock, and a
+  line-in's name and level — read from and written to the speaker, so the Sonos app agrees. A
+  grouped strip has a key for each of its rooms, to pick the one you adjust. They open inside the
+  strip, one strip at a time, so the display stays in view and shows each knob's value as it turns.
 - **Spectrum bars on the beat.** The display's bars pulse at the tempo of the song playing, which the
   hub looks up on Deezer; a **TAP** key locks them to the beat. See [The display](#the-display).
 - **Alarms.** Your Sonos alarms — add, change, turn on or off, delete: room, time, days, volume, music
@@ -107,11 +110,11 @@ four-room home, so you can try the app without any speakers.
 
 | Rooms | Grouping | Music | Queue |
 |---|---|---|---|
-| <img src="docs/images/rooms-phone.png" alt="Rooms: the display over channel strips, each with now playing, an LED ladder and fader for the volume, transport and MUTE keys, SHUF, RPT, XFADE and SLEEP, and Group, Music and Queue" width="200"> | <img src="docs/images/group-sheet.png" alt="Group sheet: a key for each room, lit while it plays in the group, each with its own fader and MUTE" width="200"> | <img src="docs/images/picker.png" alt="Music: SPOTIFY, FAVES and RADIO source keys over the saved stations; the display names the source and the rooms it plays to" width="200"> | <img src="docs/images/queue.png" alt="Queue as a track index: numbered tracks with their lengths, CLEAR and EDIT; the display counts the tracks" width="200"> |
+| <img src="docs/images/rooms-phone.png" alt="Rooms: the display over channel strips, each with now playing, an LED ladder and fader for the volume, transport and MUTE keys, SHUF, RPT, XFADE and SLEEP, Group, Music and Queue, and Controls" width="200"> | <img src="docs/images/group-sheet.png" alt="Group sheet: a key for each room, lit while it plays in the group, each with its own fader and MUTE" width="200"> | <img src="docs/images/picker.png" alt="Music: SPOTIFY, FAVES and RADIO source keys over the saved stations; the display names the source and the rooms it plays to" width="200"> | <img src="docs/images/queue.png" alt="Queue as a track index: numbered tracks with their lengths, CLEAR and EDIT; the display counts the tracks" width="200"> |
 
-| Spotify | Room settings | Rooms in Settings | Alarms |
+| Spotify | Room controls | Rooms in Settings | Alarms |
 |---|---|---|---|
-| <img src="docs/images/spotify-picker.png" alt="Music's Spotify source: RECENT, LISTS, ALBUMS, LIKED and SEARCH keys over rows for a playlist, Liked Songs, an album and songs, each with a ⋯ key" width="200"> | <img src="docs/images/room-settings.png" alt="Channel setup for one room: bass, treble and balance knobs, loudness, light and lock toggles, and the line-in's level fader and name" width="200"> | <img src="docs/images/settings-rooms.png" alt="Settings, Rooms: each room on a tape label with Rename, Settings and Pair keys" width="200"> | <img src="docs/images/alarms.png" alt="Settings, Alarms: two alarms with on/off toggles, Edit and Delete, and Add alarm" width="200"> |
+| <img src="docs/images/spotify-picker.png" alt="Music's Spotify source: RECENT, LISTS, ALBUMS, LIKED and SEARCH keys over rows for a playlist, Liked Songs, an album and songs, each with a ⋯ key" width="200"> | <img src="docs/images/room-settings.png" alt="A channel strip with CONTROLS open: keys for Living Room, Den and Kitchen with Den picked, its bass, treble and balance knobs, and loudness, light and lock toggles; the display above shows DEN · BASS +3" width="200"> | <img src="docs/images/settings-rooms.png" alt="Settings, Rooms: each room on a tape label with Rename and Pair keys" width="200"> | <img src="docs/images/alarms.png" alt="Settings, Alarms: two alarms with on/off toggles, Edit and Delete, and Add alarm" width="200"> |
 
 | Settings and Discover | On a wider screen |
 |---|---|

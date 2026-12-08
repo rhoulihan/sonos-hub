@@ -128,6 +128,15 @@ test('its sections, Alarms among them, read from the speakers', async () => {
   expect(api.getAlarms).toHaveBeenCalledOnce()
 })
 
+test("Rooms offers Rename and Pair, not Settings…: a room's settings are on its strip", async () => {
+  await render()
+  const rooms = section('Rooms')
+  const keys = new Set([...rooms.querySelectorAll('button')].map((b) => b.textContent.trim()))
+  expect(keys).toEqual(new Set(['Rename', 'Pair…']))
+  expect(button('Settings…')).toBeUndefined()
+  expect(target.querySelector('dialog')).toBeNull()
+})
+
 test("a rack of its own, labelled, with no badge (the display's is the one)", async () => {
   await render()
   expect(target.querySelector('.rack .label').textContent).toBe('Setup')

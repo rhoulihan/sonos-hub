@@ -112,7 +112,12 @@ test.describe('the console and the phone', () => {
       expect(key.width, `the ${key.name} key's width`).toBeGreaterThanOrEqual(44)
       expect(key.height, `the ${key.name} key's height`).toBeGreaterThanOrEqual(44)
       expect(key.margin, `${key.name}: its legend fits`).toBeGreaterThanOrEqual(3)
-      if (i) expect(key.x, `${key.name}: right of the last`).toBeGreaterThan(keys[i - 1].x + 44)
+      if (i) {
+        const last = keys[i - 1]
+        expect(key.x, `${key.name}: clear of ${last.name}`).toBeGreaterThanOrEqual(
+          last.x + last.width,
+        )
+      }
     }
     expect(keys[0].x).toBeCloseTo(well.x, 0) // left-justified under the display
     const last = keys[keys.length - 1]
@@ -374,6 +379,209 @@ test.describe('transport and volume', () => {
     await expect(lit).toHaveCount(2) // 20 of 100: 2 of 12
     await patio.getByRole('slider', { name: 'Group volume, Patio' }).fill('100')
     await expect(lit).toHaveCount(12)
+  })
+})
+
+test.describe('room controls', () => {
+  /** A strip's CONTROLS key: "Room controls for <its rooms>". */
+  const controlsKey = (strip) => strip.getByRole('button', { name: /^Room controls for / })
+  /** A strip's controls, while they are drawn: a region named by its tape. */
+  const controlsOf = (strip) => strip.getByRole('region', { name: /^CH \d+ · / })
+  const read = (hub, room) => hub.request('GET', `/api/rooms/${room.uuid}/settings`)
+  const mirror = (page) => page.locator('.display .mirror')
+  /** Whether the display's canvas is sized for its box: the strips under it move when it is. */
+  const sized = (page) =>
+    page
+      .locator('.display canvas')
+      .evaluate((c) => Math.abs(c.width - c.getBoundingClientRect().width * devicePixelRatio) <= 1)
+
+  test("CONTROLS slides a strip's room settings open under it, no dialog: they reach the room's speaker", async ({
+    page,
+    hub,
+  }) => {
+    const patio = await hub.room('Patio') // a Connect:Amp: it has a line-in
+    const strip = card(page, 'Patio')
+    await expect(controlsKey(strip)).toHaveAttribute('aria-expanded', 'false')
+    await controlsKey(strip).click()
+    await expect(controlsKey(strip)).toHaveAttribute('aria-expanded', 'true')
+    const panel = controlsOf(strip)
+    await expect(panel).toHaveAccessibleName('CH 2 · Patio')
+    await expect(panel).toBeFocused()
+    await expect(page.getByRole('dialog')).toHaveCount(0) // nothing modal: the display in sight
+    const bass = panel.getByRole('slider', { name: 'Bass' })
+    await expect(bass).toHaveAttribute('aria-valuenow', '0')
+    await expect(panel.getByRole('button', { name: 'Den', exact: true })).toHaveCount(0) // alone
+
+    // A knob turns from the keyboard: a step an arrow, a tenth of the range a page. The display
+    // shows its value.
+    await bass.focus()
+    for (let i = 0; i < 4; i += 1) await bass.press('ArrowUp')
+    await expect.poll(async () => (await read(hub, patio)).bass).toBe(4)
+    await expect(bass).toHaveAttribute('aria-valuetext', '+4')
+    await expect(mirror(page)).toHaveText('PATIO · BASS: +4')
+    const balance = panel.getByRole('slider', { name: 'Balance' })
+    await balance.press('PageDown')
+    for (let i = 0; i < 10; i += 1) await balance.press('ArrowDown')
+    await expect.poll(async () => (await read(hub, patio)).balance).toBe(-30)
+    await expect(balance).toHaveAttribute('aria-valuetext', '30 to the left')
+
+    // And under a finger: 160 px of drag cover its range, so 8 px a step of treble's 20.
+    const treble = panel.getByRole('slider', { name: 'Treble' })
+    const box = await treble.boundingBox()
+    const [x, y] = [box.x + box.width / 2, box.y + 32]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y - 24, { steps: 4 })
+    await expect(mirror(page)).toHaveText('PATIO · TREBLE: +3')
+    await page.mouse.up()
+    await expect.poll(async () => (await read(hub, patio)).treble).toBe(3)
+
+    await panel.getByRole('switch', { name: 'Loudness' }).click()
+    await expect.poll(async () => (await read(hub, patio)).loudness).toBe(false)
+    await expect(panel.getByRole('switch', { name: 'Loudness' })).not.toBeChecked()
+    await button(panel, 'Reset').click()
+    await expect
+      .poll(async () => {
+        const now = await read(hub, patio)
+        return [now.bass, now.treble, now.balance]
+      })
+      .toEqual([0, 0, 0])
+    await expect(bass).toHaveAttribute('aria-valuenow', '0')
+
+    await panel.getByRole('slider', { name: 'Source level' }).fill('7')
+    await expect.poll(async () => (await read(hub, patio)).line_in.level).toBe(7)
+    // AUTOPLAY shows only while the hub offers it (gateway.AUTOPLAY_VERIFIED), as its read says:
+    // until its Source is checked against the Sonos app, its fields are null.
+    const offered = (await read(hub, patio)).line_in.autoplay_include_linked !== null
+    await expect(button(panel, 'Autoplay')).toHaveCount(offered ? 1 : 0)
+
+    // Escape closes them; focus goes back to CONTROLS.
+    await bass.press('Escape')
+    await expect(controlsKey(strip)).toHaveAttribute('aria-expanded', 'false')
+    await expect(controlsKey(strip)).toBeFocused()
+    await expect(panel).toBeHidden()
+  })
+
+  test('a grouped strip picks its room; opening another strip closes the first', async ({
+    page,
+    hub,
+  }) => {
+    const den = await hub.room('Den') // a Play:3: no line-in
+    const living = card(page, 'Living Room')
+    const patio = card(page, 'Patio')
+    await controlsKey(patio).click()
+    await expect(controlsOf(patio)).toBeVisible()
+
+    await controlsKey(living).click()
+    await expect(controlsKey(patio)).toHaveAttribute('aria-expanded', 'false')
+    await expect(controlsOf(patio)).toBeHidden()
+    const panel = controlsOf(living)
+    const rooms = panel.getByRole('group', { name: 'Room to adjust' }).getByRole('button')
+    await expect(rooms).toHaveText(['Living Room', 'Den', 'Kitchen'])
+    await expect(rooms.first()).toHaveAttribute('aria-pressed', 'true')
+
+    await button(panel, 'Den').click()
+    await expect(button(panel, 'Den')).toHaveAttribute('aria-pressed', 'true')
+    await expect(panel.getByRole('heading', { name: 'Line-in' })).toHaveCount(0)
+    const bass = panel.getByRole('slider', { name: 'Bass' })
+    await bass.press('ArrowDown')
+    await expect.poll(async () => (await read(hub, den)).bass).toBe(-1)
+    await expect(mirror(page)).toHaveText('DEN · BASS: −1')
+    expect((await read(hub, den)).line_in).toBeNull()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  })
+
+  test('the slide: 200 ms, and none under reduced motion', async ({ page }) => {
+    const drawer = card(page, 'Patio').locator('.drawer')
+    const timing = () => drawer.evaluate((e) => getComputedStyle(e).transitionDuration)
+    expect(await timing()).toBe('0.2s, 0.2s')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    expect(await timing()).toBe('0s')
+    await controlsKey(card(page, 'Patio')).click()
+    await expect(controlsOf(card(page, 'Patio'))).toBeVisible()
+    await controlsKey(card(page, 'Patio')).click()
+    await expect(controlsOf(card(page, 'Patio'))).toHaveCount(0) // closed at once
+  })
+
+  /** Each box clear of the others, and inside `outer`. */
+  function laidOut(boxes, outer, what) {
+    for (const [i, b] of boxes.entries()) {
+      expect(b.x, `${what} ${i}: inside`).toBeGreaterThanOrEqual(outer.x)
+      expect(b.x + b.width, `${what} ${i}: inside`).toBeLessThanOrEqual(outer.x + outer.width + 0.5)
+      if (!i) continue
+      expect(b.x, `${what} ${i}: clear of the last`).toBeGreaterThanOrEqual(
+        boxes[i - 1].x + boxes[i - 1].width,
+      )
+    }
+  }
+
+  for (const width of [320, 360]) {
+    test(`a ${width} px phone: a grouped strip's controls fit, its keys touch targets, nothing scrolls sideways`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 700 })
+      await expect.poll(() => sized(page)).toBe(true)
+      const living = card(page, 'Living Room')
+      await controlsKey(living).click()
+      const panel = controlsOf(living)
+      await expect(panel.getByRole('slider', { name: 'Bass' })).toBeVisible()
+      await expect(living.locator('.drawer.settled')).toHaveCount(1) // the slide done
+      const strip = await living.boundingBox()
+      const keys = [controlsKey(living), ...(await panel.getByRole('button').all())]
+      for (const key of keys) {
+        const { width: w, height: h } = await key.boundingBox()
+        const name = (await key.getAttribute('aria-label')) ?? (await key.textContent()).trim()
+        expect(Math.min(w, h), `the ${name} key`).toBeGreaterThanOrEqual(44)
+      }
+      const knobs = await Promise.all(
+        ['Bass', 'Treble', 'Balance'].map((name) =>
+          panel.getByRole('slider', { name }).boundingBox(),
+        ),
+      )
+      expect(new Set(knobs.map((b) => b.y)).size, 'the knobs on one line').toBe(1)
+      laidOut(knobs, strip, 'knob')
+      const switches = await Promise.all(
+        (await panel.getByRole('switch').all()).map((s) => s.boundingBox()),
+      )
+      expect(new Set(switches.map((b) => b.y)).size, 'the switches on one line').toBe(1)
+      laidOut(switches, strip, 'switch')
+      const rooms = await Promise.all(
+        (await panel.getByRole('group', { name: 'Room to adjust' }).getByRole('button').all()).map(
+          (key) => key.boundingBox(),
+        ),
+      )
+      laidOut(rooms, strip, 'room key')
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        ),
+      ).toBe(0)
+      // The open strip pushes the next one down.
+      const next = await card(page, 'Patio').boundingBox()
+      expect(next.y).toBeGreaterThanOrEqual(strip.y + strip.height)
+    })
+  }
+
+  test('the console: an open strip grows taller, the others keep their place', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await expect.poll(() => sized(page)).toBe(true)
+    const living = card(page, 'Living Room')
+    /** The strips' boxes on the page (focus going into the controls may scroll it). */
+    const boxes = () =>
+      page.getByRole('article').evaluateAll((strips) =>
+        strips.map((strip) => {
+          const { x, y, width, height } = strip.getBoundingClientRect()
+          return { x, y: y + window.scrollY, width, height }
+        }),
+      )
+    const before = await boxes()
+    await controlsKey(living).click()
+    await expect(living.locator('.drawer.settled')).toHaveCount(1)
+    const after = await boxes()
+    expect(after[0].height).toBeGreaterThan(before[0].height + 200)
+    expect(after[0]).toEqual({ ...before[0], height: after[0].height })
+    expect(after[0].width).toBe(300)
+    expect(after[1]).toEqual(before[1])
   })
 })
 
@@ -1003,77 +1211,6 @@ test.describe('settings', () => {
     await expect(button(rooms, 'Rename Library')).toBeFocused()
     await expect.poll(async () => (await hub.room('Den'))?.member_uuids).toEqual([den.uuid])
     expect((await hub.room('Library')).stereo_pair).toBe(false)
-  })
-
-  test("room settings reach the room's speaker; only a speaker with a line-in shows one", async ({
-    page,
-    hub,
-  }) => {
-    const patio = await hub.room('Patio') // a Connect:Amp: it has a line-in
-    const den = await hub.room('Den') // a Play:3: it has none
-    const read = (room) => hub.request('GET', `/api/rooms/${room.uuid}/settings`)
-    await settings(page).click()
-    const rooms = page.getByRole('list', { name: 'Rooms' })
-    await button(rooms, 'Settings for Patio').click()
-    const sheet = page.getByRole('dialog', { name: 'Patio settings' })
-    await expect(sheet).toContainText('CH 2 · Patio') // its tape: Patio's strip on Rooms
-    const bass = sheet.getByRole('slider', { name: 'Bass' })
-    await expect(bass).toHaveAttribute('aria-valuenow', '0')
-
-    // A knob turns from the keyboard: a step an arrow, a tenth of the range a page.
-    await bass.focus()
-    for (let i = 0; i < 4; i += 1) await bass.press('ArrowUp')
-    await expect.poll(async () => (await read(patio)).bass).toBe(4)
-    await expect(bass).toHaveAttribute('aria-valuetext', '+4')
-    const balance = sheet.getByRole('slider', { name: 'Balance' })
-    await balance.press('PageDown')
-    for (let i = 0; i < 10; i += 1) await balance.press('ArrowDown')
-    await expect.poll(async () => (await read(patio)).balance).toBe(-30)
-    await expect(balance).toHaveAttribute('aria-valuetext', '30 to the left')
-
-    // And under a finger: 160 px of drag cover its range, so 8 px a step of treble's 20.
-    const treble = sheet.getByRole('slider', { name: 'Treble' })
-    const box = await treble.boundingBox()
-    const [x, y] = [box.x + box.width / 2, box.y + 32]
-    await page.mouse.move(x, y)
-    await page.mouse.down()
-    await page.mouse.move(x, y - 24, { steps: 4 })
-    // The display under the sheet shows it too (the sheet shows it on the knob).
-    await expect(page.locator('.display .mirror')).toHaveText('PATIO · TREBLE: +3')
-    await page.mouse.up()
-    await expect.poll(async () => (await read(patio)).treble).toBe(3)
-
-    await sheet.getByRole('switch', { name: 'Loudness' }).click()
-    await expect.poll(async () => (await read(patio)).loudness).toBe(false)
-    await expect(sheet.getByRole('switch', { name: 'Loudness' })).not.toBeChecked()
-    await button(sheet, 'Reset').click()
-    await expect
-      .poll(async () => {
-        const now = await read(patio)
-        return [now.bass, now.treble, now.balance]
-      })
-      .toEqual([0, 0, 0])
-    await expect(bass).toHaveAttribute('aria-valuenow', '0')
-
-    await sheet.getByRole('slider', { name: 'Source level' }).fill('7')
-    await expect.poll(async () => (await read(patio)).line_in.level).toBe(7)
-    // AUTOPLAY shows only while the hub offers it (gateway.AUTOPLAY_VERIFIED), as its read says:
-    // until its Source is checked against the Sonos app, its fields are null.
-    const offered = (await read(patio)).line_in.autoplay_include_linked !== null
-    await expect(button(sheet, 'Autoplay')).toHaveCount(offered ? 1 : 0)
-
-    await button(sheet, 'Done').click()
-    await expect(sheet).toBeHidden()
-    await expect(button(rooms, 'Settings for Patio')).toBeFocused()
-
-    await button(rooms, 'Settings for Den').click()
-    const denSheet = page.getByRole('dialog', { name: 'Den settings' })
-    await expect(denSheet.getByRole('slider', { name: 'Treble' })).toHaveAttribute(
-      'aria-valuenow',
-      '0',
-    )
-    await expect(denSheet.getByRole('heading', { name: 'Line-in' })).toHaveCount(0)
-    expect((await read(den)).line_in).toBeNull()
   })
 
   test('Spotify: disconnect once confirmed, then connect again with the pasted address', async ({

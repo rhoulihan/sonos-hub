@@ -12,21 +12,9 @@ import RoomNames from './RoomNames.svelte'
 vi.mock('../lib/api.js', async (importOriginal) => ({
   ...(await importOriginal()),
   renameRoom: vi.fn(),
-  getRoomSettings: vi.fn(),
-  updateRoomSettings: vi.fn(),
   createPair: vi.fn(),
   separatePair: vi.fn(),
 }))
-
-const SETTINGS = {
-  bass: 0,
-  treble: 0,
-  loudness: true,
-  balance: 0,
-  status_light: true,
-  buttons_locked: false,
-  line_in: null,
-}
 
 let target
 let component
@@ -87,15 +75,6 @@ beforeEach(() => {
   api.renameRoom.mockReset().mockResolvedValue(null)
   api.createPair.mockReset().mockResolvedValue(null)
   api.separatePair.mockReset().mockResolvedValue({ room: 'DEN', name: 'Den', same_name: false })
-  api.getRoomSettings.mockReset().mockResolvedValue(SETTINGS)
-  // jsdom has no showModal(): open and close as a browser does, with its close event.
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true
-  }
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false
-    this.dispatchEvent(new Event('close'))
-  }
 })
 
 afterEach(() => {
@@ -104,8 +83,6 @@ afterEach(() => {
   target.remove()
   screen.destroy()
   display.reset()
-  delete HTMLDialogElement.prototype.showModal
-  delete HTMLDialogElement.prototype.close
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -127,16 +104,22 @@ describe('the list', () => {
     ])
   })
 
-  test('an offline room cannot be renamed, set up or paired, and says why', () => {
+  test('an offline room cannot be renamed or paired, and says why', () => {
     render(home({ rooms: { DEN: { online: false } } }))
-    for (const name of ['Rename Den', 'Settings for Den', 'Pair Den']) {
+    for (const name of ['Rename Den', 'Pair Den']) {
       const button = labelled(name)
       expect(button.disabled).toBe(true)
       const reason = target.querySelector(`#${button.getAttribute('aria-describedby')}`)
       expect(reason.textContent).toBe('Change it once it is back online')
     }
     expect(labelled('Rename Patio').disabled).toBe(false)
-    expect(labelled('Settings for Patio').disabled).toBe(false)
+  })
+
+  test("a room's keys: Rename and Pair…, no Settings… (its settings are on its strip)", () => {
+    render()
+    expect([...row('Den').querySelectorAll('button')].map(text)).toEqual(['Rename', 'Pair…'])
+    expect(button('Settings…')).toBeUndefined()
+    expect(target.querySelector('dialog')).toBeNull()
   })
 
   test('before the first state: loading; a house without rooms: a hint', () => {
@@ -516,47 +499,6 @@ describe('when the hub says no, the form stays and says why', () => {
   })
 })
 
-describe('room settings', () => {
-  test("Settings… opens the room's sheet; closed, focus is back on its button", async () => {
-    render()
-    const open = labelled('Settings for Patio')
-    expect(open.textContent.trim()).toBe('Settings…')
-    open.focus()
-    click(open)
-    await settle()
-    const dialog = target.querySelector('dialog')
-    expect(dialog.open).toBe(true)
-    expect(dialog.querySelector('h2').textContent).toBe('Patio settings')
-    expect(api.getRoomSettings).toHaveBeenCalledWith('PAT')
-    const done = [...dialog.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Done')
-    done.focus()
-    click(done)
-    await settle()
-    expect(dialog.open).toBe(false)
-    expect(document.activeElement).toBe(labelled('Settings for Patio'))
-  })
-
-  test("the sheet's tape has the room's channel: its group's strip on Rooms", async () => {
-    render()
-    click(labelled('Settings for Patio'))
-    await settle()
-    expect(text(target.querySelector('dialog .tape'))).toBe('CH 2 · Patio')
-    click([...target.querySelectorAll('dialog button')].find((b) => text(b) === 'Done'))
-    click(labelled('Settings for Den'))
-    await settle()
-    expect(text(target.querySelector('dialog .tape'))).toBe('CH 1 · Den') // Living Room's group
-  })
-
-  test('the sheet names the room as the live state has it', async () => {
-    render()
-    click(labelled('Settings for Patio'))
-    await settle()
-    live.set(home({ rooms: { PAT: { name: 'Garden' } } }))
-    flushSync()
-    expect(target.querySelector('dialog h2').textContent).toBe('Garden settings')
-  })
-})
-
 describe('stereo pairs', () => {
   // Every room on its own: Living Room and Den (Play:3s) can pair; Kitchen is a Play:5.
   const apart = (rooms = {}) => {
@@ -820,14 +762,13 @@ describe('stereo pairs', () => {
     expect(document.activeElement).toBe(field())
   })
 
-  test("Rename does not open once a room's settings have been opened meanwhile", async () => {
+  test("Rename does not open once another room's Rename has been opened meanwhile", async () => {
     await separateWithOneName()
-    click(labelled('Settings for Patio'))
+    click(labelled('Rename Patio'))
     await settle()
     live.set(apart({ DEN: { name: 'Living Room' } }))
     await settle()
-    expect(field()).toBeNull()
-    expect(target.querySelector('dialog').open).toBe(true)
+    expect(display.form.title).toBe('RENAME PATIO')
   })
 
   test('Rename does not open once focus has moved on to anything else', async () => {
