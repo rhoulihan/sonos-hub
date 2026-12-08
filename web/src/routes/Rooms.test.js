@@ -247,6 +247,46 @@ describe('the channel strip', () => {
     expect(ladderLit(card('Patio'))).toBe(3) // under the finger, before the hub says a thing
   })
 
+  test('a tap anywhere on a strip selects it: its group goes on the display', () => {
+    render(home())
+    const patio = card('Patio')
+    click(patio.querySelector('.now')) // its art and what it plays: no control there
+    expect(focus.touched.coord).toBe('PAT')
+    click(card('Living Room').querySelector('h2')) // its tape
+    expect(focus.touched.coord).toBe('LR')
+    click(card('Patio').querySelector('.face')) // the plate itself
+    expect(focus.touched.coord).toBe('PAT')
+  })
+
+  test('opening CONTROLS selects its strip too (its requests go to rooms, not the group)', () => {
+    render(home())
+    click(labelled(card('Living Room'), 'Room controls for Living Room + Den + Kitchen'))
+    expect(focus.touched.coord).toBe('LR')
+  })
+
+  test('SEL is a key: it selects the strip, pressed while the display shows its group', () => {
+    render(home(), 'LR')
+    const titles = { Patio: 'Patio', 'Living Room': 'Living Room + Den + Kitchen' }
+    const sel = (name) => labelled(card(name), `Select ${titles[name]}`)
+    expect(sel('Patio').tagName).toBe('BUTTON')
+    expect(sel('Patio').getAttribute('aria-pressed')).toBe('false')
+    expect(sel('Living Room').getAttribute('aria-pressed')).toBe('true')
+    click(sel('Patio'))
+    expect(focus.touched.coord).toBe('PAT')
+    view.shown = 'PAT' // App's shownFocus follows the touch
+    flushSync()
+    expect(sel('Patio').getAttribute('aria-pressed')).toBe('true')
+    expect(sel('Living Room').getAttribute('aria-pressed')).toBe('false')
+  })
+
+  test('a room no group lists selects nothing when tapped', () => {
+    const state = home({ rooms: { PAT: { online: false } } })
+    state.groups = state.groups.filter((g) => g.coordinator_uuid !== 'PAT')
+    render(state)
+    click(card('Patio').querySelector('.face'))
+    expect(focus.touched).toBeNull()
+  })
+
   test("the select LED is lit on the group the display shows, and says so", () => {
     render(home(), 'PAT')
     expect(select(card('Patio')).classList.contains('green')).toBe(true)
