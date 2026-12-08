@@ -281,4 +281,6 @@ channels and the TV dashboard are then built in the new look from the start.
     - A grouped strip starts its panel with a row of room keys to pick which room is adjusted, beginning with the first room.
     - The Settings page loses its "Settings…" key; Rename and Pair stay there.
     - On phones the open panel pushes the strips below it down; on a PC the strip grows taller.
-
+- **Selector keys under the display (Task 15).** ROOMS / MUSIC / QUEUE / SETUP are left-justified on the display's key row, with DISP / TAP (or CANCEL / SAVE) on the right, at every width. This supersedes the side column / bottom bar described under "My calls".
+- **Icon keys option (Task 16).** A per-device ICON KEYS setting shows symbols instead of words on action and mode keys, including every key under the display.
+- **Contrast boost (Task 13 fix).** A per-device CONTRAST BOOST setting (default on) applies gamma 1.8 to cover art before dithering.
