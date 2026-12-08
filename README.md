@@ -53,7 +53,7 @@ web app in front of it.
 
 ## What it does
 
-**Today (plans 1 and 3):**
+**Today (plans 1 and 3, and the rack UI):**
 
 - **A studio rack.** Each group is a channel strip, with a fader and an LED ladder for its volume and
   keys with LEDs; its **CONTROLS** key slides the room settings open inside the strip, as knobs and
@@ -107,6 +107,7 @@ web app in front of it.
 |---|---|
 | 2 | Schedules (e.g. a room on at 10:00 and off at sunset, quiet hours at night) and resuming what was playing after a restart |
 | 3 | **Done:** your Spotify library on the speakers, renaming rooms, room settings, play modes and the sleep timer, stereo pairs, and Sonos alarms |
+| Rack UI | **Done:** the studio-rack look, the amber display (now playing with cover art in dots, tempo-locked spectrum, messages, idle animations), room controls in each strip, icon keys, and HTTPS with an installable app |
 | 4 | **PC channels:** stream any app's audio from a Windows PC to any room, several channels per PC |
 | 5 | A big-screen dashboard for a smart-TV browser |
 
